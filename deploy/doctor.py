@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from robot.station import system_info
+from updater import active_control_processes
 
 
 def main():
@@ -16,6 +17,9 @@ def main():
         print("OK" if ok else "CHECK", name, detail)
         if not ok:
             failed.append(name)
+
+    conflicts = active_control_processes()
+    check("Control processes stopped for commissioning", not conflicts, str(conflicts))
 
     for name, args in [
         ("Architecture", ["dpkg", "--print-architecture"]),
@@ -72,6 +76,13 @@ def main():
             client.sendall(b'{"op":"status"}\n')
             state = json.loads(client.makefile("rb").readline(65536))["data"]
             check("Host protocol", state["protocol"] == 1, state["mode"])
+            pins = json.loads(Path("/etc/sourccey-kiosk/runtime.json").read_text())
+            runtime = state.get("runtime", {})
+            check(
+                "Running host revision",
+                runtime.get("commit") == pins["lerobot-robot-sourccey"],
+                str(runtime),
+            )
             check(
                 "Battery",
                 bool(state["sample"].get("battery")),

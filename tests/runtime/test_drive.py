@@ -1,13 +1,10 @@
 """Drive-loop integration checks; run with the pinned robot environment on PYTHONPATH."""
 
 import json
-import sys
 import unittest
-from pathlib import Path
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy/robot"))
-import worker
+from lerobot_robot_sourccey.robots.sourccey import host_runtime as worker
 from lerobot_robot_sourccey.robots.sourccey.sourccey_client import (
     SourcceyClient,
     SourcceyClientConfig,
@@ -60,14 +57,27 @@ class Drive(unittest.TestCase):
                 SourcceyClientConfig(id="sourccey", remote_ip="127.0.0.1", cameras={})
             )
             mapping.speed_index = speed
+            previous = ""
             for frame, key in enumerate(keys):
                 reference_clock.frame = frame
+                lift = key in ("q", "e")
+                if key != previous:
+                    mapping._z_pos_cmd_initialized = False
                 action = mapping._from_keyboard_to_base_action(
-                    [key] if key else [], None
+                    [key] if key else [], 0.0 if lift else None
                 )
+                previous = key
                 if key:
                     expected.append(
-                        (frame, {k: v for k, v in action.items() if k.endswith(".vel")})
+                        (
+                            frame,
+                            {
+                                k: v
+                                for k, v in action.items()
+                                if (lift and k == "z.pos")
+                                or (not lift and k.endswith(".vel"))
+                            },
+                        )
                     )
 
         clock = Clock()
@@ -77,21 +87,17 @@ class Drive(unittest.TestCase):
             "base_ready": True,
             "lift_ready": True,
         }
+        robot.z_actuator.read_position.return_value = 0.0
         robot.send_action.side_effect = lambda command: (
             actual.append((clock.frame, command)) or True
         )
         robot.stop_motion.side_effect = lambda: stops.append(clock.frame)
         with (
-            patch.dict("os.environ", {"KIOSK_FD": "7"}),
-            patch.object(
-                worker.socket, "socket", return_value=Channel(clock, keys, speed)
-            ),
             patch.object(worker.time, "monotonic", clock.now),
             patch.object(worker.time, "sleep", clock.sleep),
-            patch.object(worker, "publish"),
             self.assertRaises(EndOfFrames),
         ):
-            worker.local(robot, Mock())
+            worker.local(robot, Mock(), channel=Channel(clock, keys, speed))
         self.assertEqual(len(actual), len(expected))
         for (frame, action), (expected_frame, expected_action) in zip(actual, expected):
             self.assertEqual(frame, expected_frame)
@@ -119,6 +125,14 @@ class Drive(unittest.TestCase):
         self.assertEqual([frame for frame, _ in actual], [0, 1, 4])
         self.assertIn(2, stops)
         self.assertIn(5, stops)
+
+    def test_lift_only_inputs_do_not_resume_residual_wheel_output(self):
+        actual, stops = self.run_frames(["w", "q", "q", "e", "w"], 1)
+        for frame, command in actual:
+            if frame in (1, 2, 3):
+                self.assertEqual(set(command), {"z.pos"})
+        self.assertIn(1, stops)
+        self.assertIn(4, stops)
 
     def test_quick_release_and_reverse_keeps_slew(self):
         for forward, reverse, axis in [("w", "s", "x.vel"), ("a", "d", "y.vel")]:

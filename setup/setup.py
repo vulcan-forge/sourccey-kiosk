@@ -117,6 +117,11 @@ def main():
         default=os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name,
     )
     parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Check Pi platform and competing processes without changes",
+    )
+    parser.add_argument(
         "--ui-only", action="store_true", help="Skip robot runtime provisioning"
     )
     parser.add_argument(
@@ -142,6 +147,21 @@ def main():
         help="Restore the previous UI, or an older --tag/--bundle",
     )
     args = parser.parse_args()
+    if args.preflight:
+        if (
+            args.build
+            or args.tag
+            or args.latest_stable
+            or args.bundle
+            or args.update
+            or args.previous
+        ):
+            parser.error("Run --preflight separately from installation or updates.")
+        device = updater.Updater()
+        device.platform_check()
+        device.ensure_host_stopped()
+        print("Pi platform and control-process checks passed. No changes made.")
+        return
     if args.release_base_url:
         args.release_base_url = updater.release_base(args.release_base_url)
     if args.build and (args.update or args.previous):
@@ -180,6 +200,7 @@ def main():
             parser.error("--offline requires --bundle")
         args.ui_only = True
     updater.Updater().platform_check()
+    updater.Updater().ensure_host_stopped()
     if not (args.build or args.tag or args.latest_stable or args.bundle):
         tags = subprocess.check_output(
             ["git", "tag", "--points-at", "HEAD", "--list", "v*"], cwd=ROOT, text=True

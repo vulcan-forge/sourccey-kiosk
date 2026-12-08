@@ -160,7 +160,7 @@ def install(user):
     as_user(
         python,
         "-c",
-        "from lerobot_robot_sourccey.robots.sourccey.sourccey_host import Sourccey, sourccey_pb2, TelemetryMonitor; from lerobot_robot_sourccey.robots.sourccey.sourccey_client import SourcceyClient; assert 'expires_at_unix_ms' in sourccey_pb2.SourcceyRobotAction.DESCRIPTOR.fields_by_name and 'telemetry_json' in sourccey_pb2.SourcceyRobotState.DESCRIPTOR.fields_by_name",
+        "from lerobot_robot_sourccey.robots.sourccey.sourccey_host import Sourccey, sourccey_pb2, TelemetryMonitor; from lerobot_robot_sourccey.robots.sourccey.host_runtime import run_session, hardware_lock; from lerobot_robot_sourccey.robots.sourccey.host_control import CommandSession, RelayMailbox; assert 'expires_at_unix_ms' in sourccey_pb2.SourcceyRobotAction.DESCRIPTOR.fields_by_name and 'telemetry_json' in sourccey_pb2.SourcceyRobotState.DESCRIPTOR.fields_by_name",
     )
     as_user("touch", env / ".installed")
     groups = [
@@ -194,8 +194,10 @@ def install(user):
         check=True,
     )
     subprocess.run(["udevadm", "settle", "--timeout=10"], check=True)
-    for name in ("manager.py", "worker.py", "station.py", "LICENSE"):
+    for name in ("manager.py", "station.py", "LICENSE"):
         install_file("/opt/sourccey-host/" + name, (HERE / "robot" / name).read_text())
+    # Full setup retires the old kiosk-specific loop after installing the shared host.
+    Path("/opt/sourccey-host/worker.py").unlink(missing_ok=True)
     install_file(
         "/etc/tmpfiles.d/sourccey.conf",
         "f /run/sourccey-motion.lock 0644 root root -\n",

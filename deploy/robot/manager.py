@@ -2,6 +2,7 @@
 
 import dataclasses
 import fcntl
+import functools
 import importlib.metadata
 import json
 import os
@@ -23,12 +24,25 @@ LOCK = Path("/run/sourccey-motion.lock")
 MAGIC = "SOURCCEY_DISCOVER_V1"
 MODULE = "lerobot_robot_sourccey.robots.sourccey."
 JOBS = {
-    "remote": [str(Path(__file__).with_name("worker.py").resolve()), "remote"],
-    "local": [str(Path(__file__).with_name("worker.py").resolve()), "local"],
+    "remote": ["-m", MODULE + "sourccey_host", "--mode", "remote"],
+    "local": ["-m", MODULE + "sourccey_host", "--mode", "local"],
     "calibrate": ["-m", MODULE + "calibrate"],
     "full": ["-m", MODULE + "calibrate", "--full-reset", "--yes"],
     "untorque": ["-m", MODULE + "modules.torque.untorque", "--id=sourccey"],
 }
+
+
+@functools.lru_cache(maxsize=1)
+def runtime_identity():
+    try:
+        package = importlib.metadata.distribution("lerobot-robot-sourccey")
+        source = json.loads(package.read_text("direct_url.json") or "{}")
+        return {
+            "version": package.version,
+            "commit": source.get("vcs_info", {}).get("commit_id"),
+        }
+    except (importlib.metadata.PackageNotFoundError, ValueError):
+        return {}
 
 
 class Supervisor:
@@ -79,6 +93,7 @@ class Supervisor:
                 pass
         return dict(
             protocol=1,
+            runtime=runtime_identity(),
             epoch=self.epoch,
             mode=self.mode,
             stopping=self.stopping,
@@ -103,12 +118,21 @@ class Supervisor:
             with child:
                 env = dict(
                     os.environ,
-                    KIOSK_FD=str(child.fileno()),
                     VULCAN_DEVICE_CREDENTIALS_PATH=str(credentials()),
                     SOURCCEY_CLOUD_CREDENTIALS_PATH=str(credentials()),
                 )
+                command = list(JOBS[mode])
+                if mode in ("local", "remote"):
+                    command += [
+                        "--control-fd",
+                        str(child.fileno()),
+                        "--lock-fd",
+                        str(lock.fileno()),
+                        "--status-path",
+                        str(RUN / "sample"),
+                    ]
                 self.process = subprocess.Popen(
-                    [os.environ["KIOSK_PYTHON"], "-u", *JOBS[mode]],
+                    [os.environ["KIOSK_PYTHON"], "-u", *command],
                     cwd=RUN,
                     env=env,
                     stdin=subprocess.DEVNULL,

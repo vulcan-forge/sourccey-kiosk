@@ -5,7 +5,9 @@ Sourccey Kiosk checkout as the normal robot login with sudo access. Use the
 same account as the previous kiosk to retain its LeRobot calibration and
 production/staging pairing files under `~/.cache/huggingface/lerobot`.
 Keep the original SD card or an image for the first hardware trial. Stop the
-old host, manual drive and desktop autostart before switching. Never run
+old host, manual drive and desktop autostart before switching. Run
+`python3 setup/setup.py --preflight` before building or installing; it lists
+competing processes without changing the system. Never run
 two host implementations on the same robot.
 
 ## First test before a release exists
@@ -108,13 +110,14 @@ log is also available at `/var/log/sourccey-host/runtime.log`.
    sensors. Workstation mode exposes the upstream network protocol on the LAN.
    Use a trusted isolated robot network. Test the actual workstation client's
    command cadence. A gap over the configured watchdog after commands begin
-   ends the session and requires a fresh start. Test cloud relay separately.
+   ends the session and requires a fresh start. Test cloud relay separately with fresh command deadlines; see
+   [the shared runtime and migration guide](robot-runtime.md).
 5. Measure [physical boot and readiness](performance.md), then test a signed
    upgrade and rollback on a spare image before customer deployment.
 
 The system service starts idle. It serializes hardware jobs and samples battery
-while idle. The worker uses the pinned package's robot, protocol, telemetry and
-relay classes with a kiosk-specific session loop. Local drive skips camera
+while idle. Hardware sessions run the pinned package's shared `sourccey-host` entry point.
+The kiosk contains no device/control loop or WebSocket implementation. Local drive skips camera
 initialization. Workstation mode still initializes cameras before readiness.
 Both modes disable the added robot-side startup ramp. Local drive reuses the
 desktop's keyboard mapper: it starts at the requested speed from rest and keeps

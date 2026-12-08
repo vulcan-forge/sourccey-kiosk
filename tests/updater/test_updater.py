@@ -165,6 +165,25 @@ class DeviceTests(ReleaseFixture):
             device.maintenance()
         self.assertFalse((device.public / "maintenance.json").exists())
 
+    def test_old_desktop_manual_drive_and_worker_block_migration(self):
+        device = self.device()
+        for argument in (
+            b"/usr/bin/vulcan-studio",
+            b"lerobot_robot_sourccey.robots.sourccey.manual_drive",
+            b"lerobot_robot_sourccey.robots.sourccey.modules.websocket_relay.main",
+            b"/opt/sourccey-host/worker.py",
+        ):
+            with self.subTest(argument=argument):
+                process = device.proc / "43"
+                process.mkdir(exist_ok=True)
+                (process / "cmdline").write_bytes(
+                    b"python3\0" + argument + b"\0secret-token\0"
+                )
+                with self.assertRaises(updater.UpdateError) as raised:
+                    device.ensure_host_stopped()
+                self.assertNotIn("secret-token", str(raised.exception))
+                self.assertIn("PID 43", str(raised.exception))
+
     def test_no_maintenance_authorization_blocks_install_before_apt(self):
         device = self.device()
         with self.assertRaises(FileNotFoundError):

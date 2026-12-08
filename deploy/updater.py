@@ -49,6 +49,43 @@ class UpdateError(Exception):
     pass
 
 
+def active_control_processes(proc=Path("/proc")):
+    """Identify control owners without exposing credentials from process arguments."""
+    found = []
+    for process in proc.iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            args = (process / "cmdline").read_bytes().split(b"\0")
+        except FileNotFoundError:
+            continue
+        for argument in args:
+            name = argument.decode(errors="replace")
+            if (
+                Path(name).name
+                in (
+                    "sourccey-host",
+                    "sourccey_host.py",
+                    "sourccey-manual-drive",
+                    "sourccey-calibrate",
+                    "sourccey-teleop-calibrate",
+                    "vulcan-studio",
+                    "sourccey-desktop",
+                )
+                or name.endswith(
+                    (".sourccey_host", ".manual_drive", ".websocket_relay.main")
+                )
+                or (
+                    name.startswith("lerobot_robot_sourccey.")
+                    and name.endswith((".calibrate", ".modules.torque.untorque"))
+                )
+                or (Path(name).name == "worker.py" and "/sourccey-host/" in name)
+            ):
+                found.append((process.name, Path(name).name))
+                break
+    return found
+
+
 class BusyError(UpdateError):
     pass
 
@@ -402,22 +439,11 @@ class Updater:
     def ensure_host_stopped(self) -> None:
         # Also reject independently launched legacy hosts.
         # Never infer safety from the absence of a desktop connection.
-        for process in self.proc.iterdir():
-            if not process.name.isdigit():
-                continue
-            try:
-                args = (process / "cmdline").read_bytes().split(b"\0")
-            except FileNotFoundError:
-                continue
-            for argument in args:
-                name = argument.decode(errors="replace")
-                if Path(name).name in (
-                    "sourccey-host",
-                    "sourccey_host.py",
-                ) or name.endswith(".sourccey_host"):
-                    raise UpdateError(
-                        "Stop the robot host before entering update maintenance mode."
-                    )
+        if conflicts := active_control_processes(self.proc):
+            raise UpdateError(
+                "Stop the robot host, manual drive, relay and old desktop before setup or updates: "
+                + ", ".join(f"PID {pid} ({name})" for pid, name in conflicts)
+            )
 
     def maintenance(self) -> None:
         with self.lock(), motion_lock():

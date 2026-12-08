@@ -5,7 +5,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fixtures import ROOT, ReleaseFixture, updater
 
@@ -15,7 +15,6 @@ import manager
 import provision
 import runtime_setup
 import station
-from worker import Hold
 
 import setup
 
@@ -98,19 +97,47 @@ class Kiosk(ReleaseFixture):
         with self.assertRaises(updater.UpdateError):
             setup.fetch(dest, self.key, "v../latest", download)
 
-    def test_release_and_expiry_latch(self):
-        hold = Hold()
-        hold.accept(["w", 1.2, 1, 0, False], 1)
-        self.assertFalse(hold.current(1))
-        hold.accept(["w", 1.3, 1, 0, True], 1)
-        self.assertEqual(hold.current(1.2), "w")
-        hold.accept(["w", 1.65, 1, 0, False], 1.4)
-        self.assertFalse(hold.current(1.4))
-        hold.accept(["s", 1.7, 2, 0, True], 1.5)
-        self.assertEqual(hold.current(1.5), "s")
-        hold.accept(["", 1.8, 2, 0, False], 1.6)
-        hold.accept(["s", 1.9, 2, 0, False], 1.7)
-        self.assertFalse(hold.current(1.7))
+    def test_runtime_identity_reports_installed_revision_without_source_credentials(
+        self,
+    ):
+        package = Mock(version="0.2.11")
+        package.read_text.return_value = json.dumps(
+            {
+                "url": "https://private-token@example.test/repo.git",
+                "vcs_info": {"commit_id": "a" * 40},
+            }
+        )
+        manager.runtime_identity.cache_clear()
+        try:
+            with patch.object(
+                manager.importlib.metadata, "distribution", return_value=package
+            ):
+                identity = manager.runtime_identity()
+                self.assertEqual(identity, {"version": "0.2.11", "commit": "a" * 40})
+                self.assertNotIn("private-token", json.dumps(identity))
+        finally:
+            manager.runtime_identity.cache_clear()
+
+    def test_preflight_is_read_only_and_conflicts_block_build_before_changes(self):
+        device = updater.Updater()
+        with (
+            patch.object(updater, "Updater", return_value=device),
+            patch.object(device, "platform_check"),
+            patch.object(device, "ensure_host_stopped") as stopped,
+            patch.object(setup, "build") as build,
+            patch.object(setup.subprocess, "run") as commands,
+            patch.object(sys, "argv", ["setup.py", "--preflight"]),
+        ):
+            setup.main()
+            stopped.assert_called_once()
+            build.assert_not_called()
+            commands.assert_not_called()
+            stopped.side_effect = updater.UpdateError("Stop old desktop")
+            with patch.object(sys, "argv", ["setup.py", "--build"]):
+                with self.assertRaisesRegex(updater.UpdateError, "old desktop"):
+                    setup.main()
+            build.assert_not_called()
+            commands.assert_not_called()
 
     def test_real_child_exclusion_stale_status_and_stop(self):
         lock = self.root / "lock"
