@@ -1,0 +1,48 @@
+{
+  "name": "sourccey-kiosk",
+  "version": "0.1.0",
+  "description": "The local touchscreen interface for Sourccey robots.",
+  "packageManager": "bun@1.4.5",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "private": true,
+  "scripts": {
+    "dev": "next dev --webpack --hostname 127.0.0.1 --port 1420",
+    "build": "next build --webpack",
+    "preview": "bun scripts/preview.ts",
+    "lint": "eslint . --max-warnings=0",
+    "typecheck": "next typegen && tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check:performance": "bun scripts/check-performance.ts",
+    "test:browser": "playwright test",
+    "check": "bun run lint && bun run typecheck && bun run build && bun run check:performance",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:dev:kiosk": "tauri dev --config src-tauri/tauri.kiosk.conf.json",
+    "tauri:build": "tauri build",
+    "tauri:build:kiosk": "tauri build --config src-tauri/tauri.kiosk.conf.json",
+    "tauri:check": "cargo check --locked --manifest-path src-tauri/Cargo.toml"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@tailwindcss/postcss": "4.3.5",
+    "@tauri-apps/cli": "2.13.0",
+    "@types/bun": "1.4.5",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "eslint": "10.16.0",
+    "eslint-config-next": "16.5.1",
+    "prettier": "3.10.2",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3"
+  }
+}

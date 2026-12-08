@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  --color-canvas: #101411;
+  --color-panel: #171c18;
+  --color-line: #2b332c;
+  --color-muted: #a7b0a8;
+  --color-accent: #c3f17c;
+}
+
+:root {
+  color-scheme: dark;
+  background: #101411;
+}
+html {
+  scroll-padding-top: 1rem;
+}
+body {
+  margin: 0;
+  color: #eef1eb;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+button,
+a,
+summary {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+button,
+summary {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+:focus-visible {
+  outline: 2px solid #c3f17c;
+  outline-offset: 5px;
+}
+::selection {
+  background: #c3f17c;
+  color: #101411;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation: none !important;
+    transition: none !important;
+  }
+}
