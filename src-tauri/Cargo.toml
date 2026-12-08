@@ -1,6 +1,6 @@
 [package]
 name = "sourccey-kiosk"
-version = "0.1.0"
+version = "0.0.1"
 description = "Sourccey robot touchscreen interface"
 authors = ["Vulcan Robotics"]
 edition = "2021"

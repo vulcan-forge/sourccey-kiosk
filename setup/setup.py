@@ -105,7 +105,12 @@ def main():
     source.add_argument("--latest-stable", action="store_true")
     source.add_argument("--bundle", type=Path, help="Local signed release directory")
     parser.add_argument(
-        "--public-key", type=Path, default=Path("/etc/sourccey-kiosk/update-public.pem")
+        "--public-key",
+        type=Path,
+        default=Path("/etc/sourccey-kiosk/update-public.pem")
+        if Path("/etc/sourccey-kiosk/update-public.pem").exists()
+        else ROOT / "deploy/update-public-key.txt",
+        help="Trusted key, defaulting to the installed key or this trusted checkout's public key",
     )
     parser.add_argument(
         "--kiosk-user",

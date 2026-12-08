@@ -9,7 +9,8 @@ have independent lifecycles.
 Only pushes of `v*` tags run `.github/workflows/release.yml`. Branch pushes and
 pull requests do not start Actions. Run `bun run check` locally. A tag must be a
 valid `vMAJOR.MINOR.PATCH` version, optionally with a prerelease suffix, and must
-match package.json, Tauri config, Cargo.toml, and the app entry in Cargo.lock.
+supply the application version. CI stamps package.json, Tauri config, Cargo.toml
+and the app entry in Cargo.lock from that tag before validating and building.
 
 The workflow validates signing configuration and versions, runs frontend,
 browser and updater tests, and compiles on a native `ubuntu-24.04-arm` runner
@@ -191,3 +192,40 @@ signing secret and public-key variable. The tag workflow verifies that these
 are configured, publishes the signed bundle under the kiosk prefix, then
 publishes the GitHub mirror. No branch-push build is added. A Spaces upload
 cannot create a release trusted by robots without the signing key.
+
+## One-time setup and routine tag releases
+
+Run `bun run release:preflight` after authenticating the GitHub CLI with
+repository Actions Secrets and Variables permissions. With authorization to
+create the publishing credentials, `bun run release:configure` creates missing
+signing and bucket-scoped Spaces credentials, stores private values as
+encrypted repository secrets, and preserves existing complete configuration.
+The signing keypair remains under ignored `.local/release-signing` for backup.
+Spaces credentials are passed through memory and stdin, without printing them.
+
+Once configured, commit and push the source you want to release, then push a
+new tag. The application version is stamped from the tag automatically in CI.
+For example, the first release can be requested with the following commands.
+
+```sh
+git tag v0.0.1
+git push origin v0.0.1
+```
+
+The workflow validates the application, builds natively on the GitHub ARM64
+runner using Debian 12 libraries and compiler caches, signs the release,
+verifies the uploaded version folder in Spaces, advances the kiosk latest
+manifest for stable tags, and publishes the GitHub Release mirror. Prereleases
+retain their version folder without changing the stable latest manifest.
+No local application build is necessary when pushing a tag.
+
+`layout.json` only describes the storage layout. It contains no robot telemetry
+and is not the version-discovery manifest. The updater trusts the separately
+signed `latest.json`.
+
+Fresh installs and existing installed kiosks use the same signed release
+bundle. Initial provisioning installs the OS/hardware prerequisites and the
+pinned Python environment. `--update` changes the kiosk package and retains
+the previous version. Device-side checks and downloads are automatic.
+Installation remains an explicit action while the robot session is stopped.
+Physical Pi installation and power-on timing still require hardware validation.

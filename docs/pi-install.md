@@ -264,3 +264,14 @@ versions. Latest changes are checked at the origin with cache revalidation.
 The supplied DigitalOcean account token was used only for account setup, and
 the temporary Spaces initialization key was revoked after use. It is not a CI
 publishing credential. Configure dedicated publishing secrets before tagging.
+
+For a fresh installation from a trusted checkout, setup now uses
+`deploy/update-public-key.txt` automatically. An existing Pi always prefers
+its installed trust key. You can override the source explicitly with
+`--public-key`. The repository contains only the signing public key. The
+private key is backed up locally under the ignored `.local/release-signing`.
+
+The first production version is prepared as `v0.0.1`. If a test Pi already has
+the earlier development package `0.1.0`, `0.0.1` is numerically older. Use
+`--previous --tag v0.0.1` for that deliberate transition, or provision a fresh
+image. Ordinary update checks continue to prevent implicit downgrades.

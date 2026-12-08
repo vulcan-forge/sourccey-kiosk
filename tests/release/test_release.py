@@ -174,3 +174,61 @@ class ReleaseTests(ReleaseFixture):
             "updater/sourccey-kiosk/",
             updater.release_prefix("v0.1.0", updater.DEFAULT_RELEASE_BASE),
         )
+
+    def test_release_configuration_preserves_existing_credentials(self):
+        import subprocess
+
+        spec = importlib.util.spec_from_file_location(
+            "configure_tools", ROOT / "scripts/release/configure.py"
+        )
+        tools = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tools)
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args)
+            result = "[]"
+            if "secret" in args and "list" in args:
+                result = json.dumps([{"name": name} for name in tools.REQUIRED])
+            if "variable" in args and "list" in args:
+                result = json.dumps([{"name": "KIOSK_UPDATE_PUBLIC_KEY"}])
+            return subprocess.CompletedProcess(args, 0, result, "")
+
+        with patch.object(tools, "run", side_effect=run):
+            self.assertTrue(tools.configure(write=True))
+        self.assertFalse(any("create" in args or "set" in args for args in calls))
+
+    def test_failed_spaces_secret_upload_revokes_new_key(self):
+        import subprocess
+
+        spec = importlib.util.spec_from_file_location(
+            "configure_tools", ROOT / "scripts/release/configure.py"
+        )
+        tools = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tools)
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args)
+            result = "[]"
+            if "secret" in args and "list" in args:
+                result = json.dumps([{"name": "KIOSK_UPDATE_PRIVATE_KEY"}])
+            if "variable" in args and "list" in args:
+                result = json.dumps([{"name": "KIOSK_UPDATE_PUBLIC_KEY"}])
+            if "create" in args:
+                result = json.dumps(
+                    [{"access_key": "fixture-id", "secret_key": "fixture-secret"}]
+                )
+            if "set" in args and "SPACES_SECRET_ACCESS_KEY" in args:
+                raise subprocess.CalledProcessError(1, args)
+            return subprocess.CompletedProcess(args, 0, result, "")
+
+        with (
+            patch.object(tools, "run", side_effect=run),
+            patch.object(tools.subprocess, "run"),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                tools.configure(write=True)
+        self.assertTrue(
+            any("delete" in args and "fixture-id" in args for args in calls)
+        )

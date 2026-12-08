@@ -1,6 +1,6 @@
 {
   "name": "sourccey-kiosk",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "The local touchscreen interface for Sourccey robots.",
   "packageManager": "bun@1.4.5",
   "engines": {
@@ -26,7 +26,9 @@
     "tauri:check": "cargo check --locked --manifest-path src-tauri/Cargo.toml",
     "test:updates": "python3 -m unittest discover -s tests/updater -v && python3 -m unittest discover -s tests/release -v",
     "release:keygen": "python3 scripts/release/release.py keygen",
-    "release:version": "python3 scripts/release/bump-version.py"
+    "release:version": "python3 scripts/release/bump-version.py",
+    "release:configure": "python3 scripts/release/configure.py --configure",
+    "release:preflight": "python3 scripts/release/configure.py"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
