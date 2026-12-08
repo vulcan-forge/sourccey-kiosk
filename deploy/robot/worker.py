@@ -89,21 +89,28 @@ def local(robot, monitor):
                 break
             hold.accept(json.loads(packet), time.monotonic())
         key = hold.current(time.monotonic())
-        if previous and previous != key:
+        if (
+            previous
+            and previous != key
+            and (not key or key in ("q", "e") or previous in ("q", "e"))
+        ):
             robot.stop_motion()
+        # Reuse the desktop mapper every tick, including while released. Its
+        # virtual velocity decays normally while the hardware stop stays immediate.
+        if previous != key:
+            mapping._z_pos_cmd_initialized = False
+        if key:
+            mapping.speed_index = hold.speed
+        lift = key in ("q", "e")
         if key:
             caps = robot.control_capabilities()
-            lift = key in ("q", "e")
             if not caps["lift_ready" if lift else "base_ready"]:
                 raise RuntimeError("Axis unavailable")
-            position = float(robot.z_actuator.read_position()) if lift else None
-            if lift and not math.isfinite(position):
-                raise ValueError("No lift position")
-            if previous != key:
-                mapping._z_pos_cmd_initialized = False
-                mapping._y_cmd_smoothed = 0.0
-            mapping.speed_index = hold.speed
-            action = mapping._from_keyboard_to_base_action([key], position)
+        position = float(robot.z_actuator.read_position()) if lift else None
+        if lift and not math.isfinite(position):
+            raise ValueError("No lift position")
+        action = mapping._from_keyboard_to_base_action([key] if key else [], position)
+        if key:
             command = {
                 k: v
                 for k, v in action.items()
@@ -204,8 +211,7 @@ def main(mode):
     robot = Sourccey(
         SourcceyConfig(
             id="sourccey",
-            wheel_soft_start_enabled=True,
-            wheel_soft_start_duration_s=0.5,
+            wheel_soft_start_enabled=False,
             **({"cameras": {}} if mode == "local" else {}),
         )
     )

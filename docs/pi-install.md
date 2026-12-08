@@ -116,13 +116,24 @@ The system service starts idle. It serializes hardware jobs and samples battery
 while idle. The worker uses the pinned package's robot, protocol, telemetry and
 relay classes with a kiosk-specific session loop. Local drive skips camera
 initialization. Workstation mode still initializes cameras before readiness.
-Both modes enable the robot-side wheel PWM ramp: a full-output request starts
-at zero and reaches 100% in 0.5 seconds with regular commands. Stops remain
-immediate; reversals and restarts begin from zero. This uses commanded output,
-not measured wheel speed, and does not limit current or detect a stalled wheel.
-Measure battery voltage and current during starts and reversals on the Pi.
+Both modes disable the added robot-side startup ramp. Local drive reuses the
+desktop's keyboard mapper: it starts at the requested speed from rest and keeps
+the existing forward/backward and strafe slew while moving. Direction changes
+preserve both axes' smoothing state. Release and command expiry still stop the
+hardware immediately; idle ticks let the mapper settle without sending motion.
+Rotation retains the desktop mapping, which does not apply that translation slew.
+This uses commanded output, not measured wheel speed.
 The runtime revision supplies this behavior; rerun full setup to install it.
 An ordinary UI update or rollback leaves the Python runtime unchanged.
+
+Wheel behavior was compared with desktop revision `63f0648` (December 3, 2026),
+whose LeRobot pin selected Sourccey `0.2.4.dev12`. The keyboard mapping, X/Y slew,
+mecanum conversion and motor driver match that runtime baseline. Protocol,
+session expiry and hardware ownership retain the current kiosk safeguards.
+With the pinned robot packages installed in the active Python environment, run
+`python -m unittest discover -s tests/runtime -v` to check rapid direction changes,
+all three speed levels and immediate release through the real desktop mapper.
+
 The touchscreen stop and software timeouts depend on responsive software and
 hardware. Keep physical stop access during commissioning. UI rollback restores
 only the kiosk package. Restore the saved image for a full migration rollback.
