@@ -4,11 +4,13 @@ import os
 import shutil
 import sys
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 from fixtures import ROOT, ReleaseFixture, updater
 
 sys.path[:0] = [str(ROOT), str(ROOT / "deploy/robot")]
+import hardware_setup
 import manager
 import provision
 import runtime_setup
@@ -19,6 +21,45 @@ import setup
 
 
 class Kiosk(ReleaseFixture):
+    def test_hardware_boot_config_is_global_idempotent_and_preserves_other_options(
+        self,
+    ):
+        original = "[all]\nusb_max_current_enable=0\ndtoverlay=custom\n[none]\n# disabled section\n"
+        configured = hardware_setup.boot_config(original)
+        self.assertIn(original.rstrip(), configured)
+        self.assertIn("[all]\ndtparam=i2c_arm=on\ndtparam=spi=on\n[pi5]", configured)
+        self.assertIn("usb_max_current_enable=1", configured)
+        self.assertIn("dtparam=fan_temp3_speed=255", configured)
+        self.assertEqual(hardware_setup.boot_config(configured), configured)
+        path = self.root / "config.txt"
+        path.write_text(original)
+        self.assertTrue(hardware_setup.configure_boot(path))
+        self.assertFalse(hardware_setup.configure_boot(path))
+        self.assertEqual(
+            path.with_name("config.txt.before-sourccey-hardware").read_text(), original
+        )
+
+    def test_malformed_boot_block_is_rejected(self):
+        with self.assertRaises(ValueError):
+            hardware_setup.boot_config(hardware_setup.BEGIN)
+
+    def test_capture_presence_is_not_inferred_from_playback(self):
+        original = Path.read_text
+        for pcm, expected in [
+            ("00-00: USB : playback 1", False),
+            ("00-00: USB : playback 1 : capture 1", True),
+        ]:
+
+            def read(path, *args, **kwargs):
+                if str(path) == "/proc/asound/pcm":
+                    return pcm
+                return original(path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", read):
+                self.assertEqual(
+                    station.system_info()["devices"]["microphone"], expected
+                )
+
     def test_existing_user_uv_needs_no_download(self):
         binary = self.root / ".local/bin/uv"
         binary.parent.mkdir(parents=True)

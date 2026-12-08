@@ -62,7 +62,8 @@
           "/usr/lib/sourccey-kiosk/provision/robot/runtime.json": "../deploy/robot/runtime.json",
           "/usr/lib/sourccey-kiosk/provision/robot/station.py": "../deploy/robot/station.py",
           "/usr/lib/sourccey-kiosk/provision/robot/worker.py": "../deploy/robot/worker.py",
-          "/usr/lib/sourccey-kiosk/provision/robot/arm64.txt": "../deploy/robot/arm64.txt"
+          "/usr/lib/sourccey-kiosk/provision/robot/arm64.txt": "../deploy/robot/arm64.txt",
+          "/usr/lib/sourccey-kiosk/provision/hardware_setup.py": "../deploy/hardware_setup.py"
         },
         "postInstallScript": "../deploy/postinst",
         "postRemoveScript": "../deploy/postrm"

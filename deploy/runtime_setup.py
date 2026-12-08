@@ -6,6 +6,7 @@ import json
 import os
 import pwd
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -83,6 +84,8 @@ def install(user):
         root / hashlib.sha256(pins.encode() + constraints.read_bytes()).hexdigest()[:16]
     )
     python = env / "bin/python"
+
+    runpy.run_path(str(HERE / "hardware_setup.py"))["install"]()
 
     def as_user(*args, capture=False):
         return subprocess.run(
@@ -166,11 +169,6 @@ def install(user):
         if g.gr_name in ("dialout", "gpio", "i2c", "spi", "video", "audio", "render")
     ]
     subprocess.run(["usermod", "-aG", ",".join(groups), user], check=True)
-    for interface in ("i2c", "spi"):
-        if shutil.which("raspi-config"):
-            subprocess.run(
-                ["raspi-config", "nonint", "do_" + interface, "0"], check=True
-            )
     rules = Path("/etc/udev/rules.d/99-robot-hardware-ports.rules")
     content = (HERE / "robot" / rules.name).read_text()
     for other in rules.parent.glob("*.rules"):
@@ -186,6 +184,16 @@ def install(user):
             shutil.copy2(rules, rules.with_suffix(".backup"))
     install_file(rules, content)
     subprocess.run(["udevadm", "control", "--reload-rules"], check=True)
+    subprocess.run(
+        [
+            "udevadm",
+            "trigger",
+            "--subsystem-match=tty",
+            "--subsystem-match=video4linux",
+        ],
+        check=True,
+    )
+    subprocess.run(["udevadm", "settle", "--timeout=10"], check=True)
     for name in ("manager.py", "worker.py", "station.py", "LICENSE"):
         install_file("/opt/sourccey-host/" + name, (HERE / "robot" / name).read_text())
     install_file(

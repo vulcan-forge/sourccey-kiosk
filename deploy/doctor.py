@@ -1,6 +1,7 @@
 """Read-only post-install checks. Run as the kiosk login after reboot."""
 
 import json
+import os
 import socket
 import subprocess
 from pathlib import Path
@@ -34,6 +35,36 @@ def main():
         check(name, present, "detected" if present else "missing")
     for device in ("i2c-1", "spidev0.0"):
         check(device, Path("/dev", device).exists(), "")
+    cameras = [
+        Path("/dev", name)
+        for name in (
+            "cameraFrontLeft",
+            "cameraFrontRight",
+            "cameraWristLeft",
+            "cameraWristRight",
+            "cameraFrontBottom",
+        )
+    ]
+    targets = [path.resolve() for path in cameras if path.exists()]
+    check("Five distinct cameras", len(set(targets)) == 5, str(targets))
+    for path in [
+        *cameras,
+        Path("/dev/lidarFront"),
+        Path("/dev/i2c-1"),
+        Path("/dev/spidev0.0"),
+    ]:
+        check("Device access", os.access(path, os.R_OK | os.W_OK), str(path))
+    for name, command in [
+        ("Microphone capture devices", ["arecord", "-l"]),
+        ("USB devices", ["lsusb"]),
+    ]:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+            check(
+                name, result.returncode == 0, (result.stdout or result.stderr).strip()
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            check(name, False, str(exc))
     try:
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(2)

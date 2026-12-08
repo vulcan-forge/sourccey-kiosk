@@ -119,3 +119,38 @@ initialization. Workstation mode still initializes cameras before readiness.
 The touchscreen stop and software timeouts depend on responsive software and
 hardware. Keep physical stop access during commissioning. UI rollback restores
 only the kiosk package. Restore the saved image for a full migration rollback.
+
+## Computer setup integration
+
+Full setup now includes the Pi hardware prerequisites reviewed from
+[computer-setup revision 28a1c1c](https://github.com/vulcan-forge/computer-setup/tree/28a1c1cf666aff672c7927a68b5ddc3897ba458a/2025/raspberry-pi).
+They are shipped inside each signed kiosk package. One setup command handles
+OS hardware preparation, runtime installation and kiosk installation.
+
+- Enables I²C and SPI in a managed boot configuration block. A backup is saved
+  beside config.txt before the first change. The block handles conditional
+  config sections and repeated runs without duplicating settings.
+- Uses the existing production USB power and Pi 5 fan profile. The robot power
+  supply must support the attached USB load. This includes
+  `usb_max_current_enable=1` and maximum fan PWM above 30°C, matching the source
+  setup. See [Raspberry Pi power documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html).
+- Installs GPIO/I²C and PortAudio libraries, ALSA capture/playback utilities,
+  USB diagnostics and V4L2 diagnostics. Loads I²C, USB audio and USB camera
+  kernel modules on reboot. USB microphones use the standard audio driver.
+- Retains all five physical camera mappings and the front LiDAR mapping.
+  Reloads and triggers device rules, then settles them. The doctor checks for
+  five distinct camera targets and access permissions, and lists ALSA capture
+  devices. Home hardware status distinguishes a microphone from audio output.
+
+Reboot after full setup. Run `python3 deploy/doctor.py` as the kiosk account.
+Microphone detection establishes capture-device presence. Test actual audio
+capture through the robot audio runtime during commissioning. Full setup does
+not record audio or guess a microphone when several capture devices exist.
+A non-USB microphone may require a device-specific overlay. The audited
+computer-setup repo does not specify one.
+
+Local drive intentionally leaves cameras unopened. Start workstation mode to
+verify frames from all five cameras and fresh LiDAR telemetry. The setup does
+not run the old repo's development environment installers or recreate its
+6 GB swap file. Use `--ui-only` for an ordinary kiosk reinstall that should
+skip hardware preparation and runtime installation.
