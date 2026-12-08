@@ -67,6 +67,27 @@ New snapshots replace old ones; slow consumers do
 not create a video backlog. The host sends independent copies to LAN and cloud,
 so the cloud relay does not consume frames intended for the LAN workstation.
 
+## Planned WebSocket channels
+
+The agreed three-connection design uses these endpoint names:
+
+| Channel                              | Proposed endpoint        | Corresponding LAN port |
+| ------------------------------------ | ------------------------ | ---------------------- |
+| Actions and control acknowledgements | `/ws/robot/actions`      | TCP 5555               |
+| Observations, cameras and telemetry  | `/ws/robot/observations` | TCP 5556               |
+| Events, audio and request responses  | `/ws/robot/events`       | TCP 5557               |
+
+All three connections use WSS on the same public port, normally 443, and belong
+to the same authenticated robot session. Separate connections allow independent
+buffering for actions, observations and events. Discovery continues to use
+pairing and HTTPS session lookup; it does not need another WebSocket port.
+LAN discovery remains UDP 42111.
+
+These endpoints are planned, not implemented. The current runtime uses one
+`/ws/robot` connection for actions and observations. The event bridge and matching
+cloud server routes remain implementation work. The LAN event channel is
+optional and disabled by default.
+
 ## Switching the Pi from the desktop
 
 1. Keep a bootable copy of the current SD card. Use the same non-root robot
