@@ -49,6 +49,18 @@ def archive(bundle, folder, key, latest=False):
             pending = Path(temp) / "latest"
             pending.symlink_to(tag, target_is_directory=True)
             os.replace(pending, link)
+            for name, target_name in (
+                ("latest.json", "update.json"),
+                ("latest.sig", "update.sig"),
+            ):
+                alias = folder / name
+                if alias.exists() and not alias.is_symlink():
+                    raise ValueError(
+                        "Latest manifest aliases must be managed symlinks."
+                    )
+                pointer = Path(temp) / name
+                pointer.symlink_to("latest/" + target_name)
+                os.replace(pointer, alias)
     return target
 
 

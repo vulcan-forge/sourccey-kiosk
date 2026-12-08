@@ -21,9 +21,12 @@ jobs:
         env:
           HAS_PRIVATE_KEY: ${{ secrets.KIOSK_UPDATE_PRIVATE_KEY != '' }}
           HAS_PUBLIC_KEY: ${{ vars.KIOSK_UPDATE_PUBLIC_KEY != '' }}
+          HAS_SPACES_KEY: ${{ secrets.SPACES_ACCESS_KEY_ID != '' }}
+          HAS_SPACES_SECRET: ${{ secrets.SPACES_SECRET_ACCESS_KEY != '' }}
         run: |
           test "$HAS_PRIVATE_KEY" = true || { echo 'Set the KIOSK_UPDATE_PRIVATE_KEY Actions secret before tagging a release.'; exit 1; }
           test "$HAS_PUBLIC_KEY" = true || { echo 'Set the KIOSK_UPDATE_PUBLIC_KEY Actions variable before tagging a release.'; exit 1; }
+          test "$HAS_SPACES_KEY" = true && test "$HAS_SPACES_SECRET" = true || { echo 'Set the Spaces publishing secrets before tagging a release.'; exit 1; }
       - name: Verify release declarations
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -96,15 +99,31 @@ jobs:
           retention-days: 14
 
   publish:
+    concurrency:
+      group: sourccey-kiosk-storage-publish
+      cancel-in-progress: false
     needs: arm64
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
           name: signed-arm64-release
           path: release
+      - name: Publish the kiosk Spaces prefix
+        env:
+          SPACES_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
+          SPACES_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user uv==0.8.4
+          options=()
+          if [[ "$RELEASE_TAG" != *-* ]]; then options+=(--latest); fi
+          "$HOME/.local/bin/uv" run scripts/release/publish-spaces.py --bundle release --public-key release/update-public.pem "${options[@]}"
       - name: Publish the completed release
         env:
           GH_TOKEN: ${{ github.token }}

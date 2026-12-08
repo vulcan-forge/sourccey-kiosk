@@ -105,3 +105,72 @@ class ReleaseTests(ReleaseFixture):
         (folder / "v0.1.0/update.sig").write_bytes(b"x" * 64)
         with self.assertRaisesRegex(ValueError, "different content"):
             tools.archive(first, folder, self.key)
+
+    def test_spaces_publisher_only_writes_kiosk_prefix_and_retains_old_builds(self):
+        import io
+        import types
+
+        spec = importlib.util.spec_from_file_location(
+            "spaces_publisher", ROOT / "scripts/release/publish-spaces.py"
+        )
+        tools = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tools)
+
+        class Missing(Exception):
+            pass
+
+        class Storage:
+            exceptions = types.SimpleNamespace(NoSuchKey=Missing)
+
+            def __init__(self):
+                self.objects = {"updater/latest.json": b"desktop manifest"}
+                self.writes = []
+
+            def get_object(self, **args):
+                if args["Key"] not in self.objects:
+                    raise Missing()
+                return {"Body": io.BytesIO(self.objects[args["Key"]])}
+
+            def put_object(self, **args):
+                self.writes.append(args)
+                self.objects[args["Key"]] = args["Body"]
+
+        client = Storage()
+        first = self.root / "first"
+        self.bundle(first, "0.1.0")
+        second = self.root / "second"
+        self.bundle(second, "0.1.1")
+        tools.publish(client, first, self.key, True)
+        tools.publish(client, second, self.key, True)
+        self.assertEqual(client.objects["updater/latest.json"], b"desktop manifest")
+        self.assertTrue(
+            all(w["Key"].startswith("updater/sourccey-kiosk/") for w in client.writes)
+        )
+        self.assertIn("updater/sourccey-kiosk/v0.1.0/update.json", client.objects)
+        self.assertEqual(
+            client.objects["updater/sourccey-kiosk/latest.json"],
+            (second / "update.json").read_bytes(),
+        )
+        tools.publish(client, first, self.key, True)
+        self.assertEqual(
+            client.objects["updater/sourccey-kiosk/latest.json"],
+            (second / "update.json").read_bytes(),
+        )
+        client.objects["updater/sourccey-kiosk/v0.1.0/update.json"] = b"changed"
+        before = len(client.writes)
+        with self.assertRaisesRegex(ValueError, "different bytes"):
+            tools.publish(client, first, self.key, True)
+        self.assertEqual(len(client.writes), before)
+
+    def test_default_release_source_has_its_own_latest_manifest(self):
+        self.assertEqual(
+            updater.manifest_urls(None, updater.DEFAULT_RELEASE_BASE),
+            (
+                "https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk/latest.json",
+                "https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk/latest.sig",
+            ),
+        )
+        self.assertIn(
+            "updater/sourccey-kiosk/",
+            updater.release_prefix("v0.1.0", updater.DEFAULT_RELEASE_BASE),
+        )

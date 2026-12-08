@@ -193,10 +193,12 @@ on your DigitalOcean server. Use a server with persistent storage and an HTTPS
 web server configured to serve this layout.
 
 ```text
-/srv/sourccey/releases/
+/srv/releases/updater/sourccey-kiosk/
   v0.1.0/  update.json, update.sig, sourccey-kiosk_0.1.0_arm64.deb
   v0.2.0/  update.json, update.sig, sourccey-kiosk_0.2.0_arm64.deb
   latest -> v0.2.0
+  latest.json -> latest/update.json
+  latest.sig -> latest/update.sig
 ```
 
 To archive a freshly built signed bundle on that server, run the following
@@ -206,11 +208,11 @@ versions cannot be replaced with different content.
 
 ```sh
 python3 scripts/release/archive.py --bundle dist/release \
-  --folder /srv/sourccey/releases --public-key /secure/update-public.pem --latest
+  --folder /srv/releases/updater/sourccey-kiosk --public-key /secure/update-public.pem --latest
 ```
 
 If using object storage instead of a server filesystem, upload the three files
-into each `vTAG/` prefix and copy the stable manifest/signature to `latest/`
+into each `vTAG/` prefix and copy the stable manifest/signature to `latest.json` and `latest.sig`
 after the package upload completes. Preserve older prefixes. The updater
 verifies signatures and checksums even when files are downloaded from a mirror.
 A mismatch during a latest-pointer change fails safely and can be retried.
@@ -220,17 +222,45 @@ public key. The folder address is saved for future background checks.
 
 ```sh
 uv run setup/setup.py --tag v0.2.0 --public-key ~/update-public.pem \
-  --release-base-url https://robots.example.com/releases
+  --release-base-url https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk
 ```
 
 You can override the folder for an individual update or restore with the same
-`--release-base-url` parameter. Omit it to use the saved source. GitHub remains
-the default for robots provisioned without a custom source. Mirrors carry the
+`--release-base-url` parameter. Omit it to use the saved source or the kiosk
+production Spaces prefix by default. Mirrors carry the
 original signed manifests unchanged. They do not supply new trust keys.
 
 A DigitalOcean build machine must produce an **ARM64** package against the
 supported Debian library baseline, such as the Debian 12 environment in the
 release workflow. An x86 server's native build will not run on the Pi. Building,
 signing and archiving can happen on that machine. Configure the server URL,
-HTTPS and release publishing before using this path. No DigitalOcean service
-has been deployed or configured by this repository change.
+HTTPS and release publishing before using this path. The existing `sourccey` NYC3 Space now has the kiosk prefix initialized.
+Its `layout.json` is public. The latest manifest is created by publishing the
+first signed ARM64 release.
+
+## Product separation in Spaces
+
+The production kiosk source is
+`https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk/`.
+Desktop's existing `updater/latest.json` is independent. Kiosk checks read
+`updater/sourccey-kiosk/latest.json` and `latest.sig`. Version folders live
+under `updater/sourccey-kiosk/vTAG/`. Publication never writes the desktop
+manifest or its artifact directories.
+
+To publish a signed bundle from a build machine, provide a bucket-scoped
+Spaces credential through `SPACES_ACCESS_KEY_ID` and
+`SPACES_SECRET_ACCESS_KEY`, then run the following command. Robot clients
+need only the public HTTPS source and trusted signing public key.
+
+```sh
+uv run scripts/release/publish-spaces.py --bundle dist/release \
+  --public-key /secure/update-public.pem --latest
+```
+
+Omit `--latest` for prereleases. The publisher verifies the signed package,
+checks existing version objects, uploads immutable versioned files, reads them
+back, and only then updates the latest signature and manifest. It retains old
+versions. Latest changes are checked at the origin with cache revalidation.
+The supplied DigitalOcean account token was used only for account setup, and
+the temporary Spaces initialization key was revoked after use. It is not a CI
+publishing credential. Configure dedicated publishing secrets before tagging.

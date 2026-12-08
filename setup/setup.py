@@ -21,9 +21,13 @@ import updater
 
 
 def fetch(folder, key, tag, download=updater.download, *, base=None):
-    prefix = updater.release_prefix(tag, base)
-    for name, limit in (("update.json", 65536), ("update.sig", 64)):
-        download(prefix + name, folder / name, limit)
+    base = base or updater.DEFAULT_RELEASE_BASE
+    manifest_url, signature_url = updater.manifest_urls(tag, base)
+    for url, name, limit in (
+        (manifest_url, "update.json", 65536),
+        (signature_url, "update.sig", 64),
+    ):
+        download(url, folder / name, limit)
     manifest = updater.read_manifest(folder, key, stable=tag is None)
     if tag and "v" + manifest["version"] != tag:
         raise ValueError("Signed version differs from requested tag")
@@ -117,7 +121,7 @@ def main():
     )
     parser.add_argument(
         "--release-base-url",
-        help="HTTPS storage folder containing vTAG/ and latest/ releases",
+        help="HTTPS product folder containing latest.json, latest.sig and vTAG/ releases",
     )
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument(

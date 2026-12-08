@@ -97,7 +97,7 @@ def bundle(
         "platform": "linux-arm64",
         "package": {
             "file": name,
-            "url": f"https://github.com/{updater.REPOSITORY}/releases/download/{tag}/{name}",
+            "url": f"{updater.DEFAULT_RELEASE_BASE}{tag}/{name}",
             "deb_version": deb_version,
             "size": destination.stat().st_size,
             "sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),

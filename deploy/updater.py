@@ -23,6 +23,9 @@ from pathlib import Path
 
 REPOSITORY = "vulcan-forge/sourccey-kiosk"
 LATEST = f"https://github.com/{REPOSITORY}/releases/latest/download/"
+DEFAULT_RELEASE_BASE = (
+    "https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk/"
+)
 PACKAGE = "sourccey-kiosk"
 MAX_PACKAGE = 64 * 1024 * 1024
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?\Z")
@@ -97,6 +100,14 @@ def release_prefix(tag=None, base=None):
     return (
         f"https://github.com/{REPOSITORY}/releases/download/{tag}/" if tag else LATEST
     )
+
+
+def manifest_urls(tag=None, base=None):
+    if base and tag is None:
+        root = release_base(base)
+        return root + "latest.json", root + "latest.sig"
+    root = release_prefix(tag, base)
+    return root + "update.json", root + "update.sig"
 
 
 def run(args: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -188,7 +199,10 @@ def read_manifest(directory: Path, public_key: Path, *, stable: bool = True) -> 
     expected_url = (
         f"https://github.com/{REPOSITORY}/releases/download/v{version}/{expected_file}"
     )
-    if package.get("file") != expected_file or package.get("url") != expected_url:
+    if package.get("file") != expected_file or package.get("url") not in (
+        expected_url,
+        DEFAULT_RELEASE_BASE + f"v{version}/{expected_file}",
+    ):
         raise UpdateError("Unexpected package location.")
     if not re.fullmatch(r"[a-f0-9]{64}", package.get("sha256", "")):
         raise UpdateError("Invalid package hash.")
@@ -296,7 +310,8 @@ class Updater:
                 )
             if base is None and self.config.exists():
                 base = json.loads(self.config.read_text()).get("release_base")
-            prefix = release_prefix(tag, base)
+            base = base or DEFAULT_RELEASE_BASE
+            manifest_url, signature_url = manifest_urls(tag, base)
             stable = tag is None and bundle is None
 
             def fetch(url, path, limit):
@@ -314,7 +329,7 @@ class Updater:
             ) as temporary:
                 folder = Path(temporary)
                 try:
-                    fetch(prefix + "update.json", folder / "update.json", 65536)
+                    fetch(manifest_url, folder / "update.json", 65536)
                 except urllib.error.HTTPError as exc:
                     if exc.code != 404:
                         raise
@@ -324,7 +339,7 @@ class Updater:
                             "The requested release was not found."
                         ) from exc
                     return None
-                fetch(prefix + "update.sig", folder / "update.sig", 64)
+                fetch(signature_url, folder / "update.sig", 64)
                 manifest = read_manifest(folder, self.key, stable=stable)
                 if tag and manifest["version"] != tag[1:]:
                     raise UpdateError("Signed version differs from the requested tag.")

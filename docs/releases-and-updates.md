@@ -177,3 +177,17 @@ session is stopped and restores the saved signed build. For any retained
 release use `--previous --tag vX.Y.Z` or `--previous --bundle DIR`. Normal
 background checks continue to select only newer stable releases. Checks may
 stage the current latest again after a rollback, but installation is explicit.
+
+## Production kiosk storage
+
+Kiosk release discovery uses
+`https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk/latest.json`
+and its `latest.sig`. These are separate from the desktop updater. The first
+signed release creates them. Until then checks report no published release.
+
+Configure GitHub secrets `SPACES_ACCESS_KEY_ID` and `SPACES_SECRET_ACCESS_KEY`
+for a dedicated publishing key scoped to bucket `sourccey`. Keep the existing
+signing secret and public-key variable. The tag workflow verifies that these
+are configured, publishes the signed bundle under the kiosk prefix, then
+publishes the GitHub mirror. No branch-push build is added. A Spaces upload
+cannot create a release trusted by robots without the signing key.

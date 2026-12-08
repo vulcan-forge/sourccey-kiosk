@@ -114,3 +114,9 @@ release, `--update --tag vX.Y.Z` for a UI update, and `--previous` for the saved
 rollback build. Versioned HTTPS folders, including a DigitalOcean server, are
 supported through `--release-base-url`. See the [Pi guide](docs/pi-install.md)
 for retained builds, offline restores and release storage.
+
+Production updates use the dedicated
+[Spaces kiosk prefix](https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk/layout.json).
+The kiosk owns its `latest.json`, `latest.sig` and version folders there.
+Desktop retains its existing updater manifest. Signed ARM64 release publication
+requires the signing configuration and dedicated Spaces publishing secrets.

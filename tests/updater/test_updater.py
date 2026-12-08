@@ -83,7 +83,11 @@ class DeviceTests(ReleaseFixture):
 
         def downloader(url, destination, limit):
             calls.append(url)
-            source = folder / url.rsplit("/", 1)[-1]
+            name = url.rsplit("/", 1)[-1]
+            source = folder / {
+                "latest.json": "update.json",
+                "latest.sig": "update.sig",
+            }.get(name, name)
             if source.stat().st_size > limit:
                 raise updater.UpdateError("oversized")
             shutil.copyfile(source, destination)
@@ -327,5 +331,5 @@ class DeviceTests(ReleaseFixture):
         self.bundle(folder)
         urls = self.feed(device, folder)
         device.check()
-        self.assertIn("https://robot.example/releases/latest/update.json", urls)
+        self.assertIn("https://robot.example/releases/latest.json", urls)
         self.assertTrue(urls[-1].startswith("https://robot.example/releases/v0.1.1/"))

@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "application": "sourccey-kiosk",
+  "repository": "vulcan-forge/sourccey-kiosk",
+  "platform": "linux-arm64",
+  "bucket": "sourccey",
+  "region": "nyc3",
+  "prefix": "updater/sourccey-kiosk/",
+  "base_url": "https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk/",
+  "latest_manifest": "latest.json",
+  "latest_signature": "latest.sig",
+  "version_folder": "v{version}/",
+  "version_manifest": "update.json",
+  "version_signature": "update.sig",
+  "package": "sourccey-kiosk_{version}_arm64.deb"
+}
