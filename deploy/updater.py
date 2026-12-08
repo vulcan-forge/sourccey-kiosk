@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Signed kiosk package staging and maintenance-only installation. No robot I/O."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+REPOSITORY = "vulcan-forge/sourccey-kiosk"
+LATEST = f"https://github.com/{REPOSITORY}/releases/latest/download/"
+PACKAGE = "sourccey-kiosk"
+MAX_PACKAGE = 64 * 1024 * 1024
+SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?\Z")
+
+
+class UpdateError(Exception):
+    pass
+
+
+class BusyError(UpdateError):
+    pass
+
+
+class RolledBackError(UpdateError):
+    pass
+
+
+def version_tuple(value: str, *, stable: bool = True) -> tuple[int, int, int]:
+    match = SEMVER.fullmatch(value)
+    if not match or (stable and match[4]):
+        raise UpdateError(
+            "Expected a stable semantic version."
+            if stable
+            else "Invalid release version."
+        )
+    if match[4] and any(
+        not part or (part.isdigit() and len(part) > 1 and part.startswith("0"))
+        for part in match[4].split(".")
+    ):
+        raise UpdateError("Invalid prerelease identifier.")
+    return tuple(int(match[i]) for i in (1, 2, 3))
+
+
+def run(args: list[str], **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        args,
+        check=kwargs.pop("check", True),
+        capture_output=True,
+        text=True,
+        timeout=kwargs.pop("timeout", 120),
+        **kwargs,
+    )
+
+
+def atomic_json(path: Path, value: dict, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".status-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            os.fchmod(stream.fileno(), mode)
+            json.dump(value, stream, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+class HTTPSRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise UpdateError("Update redirects must use HTTPS.")
+        return super().redirect_request(request, fp, code, message, headers, newurl)
+
+
+def download(url: str, destination: Path, limit: int) -> None:
+    if not url.startswith("https://"):
+        raise UpdateError("Update downloads require HTTPS.")
+    opener = urllib.request.build_opener(HTTPSRedirects())
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "Sourccey-Kiosk-Updater/1"}
+    )
+    started = time.monotonic()
+    with opener.open(request, timeout=30) as response, destination.open("wb") as stream:
+        total = 0
+        while chunk := response.read(64 * 1024):
+            total += len(chunk)
+            if total > limit or time.monotonic() - started > 600:
+                raise UpdateError("Update download exceeded its size or time limit.")
+            stream.write(chunk)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def read_manifest(directory: Path, public_key: Path, *, stable: bool = True) -> dict:
+    manifest = directory / "update.json"
+    signature = directory / "update.sig"
+    if manifest.stat().st_size > 65536 or signature.stat().st_size != 64:
+        raise UpdateError("Invalid manifest or signature size.")
+    try:
+        run(
+            [
+                "openssl",
+                "pkeyutl",
+                "-verify",
+                "-pubin",
+                "-inkey",
+                str(public_key),
+                "-rawin",
+                "-in",
+                str(manifest),
+                "-sigfile",
+                str(signature),
+            ]
+        )
+    except subprocess.CalledProcessError as exc:
+        raise UpdateError("Update signature verification failed.") from exc
+    value = json.loads(manifest.read_text())
+    version = value.get("version", "")
+    version_tuple(version, stable=stable)
+    if (
+        value.get("schema") != 1
+        or value.get("repository") != REPOSITORY
+        or value.get("platform") != "linux-arm64"
+    ):
+        raise UpdateError("Update is for a different repository or platform.")
+    package = value.get("package", {})
+    expected_file = f"sourccey-kiosk_{version}_arm64.deb"
+    expected_url = (
+        f"https://github.com/{REPOSITORY}/releases/download/v{version}/{expected_file}"
+    )
+    if package.get("file") != expected_file or package.get("url") != expected_url:
+        raise UpdateError("Unexpected package location.")
+    if not re.fullmatch(r"[a-f0-9]{64}", package.get("sha256", "")):
+        raise UpdateError("Invalid package hash.")
+    if type(package.get("size")) is not int or not 0 < package["size"] <= MAX_PACKAGE:
+        raise UpdateError("Invalid package size.")
+    if package.get("deb_version") not in (version, version.replace("-", "~", 1)):
+        raise UpdateError("Package version does not match the release.")
+    return value
+
+
+def verify_package(directory: Path, manifest: dict, runner=run) -> Path:
+    metadata = manifest["package"]
+    package = directory / metadata["file"]
+    if (
+        not stat.S_ISREG(package.lstat().st_mode)
+        or package.stat().st_size != metadata["size"]
+    ):
+        raise UpdateError("Package size/type verification failed.")
+    with package.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != metadata["sha256"]:
+        raise UpdateError("Package checksum verification failed.")
+    # Parse package metadata only after authenticating the exact bytes.
+    for field, expected in (
+        ("Package", PACKAGE),
+        ("Architecture", "arm64"),
+        ("Version", metadata["deb_version"]),
+    ):
+        actual = runner(["dpkg-deb", "--field", str(package), field]).stdout.strip()
+        if actual != expected:
+            raise UpdateError(f"Unexpected Debian package {field}.")
+    return package
+
+
+class Updater:
+    def __init__(
+        self,
+        *,
+        state=Path("/var/lib/sourccey-kiosk-updater"),
+        public=Path("/run/sourccey-kiosk-updater"),
+        config=Path("/etc/sourccey-kiosk/updater.json"),
+        key=Path("/etc/sourccey-kiosk/update-public.pem"),
+        runner=run,
+        downloader=download,
+        proc=Path("/proc"),
+        os_release=Path("/etc/os-release"),
+    ):
+        self.state, self.public, self.config, self.key = state, public, config, key
+        self.runner, self.downloader, self.proc, self.os_release = (
+            runner,
+            downloader,
+            proc,
+            os_release,
+        )
+
+    def status(self, state: str, message: str, **extra) -> None:
+        self.public.mkdir(mode=0o755, parents=True, exist_ok=True)
+        self.public.chmod(0o755)
+        atomic_json(
+            self.public / "status.json",
+            {
+                "state": state,
+                "message": message,
+                "updated_at": int(time.time()),
+                **extra,
+            },
+        )
+
+    def platform_check(self) -> None:
+        if self.runner(["dpkg", "--print-architecture"]).stdout.strip() != "arm64":
+            raise UpdateError("This release requires a 64-bit ARM64 operating system.")
+        values = {}
+        for line in self.os_release.read_text().splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                values[key] = value.strip('"')
+        if values.get("ID") not in ("debian", "raspbian") or values.get(
+            "VERSION_CODENAME"
+        ) not in ("bookworm", "trixie"):
+            raise UpdateError(
+                "Supported baseline: 64-bit Raspberry Pi OS Bookworm or Trixie."
+            )
+
+    def installed_version(self) -> str:
+        return self.runner(
+            ["dpkg-query", "--show", "--showformat=${Version}", PACKAGE]
+        ).stdout.strip()
+
+    @contextlib.contextmanager
+    def lock(self):
+        self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (self.state / "lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise BusyError("Another update operation is running.") from exc
+            yield
+
+    def check(self) -> None:
+        with self.lock():
+            self.platform_check()
+            if (self.state / "transaction.json").exists():
+                raise UpdateError(
+                    "An interrupted installation needs administrator recovery."
+                )
+            self.status("checking", "Checking for updates.")
+            with tempfile.TemporaryDirectory(
+                prefix="download-", dir=self.state
+            ) as temporary:
+                folder = Path(temporary)
+                try:
+                    self.downloader(
+                        LATEST + "update.json", folder / "update.json", 65536
+                    )
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 404:
+                        raise
+                    self.status("unavailable", "No published release is available.")
+                    return
+                self.downloader(LATEST + "update.sig", folder / "update.sig", 64)
+                manifest = read_manifest(folder, self.key)
+                installed = self.installed_version()
+                comparison = self.runner(
+                    [
+                        "dpkg",
+                        "--compare-versions",
+                        manifest["package"]["deb_version"],
+                        "gt",
+                        installed,
+                    ],
+                    check=False,
+                )
+                if comparison.returncode != 0:
+                    self.status("up_to_date", "Your kiosk is up to date.")
+                    return
+                version = manifest["version"]
+                ready = self.state / "ready"
+                if ready.exists():
+                    try:
+                        cached = read_manifest(ready, self.key)
+                        verify_package(ready, cached, self.runner)
+                        if cached == manifest:
+                            self.status(
+                                "ready",
+                                "An update is ready to install.",
+                                version=version,
+                            )
+                            return
+                    except (
+                        OSError,
+                        ValueError,
+                        UpdateError,
+                        subprocess.SubprocessError,
+                    ):
+                        pass
+                self.status("downloading", "Downloading an update.", version=version)
+                package = manifest["package"]
+                self.downloader(
+                    package["url"], folder / package["file"], package["size"]
+                )
+                verify_package(folder, manifest, self.runner)
+                # Only replace the staged package once the replacement is verified.
+                old = self.state / "stale-ready"
+                if old.exists():
+                    shutil.rmtree(old)
+                if ready.exists():
+                    ready.rename(old)
+                shutil.copytree(folder, ready)
+                if old.exists():
+                    shutil.rmtree(old)
+                self.status("ready", "An update is ready to install.", version=version)
+
+    def ensure_host_stopped(self) -> None:
+        # Until the runtime exposes a maintenance lease, require it to be stopped.
+        # Never infer safety from the absence of a desktop connection.
+        for process in self.proc.iterdir():
+            if not process.name.isdigit():
+                continue
+            try:
+                args = (process / "cmdline").read_bytes().split(b"\0")
+            except FileNotFoundError:
+                continue
+            for argument in args:
+                name = argument.decode(errors="replace")
+                if Path(name).name in (
+                    "sourccey-host",
+                    "sourccey_host.py",
+                ) or name.endswith(".sourccey_host"):
+                    raise UpdateError(
+                        "Stop the robot host before entering update maintenance mode."
+                    )
+
+    def maintenance(self) -> None:
+        with self.lock():
+            self.ensure_host_stopped()
+            atomic_json(
+                self.public / "maintenance.json",
+                {"expires_at": int(time.time()) + 300},
+                0o644,
+            )
+            self.status(
+                "ready" if (self.state / "ready").exists() else "idle",
+                "Maintenance is enabled for five minutes.",
+            )
+
+    def require_maintenance(self) -> None:
+        permit = self.public / "maintenance.json"
+        info = permit.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise UpdateError("Invalid maintenance authorization.")
+        expiry = json.loads(permit.read_text()).get("expires_at", 0)
+        if not time.time() < expiry <= time.time() + 300:
+            raise UpdateError("Maintenance authorization has expired.")
+        self.ensure_host_stopped()
+        permit.unlink()
+
+    def user(self):
+        name = json.loads(self.config.read_text())["kiosk_user"]
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name):
+            raise UpdateError("Invalid kiosk account.")
+        account = pwd.getpwnam(name)
+        if account.pw_uid == 0:
+            raise UpdateError("The kiosk must run as a non-root account.")
+        return account
+
+    def session(self, args: list[str]):
+        user = self.user()
+        return self.runner(
+            [
+                "runuser",
+                "--user",
+                user.pw_name,
+                "--",
+                "env",
+                f"XDG_RUNTIME_DIR=/run/user/{user.pw_uid}",
+                f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{user.pw_uid}/bus",
+                "systemctl",
+                "--user",
+                *args,
+            ]
+        )
+
+    def restart_and_wait(self, version: str) -> None:
+        started = int(time.time())
+        self.session(["daemon-reload"])
+        self.session(["restart", "sourccey-kiosk.service"])
+        marker = Path(f"/run/user/{self.user().pw_uid}/sourccey-kiosk/ready.json")
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            try:
+                health = json.loads(marker.read_text())
+                pid = int(
+                    self.session(
+                        [
+                            "show",
+                            "--property=MainPID",
+                            "--value",
+                            "sourccey-kiosk.service",
+                        ]
+                    ).stdout
+                )
+                if (
+                    pid > 0
+                    and health.get("pid") == pid
+                    and health.get("version") == version
+                    and health.get("ready_at", 0) >= started
+                ):
+                    return
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            time.sleep(1)
+        raise UpdateError(
+            "The new kiosk did not report a loaded page within 45 seconds."
+        )
+
+    def install(self, directory: Path, *, stable: bool = True) -> dict:
+        manifest = read_manifest(directory, self.key, stable=stable)
+        package = verify_package(directory, manifest, self.runner)
+        self.ensure_host_stopped()
+        self.runner(
+            [
+                "apt-get",
+                "install",
+                "--no-download",
+                "--allow-downgrades",
+                "-y",
+                str(package.resolve()),
+            ],
+            timeout=180,
+        )
+        if self.installed_version() != manifest["package"]["deb_version"]:
+            raise UpdateError("Installed package version did not match the release.")
+        self.restart_and_wait(manifest["version"])
+        return manifest
+
+    def apply(self, *, rollback: bool = False) -> None:
+        with self.lock():
+            self.platform_check()
+            if (self.state / "transaction.json").exists():
+                raise UpdateError(
+                    "Recover the interrupted installation before applying another update."
+                )
+            self.require_maintenance()
+            self.session(["is-active", "--quiet", "sourccey-kiosk.service"])
+            target = self.state / ("previous" if rollback else "ready")
+            manifest = read_manifest(target, self.key, stable=not rollback)
+            verify_package(target, manifest, self.runner)
+            installed = self.installed_version()
+            if (
+                not rollback
+                and self.runner(
+                    [
+                        "dpkg",
+                        "--compare-versions",
+                        manifest["package"]["deb_version"],
+                        "gt",
+                        installed,
+                    ],
+                    check=False,
+                ).returncode
+                != 0
+            ):
+                raise UpdateError("Update must be newer than the installed package.")
+            # A verified copy of the currently installed release is required.
+            current = self.state / "installed"
+            prior = read_manifest(current, self.key, stable=False)
+            verify_package(current, prior, self.runner)
+            if prior["package"]["deb_version"] != installed:
+                raise UpdateError(
+                    "The rollback copy does not match the installed package."
+                )
+            # Keep recovery material on disk if a process, package operation, or
+            # power interruption prevents the transaction from completing.
+            transaction = Path(tempfile.mkdtemp(prefix="transaction-", dir=self.state))
+            try:
+                backup = transaction / "backup"
+                selected = transaction / "selected"
+                shutil.copytree(current, backup)
+                shutil.copytree(target, selected)
+                self.status(
+                    "installing",
+                    "Installing the kiosk update.",
+                    version=manifest["version"],
+                )
+                journal = self.state / "transaction.json"
+                atomic_json(
+                    journal,
+                    {
+                        "from": prior["version"],
+                        "to": manifest["version"],
+                        "directory": transaction.name,
+                    },
+                    0o600,
+                )
+                try:
+                    self.install(selected, stable=not rollback)
+                except Exception as failure:
+                    try:
+                        self.install(backup, stable=False)
+                        journal.unlink()
+                    except Exception as recovery:
+                        raise UpdateError(
+                            "Installation and automatic rollback failed; administrator recovery is required."
+                        ) from recovery
+                    self.status(
+                        "rolled_back",
+                        "The update failed; the previous kiosk was restored.",
+                    )
+                    raise RolledBackError(
+                        "Update failed and was rolled back."
+                    ) from failure
+                previous = self.state / "previous"
+                if previous.exists():
+                    shutil.rmtree(previous)
+                shutil.copytree(backup, previous)
+                shutil.rmtree(current)
+                shutil.copytree(selected, current)
+                journal.unlink()
+                if not rollback:
+                    shutil.rmtree(target)
+                self.status(
+                    "installed",
+                    "The kiosk update is installed.",
+                    version=manifest["version"],
+                )
+            finally:
+                if not (self.state / "transaction.json").exists():
+                    shutil.rmtree(transaction)
+
+    def recover(self) -> None:
+        with self.lock():
+            self.platform_check()
+            self.require_maintenance()
+            journal = self.state / "transaction.json"
+            name = json.loads(journal.read_text()).get("directory", "")
+            if not re.fullmatch(r"transaction-[a-zA-Z0-9_-]+", name):
+                raise UpdateError("Invalid recovery journal.")
+            transaction = self.state / name
+            backup = transaction / "backup"
+            restored = self.install(backup, stable=False)
+            installed = self.state / "installed"
+            if installed.exists():
+                shutil.rmtree(installed)
+            shutil.copytree(backup, installed)
+            journal.unlink()
+            shutil.rmtree(transaction)
+            self.status(
+                "rolled_back",
+                "The previous kiosk was restored after an interrupted update.",
+                version=restored["version"],
+            )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "operation", choices=("check", "apply", "maintenance", "rollback", "recover")
+    )
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        parser.error("This fixed-function helper must run as root.")
+    os.umask(0o077)
+    updater = Updater()
+    try:
+        if args.operation in ("apply", "rollback"):
+            updater.apply(rollback=args.operation == "rollback")
+        else:
+            getattr(updater, args.operation)()
+        return 0
+    except BusyError as exc:
+        print(str(exc), flush=True)
+        return 75
+    except RolledBackError as exc:
+        print(str(exc), flush=True)
+        return 1
+    except Exception as exc:
+        # A failed download or install never changes boot/session dependencies.
+        updater.status("error", str(exc)[:300])
+        print(f"Kiosk update: {exc}", flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

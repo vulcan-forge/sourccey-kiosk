@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+xset s off -dpms || true
+xset s noblank || true
+# Do not run user desktop autostart programs in this dedicated session.
+openbox &
+window_manager=$!
+trap 'systemctl --user stop sourccey-kiosk.service || true' EXIT
+systemctl --user import-environment DISPLAY XAUTHORITY
+systemctl --user restart sourccey-kiosk.service
+# Keep the display session alive; systemd supervises the UI process separately.
+wait "$window_manager"

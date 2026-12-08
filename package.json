@@ -17,13 +17,16 @@
     "format:check": "prettier --check .",
     "check:performance": "bun scripts/check-performance.ts",
     "test:browser": "playwright test",
-    "check": "bun run lint && bun run typecheck && bun run build && bun run check:performance",
+    "check": "bun run lint && bun run typecheck && bun run test:updates && bun run build && bun run check:performance",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:dev:kiosk": "tauri dev --config src-tauri/tauri.kiosk.conf.json",
-    "tauri:build": "tauri build",
-    "tauri:build:kiosk": "tauri build --config src-tauri/tauri.kiosk.conf.json",
-    "tauri:check": "cargo check --locked --manifest-path src-tauri/Cargo.toml"
+    "tauri:build": "tauri build -- --locked",
+    "tauri:build:kiosk": "tauri build --config src-tauri/tauri.kiosk.conf.json -- --locked",
+    "tauri:check": "cargo check --locked --manifest-path src-tauri/Cargo.toml",
+    "test:updates": "python3 -m unittest discover -s tests/updater -v && python3 -m unittest discover -s tests/release -v",
+    "release:keygen": "python3 scripts/release/release.py keygen",
+    "release:version": "python3 scripts/release/bump-version.py"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

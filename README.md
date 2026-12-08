@@ -5,7 +5,9 @@ Built with **Tauri 2, Next.js, React, Tailwind CSS, and TypeScript**.
 
 This initial version is the application foundation: a responsive, pre-rendered
 home screen and a minimal native shell. Robot controls, live telemetry, network
-management, and runtime supervision are not implemented yet. Displayed states
+management, and runtime supervision are not implemented yet. Signed releases,
+background update staging, maintenance-gated installation, and rollback are
+implemented. Displayed hardware states
 describe that lack of integration; they are not simulated hardware readings.
 
 ## Development
@@ -44,14 +46,15 @@ hardware or requests motion.
 
 ## Startup design
 
-- Home content is rendered at build time; there are no application client
-  components or startup fetches. The screen and its native disclosure work with
-  JavaScript disabled, while Next.js still ships its framework bootstrap.
+- Home content is rendered at build time. The small software-update panel is
+  interactive, but makes no calls until opened. The home screen and its native
+  disclosures work with JavaScript disabled. Next.js ships its framework bootstrap.
 - Fonts, styles, icons, and scripts are local. There are no font downloads,
   external image requests, analytics, route redirects, polling loops, database
   initialization, or model imports during UI startup.
 - A matching native/HTML background avoids a white flash. The native shell has
-  no additional plugins or custom IPC commands.
+  no additional plugins. Three narrowly scoped IPC commands read local update
+  status or request fixed systemd jobs. A local loaded-page marker supports rollback.
 - Native release builds use optimization level 3, thin LTO, one codegen unit,
   stripped symbols, and abort-on-panic.
 - Startup asset budgets fail the production build if the initial JS exceeds
@@ -81,7 +84,16 @@ cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D w
 Browser checks cover local-only startup, CSP errors, disabled robot controls,
 1280×800 / 800×480 / 390×844 layouts, the JavaScript-disabled screen, and 404
 responses. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an existing compatible
-Chromium executable. GitHub Actions runs frontend, browser, and native checks.
+Chromium executable. GitHub Actions runs validation and ARM64 packaging only for
+version tags, not ordinary pushes or pull requests.
+
+## Releases and updates
+
+See [the release and provisioning guide](docs/releases-and-updates.md) for signing
+setup, tag releases, initial Pi installation, maintenance mode, and recovery.
+The updater downloads prepared packages after startup; customer robots do not
+build the application locally. A production signing key and Pi validation are
+required before the first customer release.
 
 ## Runtime boundary
 

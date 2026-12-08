@@ -11,3 +11,6 @@ playwright-report/
 .agents/
 .codex/
 .aws/
+.local/
+__pycache__/
+*.pyc

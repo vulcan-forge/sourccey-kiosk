@@ -18,9 +18,11 @@ The first passing production build (Next.js 16.5.1, Webpack) measured:
 | CSS              |  11.0 KiB |   3.2 KiB |
 | HTML             |  17.5 KiB |   4.0 KiB |
 
-These are a baseline, not a boot-time claim. The current screen needs no
-application client JavaScript, but the framework still emits bootstrap and
-hydration code. No unsupported changes are made to Next.js's generated scripts.
+These are the original baseline, not a boot-time claim. Home content works
+without JavaScript; the software-update panel is a small interactive island.
+The framework emits bootstrap and hydration code. No unsupported changes are
+made to Next.js's generated scripts. Current sizes are reported by the budget
+checker as the application changes.
 
 Playwright saves browser paint entries and screenshots as test attachments.
 These timings describe this development machine's browser and static preview;

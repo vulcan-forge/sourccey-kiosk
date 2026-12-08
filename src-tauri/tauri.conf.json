@@ -33,6 +33,23 @@
     "targets": ["deb"],
     "category": "Utility",
     "shortDescription": "Sourccey robot touchscreen interface",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png"]
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png"],
+    "linux": {
+      "deb": {
+        "depends": ["python3 (>= 3.11)", "openssl", "polkitd", "util-linux"],
+        "files": {
+          "/usr/lib/sourccey-kiosk/updater.py": "../deploy/updater.py",
+          "/usr/lib/systemd/system/sourccey-kiosk-check.service": "../deploy/systemd/sourccey-kiosk-check.service",
+          "/usr/lib/systemd/system/sourccey-kiosk-check.timer": "../deploy/systemd/sourccey-kiosk-check.timer",
+          "/usr/lib/systemd/system/sourccey-kiosk-apply.service": "../deploy/systemd/sourccey-kiosk-apply.service",
+          "/usr/lib/systemd/user/sourccey-kiosk.service": "../deploy/systemd/sourccey-kiosk.service",
+          "/usr/share/polkit-1/rules.d/50-sourccey-kiosk.rules": "../deploy/polkit/50-sourccey-kiosk.rules",
+          "/usr/bin/sourccey-kiosk-session": "../deploy/session/sourccey-kiosk-session",
+          "/usr/share/xsessions/sourccey-kiosk.desktop": "../deploy/session/sourccey-kiosk.desktop"
+        },
+        "postInstallScript": "../deploy/postinst",
+        "postRemoveScript": "../deploy/postrm"
+      }
+    }
   }
 }

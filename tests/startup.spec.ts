@@ -83,3 +83,87 @@ test("the static server returns a proper missing-page response", async ({
 }) => {
   expect((await request.get("/missing-page/")).status()).toBe(404);
 });
+
+test("update panel handles a browser preview without calling a robot service", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("summary").filter({ hasText: "Software updates" }).click();
+  await expect(page.getByRole("status")).toHaveText(
+    "Update checks are available on your robot.",
+  );
+  await expect(
+    page.getByRole("button", { name: "Check for updates" }),
+  ).toBeDisabled();
+});
+
+test("update installation requires maintenance authorization", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "isTauri", { value: true });
+    const state = {
+      state: "ready",
+      message: "An update is ready to install.",
+      version: "0.1.1",
+      current_version: "0.1.0",
+      configured: true,
+      maintenance_ready: false,
+    };
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {
+        invoke: async (command: string) => {
+          if (command === "get_update_status") return state;
+          throw new Error("An unauthorized update action was attempted.");
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  await page.locator("summary").filter({ hasText: "Software updates" }).click();
+  await expect(
+    page.getByRole("button", { name: "Install and restart kiosk" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByText("Stop the robot and ask your administrator", {
+      exact: false,
+    }),
+  ).toBeVisible();
+});
+
+test("an authorized update requests the fixed install job", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const requests: string[] = [];
+    Object.defineProperty(window, "requestedUpdates", { value: requests });
+    Object.defineProperty(window, "isTauri", { value: true });
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {
+        invoke: async (command: string) => {
+          if (command === "get_update_status")
+            return {
+              state: "ready",
+              message: "An update is ready to install.",
+              version: "0.1.1",
+              current_version: "0.1.0",
+              configured: true,
+              maintenance_ready: true,
+            };
+          requests.push(command);
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  await page.locator("summary").filter({ hasText: "Software updates" }).click();
+  await page.getByRole("button", { name: "Install and restart kiosk" }).click();
+  await expect(page.getByRole("status")).toHaveText(
+    "Your update request has been queued.",
+  );
+  expect(
+    await page.evaluate(
+      () => Object.getOwnPropertyDescriptor(window, "requestedUpdates")?.value,
+    ),
+  ).toEqual(["install_update"]);
+});

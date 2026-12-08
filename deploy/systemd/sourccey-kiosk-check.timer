@@ -1,0 +1,12 @@
+[Unit]
+Description=Check for kiosk updates after startup and periodically
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=2min
+Persistent=false
+Unit=sourccey-kiosk-check.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=Sourccey Kiosk
+Exec=/usr/bin/sourccey-kiosk-session
+Type=Application

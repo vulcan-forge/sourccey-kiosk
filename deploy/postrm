@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+    case "${1:-}" in
+        remove|purge) systemctl disable --now sourccey-kiosk-check.timer || true ;;
+    esac
+    systemctl daemon-reload
+fi

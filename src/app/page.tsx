@@ -1,4 +1,6 @@
 import { RobotMark } from "@/components/robot-mark";
+import { SoftwareUpdates } from "@/components/software-updates";
+import packageInfo from "../../package.json";
 
 export default function Home() {
   return (
@@ -132,7 +134,7 @@ export default function Home() {
       </main>
       <footer className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 border-t border-line py-5 text-xs text-muted">
         <p className="font-mono tracking-wide">
-          SOURCCEY KIOSK <span className="ml-2">v0.1.0</span>
+          SOURCCEY KIOSK <span className="ml-2">v{packageInfo.version}</span>
         </p>
         <details className="max-w-xl">
           <summary className="flex min-h-12 items-center gap-2 rounded-sm py-2 select-none">
@@ -143,6 +145,7 @@ export default function Home() {
             integrations are not connected in this initial version.
           </p>
         </details>
+        <SoftwareUpdates />
       </footer>
     </div>
   );
