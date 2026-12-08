@@ -271,3 +271,61 @@ class DeviceTests(ReleaseFixture):
             updater.download(
                 "http://example.invalid/package.deb", self.root / "bad", 100
             )
+
+    def test_exact_mirror_tag_is_verified_before_package_download(self):
+        device = self.device()
+        folder = self.root / "release"
+        self.bundle(folder, "0.2.0-rc.1")
+        urls = self.feed(device, folder)
+        with self.assertRaisesRegex(updater.UpdateError, "differs"):
+            device.check("v0.2.0-rc.2", base="https://robot.example/releases")
+        self.assertFalse(any(url.endswith(".deb") for url in urls))
+        version = device.check("v0.2.0-rc.1", base="https://robot.example/releases")
+        self.assertEqual(version, "0.2.0-rc.1")
+        self.assertTrue(all("/v0.2.0-rc." in url for url in urls))
+
+    def test_local_older_bundle_requires_explicit_restore(self):
+        device = self.prepare_apply()
+        self.version = "0.2.0"
+        self.bundle(device.state / "installed", "0.2.0")
+        folder = self.root / "old"
+        self.bundle(folder, "0.1.0")
+        device.downloader = Mock(
+            side_effect=AssertionError("Offline restore must not download")
+        )
+        self.assertIsNone(device.check(bundle=folder))
+        self.assertEqual(device.check(bundle=folder, allow_older=True), "0.1.0")
+        device.apply(allow_older=True, expected_version="0.1.0")
+        self.assertEqual(self.version, "0.1.0")
+        self.assertIn(
+            "--allow-downgrades", next(c for c in self.commands if c[0] == "apt-get")
+        )
+        self.assertEqual(
+            updater.read_manifest(device.state / "previous", self.key)["version"],
+            "0.2.0",
+        )
+
+    def test_saved_previous_can_be_restored_without_a_network(self):
+        device = self.prepare_apply()
+        device.apply()
+        device.downloader = Mock(side_effect=AssertionError)
+        device.apply(rollback=True)
+        self.assertEqual(self.version, "0.1.0")
+
+    def test_selected_stage_cannot_change_between_check_and_apply(self):
+        device = self.prepare_apply()
+        with self.assertRaisesRegex(updater.UpdateError, "changed"):
+            device.apply(expected_version="0.1.2")
+        self.assertFalse(any(c[0] == "apt-get" for c in self.commands))
+
+    def test_background_checks_use_the_saved_mirror(self):
+        device = self.device()
+        updater.atomic_json(
+            device.config, {"release_base": "https://robot.example/releases/"}
+        )
+        folder = self.root / "release"
+        self.bundle(folder)
+        urls = self.feed(device, folder)
+        device.check()
+        self.assertIn("https://robot.example/releases/latest/update.json", urls)
+        self.assertTrue(urls[-1].startswith("https://robot.example/releases/v0.1.1/"))

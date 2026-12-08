@@ -9,10 +9,10 @@ service provides local drive, workstation sessions, calibration, torque release,
 telemetry and discovery. The kiosk includes pairing, network setup, a touch
 keyboard, logs and signed software updates.
 
-Run `uv run setup.py --build` on a development Pi with the toolchains below.
-On a fresh Pi without uv, use `python3 setup.py --build`. Setup automatically
+Run `uv run setup/setup.py --build` on a development Pi with the toolchains below.
+On a fresh Pi without uv, use `python3 setup/setup.py --build`. Setup automatically
 bootstraps uv for the robot environment.
-For a published release use `python3 setup.py --tag VERSION --public-key PATH`.
+For a published release use `python3 setup/setup.py --tag VERSION --public-key PATH`.
 Reboot and run `python3 deploy/doctor.py` as the kiosk account. Verify on real
 hardware before rolling out to customers.
 
@@ -108,3 +108,9 @@ the pinned Vulcan LeRobot and Sourccey packages. The UI communicates over a
 private Unix socket. The workstation retains its own control and observation
 channels. See [Pi installation](docs/pi-install.md) for operating assumptions,
 migration details and hardware checks.
+
+The setup entry point is `setup/setup.py`. Use `--tag vX.Y.Z` for a compiled
+release, `--update --tag vX.Y.Z` for a UI update, and `--previous` for the saved
+rollback build. Versioned HTTPS folders, including a DigitalOcean server, are
+supported through `--release-base-url`. See the [Pi guide](docs/pi-install.md)
+for retained builds, offline restores and release storage.

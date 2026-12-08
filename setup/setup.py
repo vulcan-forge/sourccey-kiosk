@@ -9,33 +9,32 @@ import argparse
 import json
 import os
 import pwd
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "deploy"), str(ROOT / "scripts/release")]
 import updater
 
 
-def fetch(folder, key, tag, download=updater.download):
-    if tag is not None:
-        if not tag.startswith("v"):
-            raise ValueError("Expected vX.Y.Z")
-        updater.version_tuple(tag[1:], stable=False)
-    base = (
-        f"https://github.com/{updater.REPOSITORY}/releases/download/{tag}/"
-        if tag
-        else updater.LATEST
-    )
+def fetch(folder, key, tag, download=updater.download, *, base=None):
+    prefix = updater.release_prefix(tag, base)
     for name, limit in (("update.json", 65536), ("update.sig", 64)):
-        download(base + name, folder / name, limit)
+        download(prefix + name, folder / name, limit)
     manifest = updater.read_manifest(folder, key, stable=tag is None)
     if tag and "v" + manifest["version"] != tag:
         raise ValueError("Signed version differs from requested tag")
     package = manifest["package"]
-    download(package["url"], folder / package["file"], package["size"])
+    download(
+        updater.release_prefix("v" + manifest["version"], base) + package["file"]
+        if base
+        else package["url"],
+        folder / package["file"],
+        package["size"],
+    )
     updater.verify_package(folder, manifest)
 
 
@@ -44,6 +43,19 @@ def build(folder):
 
     if os.geteuid() == 0:
         raise ValueError("Run the source build as your regular account.")
+    for command in ("bun", "cargo", "rustc", "sudo"):
+        if not shutil.which(command):
+            raise ValueError(
+                f"Source builds require {command} on PATH. Use --tag to install a prebuilt release."
+            )
+    key = ROOT / ".local/development/update-public.pem"
+    trusted = Path("/etc/sourccey-kiosk/update-public.pem")
+    if trusted.exists() and (
+        not key.exists() or trusted.read_bytes() != key.read_bytes()
+    ):
+        raise ValueError(
+            "This Pi trusts a different signing key. Build on a development image or explicitly migrate trust first."
+        )
     tag = "v" + json.loads((ROOT / "package.json").read_text())["version"]
     release.validate(tag)
     subprocess.run(["sudo", "apt-get", "update"], check=True)
@@ -103,12 +115,78 @@ def main():
         action="store_true",
         help="Use a local bundle and cached OS packages, keeping the existing runtime",
     )
+    parser.add_argument(
+        "--release-base-url",
+        help="HTTPS storage folder containing vTAG/ and latest/ releases",
+    )
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument(
+        "--update",
+        action="store_true",
+        help="Update only the installed UI, retaining the previous version",
+    )
+    operation.add_argument(
+        "--previous",
+        "--rollback",
+        dest="previous",
+        action="store_true",
+        help="Restore the previous UI, or an older --tag/--bundle",
+    )
     args = parser.parse_args()
+    if args.release_base_url:
+        args.release_base_url = updater.release_base(args.release_base_url)
+    if args.build and (args.update or args.previous):
+        parser.error("Build and install first, or select an update/rollback.")
+    if args.offline and not (args.bundle or args.previous):
+        parser.error("--offline requires --bundle or --previous")
+    if args.offline and (args.tag or args.latest_stable or args.release_base_url):
+        parser.error(
+            "Offline operations use a local bundle or the saved previous build."
+        )
+    if args.previous and args.latest_stable:
+        parser.error(
+            "Select the saved previous build, an older tag, or an older bundle."
+        )
+    if args.update or args.previous:
+        if args.ui_only:
+            parser.error("--update and --previous already update only the UI.")
+        if not Path("/etc/sourccey-kiosk/updater.json").is_file():
+            parser.error("Install the kiosk before updating or rolling back.")
+        command = [
+            "sudo",
+            "/usr/bin/python3",
+            ROOT / "deploy/updater.py",
+            "rollback" if args.previous else "update",
+        ]
+        if args.tag:
+            command.extend(["--tag", args.tag])
+        if args.bundle:
+            command.extend(["--bundle", args.bundle.resolve()])
+        if args.release_base_url:
+            command.extend(["--release-base-url", args.release_base_url])
+        subprocess.run(command, check=True)
+        return
     if args.offline:
         if not args.bundle:
             parser.error("--offline requires --bundle")
         args.ui_only = True
     updater.Updater().platform_check()
+    if not (args.build or args.tag or args.latest_stable or args.bundle):
+        tags = subprocess.check_output(
+            ["git", "tag", "--points-at", "HEAD", "--list", "v*"], cwd=ROOT, text=True
+        ).splitlines()
+        if not tags:
+            print(
+                "Building the current checkout. Use --tag vX.Y.Z for a prebuilt release.",
+                flush=True,
+            )
+            args.build = True
+        elif len(tags) == 1:
+            args.tag = tags[0]
+        else:
+            parser.error("Multiple tags at HEAD. Select one with --tag.")
+    if args.tag:
+        updater.release_prefix(args.tag, args.release_base_url)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         key = args.public_key.resolve()
@@ -122,19 +200,7 @@ def main():
             if args.bundle:
                 folder = args.bundle.resolve()
             else:
-                tag = args.tag
-                if not tag and not args.latest_stable:
-                    tags = subprocess.check_output(
-                        ["git", "tag", "--points-at", "HEAD", "--list", "v*"],
-                        cwd=ROOT,
-                        text=True,
-                    ).splitlines()
-                    if len(tags) != 1:
-                        parser.error(
-                            "Select --tag vX.Y.Z, --latest-stable, --bundle or --build"
-                        )
-                    tag = tags[0]
-                fetch(folder, key, tag)
+                fetch(folder, key, args.tag, base=args.release_base_url)
         subprocess.run(
             [
                 "sudo",
@@ -146,6 +212,11 @@ def main():
                 "--kiosk-user",
                 args.kiosk_user,
                 *([] if args.ui_only else ["--runtime"]),
+                *(
+                    ["--release-base-url", args.release_base_url]
+                    if args.release_base_url
+                    else []
+                ),
                 *(["--offline"] if args.offline else []),
                 *(["--development"] if args.build else []),
             ],

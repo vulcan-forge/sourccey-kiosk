@@ -86,7 +86,7 @@ by administrators who already have a trusted copy.
 Follow the [Pi installation guide](pi-install.md) for the full robot install,
 source builds, exact tags, offline bundles and migration. The low-level
 `deploy/provision.py` command defaults to display and update setup only.
-The top-level `setup.py` also provisions the robot unless explicitly skipped.
+The `setup/setup.py` entry point also provisions the robot unless explicitly skipped.
 Installing the Debian package alone does not select a login or configure trust.
 
 ## Update behavior
@@ -168,3 +168,12 @@ OS image, and storage before publishing the customer stable tag.
 References: [GitHub ARM64 runners](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job),
 [Tauri Debian packaging](https://v2.tauri.app/distribute/debian/),
 [OpenSSL signing](https://docs.openssl.org/3.0/man1/openssl-pkeyutl/).
+
+## Versioned storage and selected restores
+
+See [the setup entry point and DigitalOcean folder layout](pi-install.md#digitalocean-release-folders).
+`setup/setup.py --previous` obtains maintenance authorization after the robot
+session is stopped and restores the saved signed build. For any retained
+release use `--previous --tag vX.Y.Z` or `--previous --bundle DIR`. Normal
+background checks continue to select only newer stable releases. Checks may
+stage the current latest again after a rollback, but installation is explicit.

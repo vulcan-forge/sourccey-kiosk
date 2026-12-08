@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -67,6 +68,35 @@ def version_tuple(value: str, *, stable: bool = True) -> tuple[int, int, int]:
     ):
         raise UpdateError("Invalid prerelease identifier.")
     return tuple(int(match[i]) for i in (1, 2, 3))
+
+
+def release_base(value):
+    parts = urllib.parse.urlsplit(value)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username
+        or parts.password
+        or parts.query
+        or parts.fragment
+        or ".." in urllib.parse.unquote(parts.path).split("/")
+    ):
+        raise UpdateError(
+            "Release storage must be an HTTPS folder without credentials or query parameters."
+        )
+    return value.rstrip("/") + "/"
+
+
+def release_prefix(tag=None, base=None):
+    if tag is not None:
+        if not tag.startswith("v"):
+            raise UpdateError("Expected a release tag such as v0.1.0.")
+        version_tuple(tag[1:], stable=False)
+    if base:
+        return release_base(base) + (tag or "latest") + "/"
+    return (
+        f"https://github.com/{REPOSITORY}/releases/download/{tag}/" if tag else LATEST
+    )
 
 
 def run(args: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -257,48 +287,66 @@ class Updater:
                 raise BusyError("Another update operation is running.") from exc
             yield
 
-    def check(self) -> None:
+    def check(self, tag=None, *, base=None, allow_older=False, bundle=None):
         with self.lock():
             self.platform_check()
             if (self.state / "transaction.json").exists():
                 raise UpdateError(
                     "An interrupted installation needs administrator recovery."
                 )
+            if base is None and self.config.exists():
+                base = json.loads(self.config.read_text()).get("release_base")
+            prefix = release_prefix(tag, base)
+            stable = tag is None and bundle is None
+
+            def fetch(url, path, limit):
+                if bundle is None:
+                    self.downloader(url, path, limit)
+                else:
+                    source = bundle / path.name
+                    if source.stat().st_size > limit:
+                        raise UpdateError("Bundle file exceeds the size limit.")
+                    shutil.copyfile(source, path)
+
             self.status("checking", "Checking for updates.")
             with tempfile.TemporaryDirectory(
                 prefix="download-", dir=self.state
             ) as temporary:
                 folder = Path(temporary)
                 try:
-                    self.downloader(
-                        LATEST + "update.json", folder / "update.json", 65536
-                    )
+                    fetch(prefix + "update.json", folder / "update.json", 65536)
                 except urllib.error.HTTPError as exc:
                     if exc.code != 404:
                         raise
                     self.status("unavailable", "No published release is available.")
-                    return
-                self.downloader(LATEST + "update.sig", folder / "update.sig", 64)
-                manifest = read_manifest(folder, self.key)
+                    if tag or bundle:
+                        raise UpdateError(
+                            "The requested release was not found."
+                        ) from exc
+                    return None
+                fetch(prefix + "update.sig", folder / "update.sig", 64)
+                manifest = read_manifest(folder, self.key, stable=stable)
+                if tag and manifest["version"] != tag[1:]:
+                    raise UpdateError("Signed version differs from the requested tag.")
                 installed = self.installed_version()
                 comparison = self.runner(
                     [
                         "dpkg",
                         "--compare-versions",
                         manifest["package"]["deb_version"],
-                        "gt",
+                        "ne" if allow_older else "gt",
                         installed,
                     ],
                     check=False,
                 )
                 if comparison.returncode != 0:
                     self.status("up_to_date", "Your kiosk is up to date.")
-                    return
+                    return None
                 version = manifest["version"]
                 ready = self.state / "ready"
                 if ready.exists():
                     try:
-                        cached = read_manifest(ready, self.key)
+                        cached = read_manifest(ready, self.key, stable=stable)
                         verify_package(ready, cached, self.runner)
                         if cached == manifest:
                             self.status(
@@ -306,7 +354,7 @@ class Updater:
                                 "An update is ready to install.",
                                 version=version,
                             )
-                            return
+                            return version
                     except (
                         OSError,
                         ValueError,
@@ -316,8 +364,12 @@ class Updater:
                         pass
                 self.status("downloading", "Downloading an update.", version=version)
                 package = manifest["package"]
-                self.downloader(
-                    package["url"], folder / package["file"], package["size"]
+                fetch(
+                    release_prefix("v" + version, base) + package["file"]
+                    if base
+                    else package["url"],
+                    folder / package["file"],
+                    package["size"],
                 )
                 verify_package(folder, manifest, self.runner)
                 # Only replace the staged package once the replacement is verified.
@@ -330,6 +382,7 @@ class Updater:
                 if old.exists():
                     shutil.rmtree(old)
                 self.status("ready", "An update is ready to install.", version=version)
+                return version
 
     def ensure_host_stopped(self) -> None:
         # Also reject independently launched legacy hosts.
@@ -454,7 +507,9 @@ class Updater:
         self.restart_and_wait(manifest["version"])
         return manifest
 
-    def apply(self, *, rollback: bool = False) -> None:
+    def apply(
+        self, *, rollback: bool = False, allow_older=False, expected_version=None
+    ) -> None:
         with self.lock(), motion_lock():
             self.platform_check()
             if (self.state / "transaction.json").exists():
@@ -464,11 +519,16 @@ class Updater:
             self.require_maintenance()
             self.session(["is-active", "--quiet", "sourccey-kiosk.service"])
             target = self.state / ("previous" if rollback else "ready")
-            manifest = read_manifest(target, self.key, stable=not rollback)
+            manifest = read_manifest(target, self.key, stable=False)
+            if expected_version and manifest["version"] != expected_version:
+                raise UpdateError(
+                    "The staged release changed. Retry the requested update."
+                )
             verify_package(target, manifest, self.runner)
             installed = self.installed_version()
             if (
                 not rollback
+                and not allow_older
                 and self.runner(
                     [
                         "dpkg",
@@ -514,7 +574,7 @@ class Updater:
                     0o600,
                 )
                 try:
-                    self.install(selected, stable=not rollback)
+                    self.install(selected, stable=False)
                 except Exception as failure:
                     try:
                         self.install(backup, stable=False)
@@ -575,15 +635,46 @@ class Updater:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "operation", choices=("check", "apply", "maintenance", "rollback", "recover")
+        "operation",
+        choices=("check", "apply", "maintenance", "rollback", "recover", "update"),
     )
+    parser.add_argument("--tag")
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--release-base-url")
     args = parser.parse_args()
+    if args.tag and args.bundle:
+        parser.error("Choose a tag or a bundle.")
+    if (args.tag or args.bundle or args.release_base_url) and args.operation not in (
+        "check",
+        "update",
+        "rollback",
+    ):
+        parser.error("Release selection applies to check, update or rollback.")
     if os.geteuid() != 0:
         parser.error("This fixed-function helper must run as root.")
     os.umask(0o077)
     updater = Updater()
     try:
-        if args.operation in ("apply", "rollback"):
+        if args.operation in ("update", "rollback") and (
+            args.operation == "update" or args.tag or args.bundle
+        ):
+            version = updater.check(
+                args.tag,
+                base=args.release_base_url,
+                bundle=args.bundle,
+                allow_older=args.operation == "rollback",
+            )
+            if version:
+                updater.maintenance()
+                updater.apply(
+                    allow_older=args.operation == "rollback", expected_version=version
+                )
+        elif args.operation == "check":
+            updater.check(args.tag, base=args.release_base_url, bundle=args.bundle)
+        elif args.operation == "rollback":
+            updater.maintenance()
+            updater.apply(rollback=True)
+        elif args.operation == "apply":
             updater.apply(rollback=args.operation == "rollback")
         else:
             getattr(updater, args.operation)()

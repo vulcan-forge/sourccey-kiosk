@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pwd
 import re
@@ -18,6 +19,7 @@ from updater import (
     atomic_json,
     motion_lock,
     read_manifest,
+    release_base,
     run,
     verify_package,
 )
@@ -38,7 +40,10 @@ def main() -> None:
     parser.add_argument(
         "--offline", action="store_true", help="Use cached OS packages only"
     )
+    parser.add_argument("--release-base-url")
     args = parser.parse_args()
+    if args.release_base_url:
+        args.release_base_url = release_base(args.release_base_url)
     if os.geteuid() != 0:
         parser.error("Run this provisioning command with sudo.")
     os.umask(0o077)
@@ -134,9 +139,12 @@ def install(args):
     trusted.parent.chmod(0o755)
     shutil.copyfile(args.public_key, trusted)
     trusted.chmod(0o644)
-    atomic_json(
-        Path("/etc/sourccey-kiosk/updater.json"), {"kiosk_user": args.kiosk_user}, 0o600
-    )
+    config = Path("/etc/sourccey-kiosk/updater.json")
+    existing = json.loads(config.read_text()) if config.exists() else {}
+    existing["kiosk_user"] = args.kiosk_user
+    if args.release_base_url:
+        existing["release_base"] = args.release_base_url
+    atomic_json(config, existing, 0o600)
     state = Path("/var/lib/sourccey-kiosk-updater")
     state.mkdir(mode=0o700, exist_ok=True)
     installed = state / "installed"

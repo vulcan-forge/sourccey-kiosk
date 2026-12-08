@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from fixtures import ROOT, ReleaseFixture, updater
 
-sys.path[:0] = [str(ROOT), str(ROOT / "deploy/robot")]
+sys.path[:0] = [str(ROOT / "setup"), str(ROOT / "deploy/robot")]
 import hardware_setup
 import manager
 import provision
@@ -207,3 +207,75 @@ class Kiosk(ReleaseFixture):
         self.assertEqual(
             station.rows(r"Lab\:West:74:WPA2"), [["Lab:West", "74", "WPA2"]]
         )
+
+    def test_setup_fetches_from_a_versioned_https_folder(self):
+        source = self.root / "release"
+        self.bundle(source)
+        dest = self.root / "download"
+        dest.mkdir()
+        urls = []
+
+        def download(url, path, limit):
+            urls.append(url)
+            shutil.copyfile(source / path.name, path)
+
+        setup.fetch(
+            dest, self.key, "v0.1.1", download, base="https://robot.example/releases"
+        )
+        self.assertTrue(
+            all(
+                url.startswith("https://robot.example/releases/v0.1.1/") for url in urls
+            )
+        )
+        for base in [
+            "http://robot.example",
+            "https://user:secret@robot.example",
+            "https://robot.example/a/../b",
+            "https://robot.example/?token=secret",
+        ]:
+            with self.assertRaises(updater.UpdateError):
+                updater.release_base(base)
+
+    def test_setup_runs_from_an_unrelated_working_directory(self):
+        import subprocess
+
+        result = subprocess.run(
+            [sys.executable, ROOT / "setup/setup.py", "--help"],
+            cwd=self.root,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--previous", result.stdout)
+        self.assertIn("--release-base-url", result.stdout)
+
+    def test_plain_setup_builds_an_untagged_checkout_without_system_changes_in_test(
+        self,
+    ):
+        key = self.root / "development-public.pem"
+        with (
+            patch.object(sys, "argv", ["setup/setup.py"]),
+            patch.object(setup.updater.Updater, "platform_check"),
+            patch.object(setup.subprocess, "check_output", return_value=""),
+            patch.object(setup, "build", return_value=key) as build,
+            patch.object(setup.subprocess, "run") as run,
+        ):
+            setup.main()
+        build.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertIn("--runtime", command)
+        self.assertIn("--development", command)
+        self.assertIn(ROOT / "deploy/provision.py", command)
+
+    def test_offline_restore_does_not_accept_a_network_tag(self):
+        with (
+            patch.object(
+                sys,
+                "argv",
+                ["setup/setup.py", "--previous", "--offline", "--tag", "v0.1.0"],
+            ),
+            patch.object(setup.subprocess, "run") as run,
+        ):
+            with self.assertRaises(SystemExit):
+                setup.main()
+        run.assert_not_called()

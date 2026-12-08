@@ -85,3 +85,23 @@ class ReleaseTests(ReleaseFixture):
         with self.assertRaisesRegex(ValueError, "existing"):
             release.keygen(directory)
         self.assertEqual((directory / "update-public.pem").read_bytes(), original)
+
+    def test_archive_preserves_previous_versions_and_changes_latest_atomically(self):
+        spec = importlib.util.spec_from_file_location(
+            "archive_tools", ROOT / "scripts/release/archive.py"
+        )
+        tools = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tools)
+        first = self.root / "first"
+        self.bundle(first, "0.1.0")
+        second = self.root / "second"
+        self.bundle(second, "0.1.1")
+        folder = self.root / "served"
+        tools.archive(first, folder, self.key, latest=True)
+        tools.archive(second, folder, self.key, latest=True)
+        self.assertEqual((folder / "latest").resolve(), folder / "v0.1.1")
+        self.assertTrue((folder / "v0.1.0/update.sig").exists())
+        self.assertEqual(tools.archive(first, folder, self.key), folder / "v0.1.0")
+        (folder / "v0.1.0/update.sig").write_bytes(b"x" * 64)
+        with self.assertRaisesRegex(ValueError, "different content"):
+            tools.archive(first, folder, self.key)

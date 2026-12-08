@@ -16,11 +16,11 @@ test Pi. Ensure they are on the login user's PATH. Then run
 ```sh
 git clone https://github.com/vulcan-forge/sourccey-kiosk.git
 cd sourccey-kiosk
-uv run setup.py --build
+uv run setup/setup.py --build
 sudo reboot
 ```
 
-If the Pi has no uv yet, run `python3 setup.py --build` instead. Both entry
+If the Pi has no uv yet, run `python3 setup/setup.py --build` instead. Both entry
 points use uv to create the Python 3.12 robot environment, install the pinned
 CPU dependencies and check compatibility. Setup reuses an available uv
 (0.8.4 or newer) or downloads a checksum-verified ARM64 executable for the
@@ -40,14 +40,14 @@ independently trusted public PEM. From the checkout, choose **one** command.
 Replace the example version with an actual published tag.
 
 ```sh
-python3 setup.py --tag v0.1.0 --public-key ~/update-public.pem
-python3 setup.py --latest-stable --public-key ~/update-public.pem
-python3 setup.py --bundle ~/release --public-key ~/update-public.pem
+python3 setup/setup.py --tag v0.1.0 --public-key ~/update-public.pem
+python3 setup/setup.py --latest-stable --public-key ~/update-public.pem
+python3 setup/setup.py --bundle ~/release --public-key ~/update-public.pem
 ```
 
 With exactly one v-tag at HEAD, omitting the selector chooses that tag.
 A missing or mismatched release fails without building. For a checkout-free
-download install, copy trusted `setup.py`, `deploy/provision.py` and
+download install, copy trusted `setup/setup.py`, `deploy/provision.py` and
 `deploy/updater.py` with the same relative paths and specify the tag or latest.
 The signed package supplies its matching runtime installer and revision pins.
 
@@ -154,3 +154,83 @@ verify frames from all five cameras and fresh LiDAR telemetry. The setup does
 not run the old repo's development environment installers or recreate its
 6 GB swap file. Use `--ui-only` for an ordinary kiosk reinstall that should
 skip hardware preparation and runtime installation.
+
+## Install, update and restore from one entry point
+
+The entry point is `setup/setup.py`. Run it from the repository root or use its
+absolute path from any directory. With no selector, a tagged checkout installs
+that exact release. An untagged checkout builds its source and preserves build
+caches. A missing explicit `--tag` fails without falling back to compilation.
+Source builds check for Bun, Cargo/Rust and sudo before changing OS packages.
+
+After the first install, stop the active robot session, then use these commands.
+Update and restore operations retain the robot environment, calibration, boot
+settings and networking. They restart only the kiosk application. The helper
+obtains the maintenance permit and holds the hardware lock during installation.
+Replace example tags with your published versions.
+
+```sh
+uv run setup/setup.py --update --tag v0.2.0
+uv run setup/setup.py --update --latest-stable
+uv run setup/setup.py --previous
+uv run setup/setup.py --previous --tag v0.1.0
+uv run setup/setup.py --previous --bundle /srv/releases/v0.1.0 --offline
+```
+
+`--previous` restores the previous verified build saved on the Pi without a
+network request. `--previous --tag` selects an older release from storage.
+`--bundle` accepts a version folder copied or mounted from the build server.
+The current release is saved before changing versions, so it remains available
+if you want to switch back. A failed loaded-page check automatically attempts
+to restore the installed package. An interrupted double failure leaves recovery
+material for the procedure in the release guide. Restoring the UI does not
+restore older Python dependencies or firmware.
+
+## DigitalOcean release folders
+
+The same signed bundle can be served by GitHub Releases or an HTTPS directory
+on your DigitalOcean server. Use a server with persistent storage and an HTTPS
+web server configured to serve this layout.
+
+```text
+/srv/sourccey/releases/
+  v0.1.0/  update.json, update.sig, sourccey-kiosk_0.1.0_arm64.deb
+  v0.2.0/  update.json, update.sig, sourccey-kiosk_0.2.0_arm64.deb
+  latest -> v0.2.0
+```
+
+To archive a freshly built signed bundle on that server, run the following
+command from its kiosk checkout. It validates the signature and package, keeps
+existing version folders and changes the latest symlink atomically. Existing
+versions cannot be replaced with different content.
+
+```sh
+python3 scripts/release/archive.py --bundle dist/release \
+  --folder /srv/sourccey/releases --public-key /secure/update-public.pem --latest
+```
+
+If using object storage instead of a server filesystem, upload the three files
+into each `vTAG/` prefix and copy the stable manifest/signature to `latest/`
+after the package upload completes. Preserve older prefixes. The updater
+verifies signatures and checksums even when files are downloaded from a mirror.
+A mismatch during a latest-pointer change fails safely and can be retried.
+
+For initial installation from the server, supply the HTTPS folder and trusted
+public key. The folder address is saved for future background checks.
+
+```sh
+uv run setup/setup.py --tag v0.2.0 --public-key ~/update-public.pem \
+  --release-base-url https://robots.example.com/releases
+```
+
+You can override the folder for an individual update or restore with the same
+`--release-base-url` parameter. Omit it to use the saved source. GitHub remains
+the default for robots provisioned without a custom source. Mirrors carry the
+original signed manifests unchanged. They do not supply new trust keys.
+
+A DigitalOcean build machine must produce an **ARM64** package against the
+supported Debian library baseline, such as the Debian 12 environment in the
+release workflow. An x86 server's native build will not run on the Pi. Building,
+signing and archiving can happen on that machine. Configure the server URL,
+HTTPS and release publishing before using this path. No DigitalOcean service
+has been deployed or configured by this repository change.
