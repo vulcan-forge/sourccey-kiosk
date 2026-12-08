@@ -116,6 +116,13 @@ The system service starts idle. It serializes hardware jobs and samples battery
 while idle. The worker uses the pinned package's robot, protocol, telemetry and
 relay classes with a kiosk-specific session loop. Local drive skips camera
 initialization. Workstation mode still initializes cameras before readiness.
+Both modes enable the robot-side wheel PWM ramp: a full-output request starts
+at zero and reaches 100% in 0.5 seconds with regular commands. Stops remain
+immediate; reversals and restarts begin from zero. This uses commanded output,
+not measured wheel speed, and does not limit current or detect a stalled wheel.
+Measure battery voltage and current during starts and reversals on the Pi.
+The runtime revision supplies this behavior; rerun full setup to install it.
+An ordinary UI update or rollback leaves the Python runtime unchanged.
 The touchscreen stop and software timeouts depend on responsive software and
 hardware. Keep physical stop access during commissioning. UI rollback restores
 only the kiosk package. Restore the saved image for a full migration rollback.

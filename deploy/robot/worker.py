@@ -205,6 +205,7 @@ def main(mode):
         SourcceyConfig(
             id="sourccey",
             wheel_soft_start_enabled=True,
+            wheel_soft_start_duration_s=0.5,
             **({"cameras": {}} if mode == "local" else {}),
         )
     )
