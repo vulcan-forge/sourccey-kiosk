@@ -1,3 +1,5 @@
+import { Nav } from "@/components/station";
+import { RobotMark } from "@/components/robot-mark";
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
@@ -20,7 +22,16 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        <header>
+          <RobotMark className="h-8 w-8 text-accent" /> sourccey
+          <span>KIOSK</span>
+        </header>
+        <div className="shell">
+          <Nav />
+          <main>{children}</main>
+        </div>
+      </body>
     </html>
   );
 }

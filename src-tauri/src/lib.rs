@@ -1,9 +1,11 @@
+mod station;
 mod updates;
 
 pub fn run() {
     // Hardware and camera initialization belong to the independent robot service.
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            station::station,
             updates::get_update_status,
             updates::check_for_update,
             updates::install_update,

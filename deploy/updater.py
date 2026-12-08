@@ -27,6 +27,20 @@ MAX_PACKAGE = 64 * 1024 * 1024
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?\Z")
 
 
+@contextlib.contextmanager
+def motion_lock(path=Path("/run/sourccey-motion.lock")):
+    # Legacy UI-only installs have no managed host.
+    if not path.exists():
+        yield
+        return
+    with path.open("rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise UpdateError("Stop the active robot session first.") from exc
+        yield
+
+
 class UpdateError(Exception):
     pass
 
@@ -318,7 +332,7 @@ class Updater:
                 self.status("ready", "An update is ready to install.", version=version)
 
     def ensure_host_stopped(self) -> None:
-        # Until the runtime exposes a maintenance lease, require it to be stopped.
+        # Also reject independently launched legacy hosts.
         # Never infer safety from the absence of a desktop connection.
         for process in self.proc.iterdir():
             if not process.name.isdigit():
@@ -338,7 +352,7 @@ class Updater:
                     )
 
     def maintenance(self) -> None:
-        with self.lock():
+        with self.lock(), motion_lock():
             self.ensure_host_stopped()
             atomic_json(
                 self.public / "maintenance.json",
@@ -441,7 +455,7 @@ class Updater:
         return manifest
 
     def apply(self, *, rollback: bool = False) -> None:
-        with self.lock():
+        with self.lock(), motion_lock():
             self.platform_check()
             if (self.state / "transaction.json").exists():
                 raise UpdateError(
@@ -535,7 +549,7 @@ class Updater:
                     shutil.rmtree(transaction)
 
     def recover(self) -> None:
-        with self.lock():
+        with self.lock(), motion_lock():
             self.platform_check()
             self.require_maintenance()
             journal = self.state / "transaction.json"

@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Read local update status and request only the two fixed update jobs.",
+  "description": "Local kiosk controls and fixed update jobs.",
   "windows": ["main"],
   "permissions": [
+    "allow-station",
     "allow-get-update-status",
     "allow-check-for-update",
     "allow-install-update"

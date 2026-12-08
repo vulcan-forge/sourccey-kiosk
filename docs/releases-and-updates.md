@@ -83,28 +83,11 @@ by administrators who already have a trusted copy.
 
 ## Provision a Pi once
 
-Use an existing non-root kiosk account and 64-bit Pi OS. Stop the robot host.
-Transfer `deploy/updater.py` and `deploy/provision.py` from the trusted checkout,
-a signed release directory, and an independently trusted public key to the Pi.
-Neither a compiler nor a source checkout is required there.
-
-```sh
-sudo python3 deploy/provision.py /path/to/release-directory \
-  --public-key /path/to/trusted/update-public.pem \
-  --kiosk-user sourccey
-```
-
-Provisioning verifies the release before installing it, installs display/runtime
-libraries, sets up a dedicated LightDM/Openbox session, grants the kiosk account
-permission to start only the two fixed updater jobs, and enables the timer.
-It saves a verified copy of the installed release for rollback. It does not
-install Python ML packages, touch calibration, start hardware, run a full OS
-upgrade, or configure build swap. Reboot when ready to activate the new display
-session and group membership; the command does not restart the current desktop.
-
-The package includes the Python helper, system/user units, session launcher,
-and narrow polkit rule. Installing the `.deb` alone does not select the kiosk
-account, install a trust key, or activate a new graphical session.
+Follow the [Pi installation guide](pi-install.md) for the full robot install,
+source builds, exact tags, offline bundles and migration. The low-level
+`deploy/provision.py` command defaults to display and update setup only.
+The top-level `setup.py` also provisions the robot unless explicitly skipped.
+Installing the Debian package alone does not select a login or configure trust.
 
 ## Update behavior
 
@@ -116,11 +99,12 @@ account, install a trust key, or activate a new graphical session.
   versions, downloads a bounded package, and verifies its hash and Debian
   metadata. A verified cached package is reused. Checking never installs.
 - The UI reads local status only while its update panel is open. It performs
-  no startup network requests or automatic update checks.
+  no startup update requests. Pending registration may refresh after rendering.
 - Installation is explicit. There are no unattended installs or kiosk restarts.
 
-Until the runtime supports a coordinated maintenance lease, an administrator
-must stop `sourccey-host` and enable a root-owned, single-use five-minute permit:
+Stop the control or maintenance session on the Robot page. The managed
+supervisor can stay idle. Stop any legacy host. An administrator grants a
+single-use five-minute maintenance permit with the following command.
 
 ```sh
 sudo python3 /usr/lib/sourccey-kiosk/updater.py maintenance
@@ -132,11 +116,10 @@ Then select **Install and restart kiosk**, or run:
 sudo python3 /usr/lib/sourccey-kiosk/updater.py apply
 ```
 
-Keep the host stopped throughout maintenance. The helper checks for running host
-processes again before installing; that check is not an exclusive runtime lease.
-The robot integration must supply that contract before allowing an active host
-to remain running during installation. Only the kiosk user service is restarted;
-the updater never starts the robot or resumes movement.
+The managed supervisor refuses new sessions while the permit is live.
+The updater takes the same exclusive lock as hardware sessions throughout
+installation and recovery. Legacy hosts do not participate in that lock and
+must stay stopped. Only the kiosk user service restarts during an update.
 
 ## Rollback and recovery
 

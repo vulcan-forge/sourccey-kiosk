@@ -29,8 +29,8 @@ for (const viewport of [
       page.getByText("Runtime not connected", { exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Connect robot" }),
-    ).toBeDisabled();
+      page.getByRole("link", { name: "Robot controls →" }),
+    ).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
     expect(
       await page.evaluate(
@@ -150,6 +150,7 @@ test("an authorized update requests the fixed install job", async ({
               configured: true,
               maintenance_ready: true,
             };
+          if (command === "station") throw new Error("No runtime");
           requests.push(command);
         },
       },

@@ -3,12 +3,16 @@
 The dedicated touchscreen interface for Sourccey robots on Raspberry Pi 5.
 Built with **Tauri 2, Next.js, React, Tailwind CSS, and TypeScript**.
 
-This initial version is the application foundation: a responsive, pre-rendered
-home screen and a minimal native shell. Robot controls, live telemetry, network
-management, and runtime supervision are not implemented yet. Signed releases,
-background update staging, maintenance-gated installation, and rollback are
-implemented. Displayed hardware states
-describe that lack of integration; they are not simulated hardware readings.
+**Start with the [Pi installation and commissioning guide](docs/pi-install.md).**
+This is a hardware trial build. Home, Robot and Settings run locally. The Pi
+service provides local drive, workstation sessions, calibration, torque release,
+telemetry and discovery. The kiosk includes pairing, network setup, a touch
+keyboard, logs and signed software updates.
+
+Run `python3 setup.py --build` on a development Pi with the toolchains below.
+For a published release use `python3 setup.py --tag VERSION --public-key PATH`.
+Reboot and run `python3 deploy/doctor.py` as the kiosk account. Verify on real
+hardware before rolling out to customers.
 
 ## Development
 
@@ -24,7 +28,7 @@ bun run tauri:dev:kiosk   # Fullscreen native app
 ```
 
 The native commands require `cargo` on PATH. Hardware is not needed to build or
-open this foundation. Dependency versions are pinned in `bun.lock` and
+preview the interface. Dependency versions are pinned in `bun.lock` and
 `src-tauri/Cargo.lock`.
 
 ## Production
@@ -50,11 +54,11 @@ hardware or requests motion.
   interactive, but makes no calls until opened. The home screen and its native
   disclosures work with JavaScript disabled. Next.js ships its framework bootstrap.
 - Fonts, styles, icons, and scripts are local. There are no font downloads,
-  external image requests, analytics, route redirects, polling loops, database
-  initialization, or model imports during UI startup.
+  external image requests, analytics, database initialization or model imports
+  on the UI boot path. Local status refreshes after rendering.
 - A matching native/HTML background avoids a white flash. The native shell has
-  no additional plugins. Three narrowly scoped IPC commands read local update
-  status or request fixed systemd jobs. A local loaded-page marker supports rollback.
+  no additional plugins. Allowlisted requests reach the local host, settings
+  helper and fixed update jobs. A loaded-page marker supports rollback.
 - Native release builds use optimization level 3, thin LTO, one codegen unit,
   stripped symbols, and abort-on-panic.
 - Startup asset budgets fail the production build if the initial JS exceeds
@@ -97,12 +101,8 @@ required before the first customer release.
 
 ## Runtime boundary
 
-The planned runtime is the existing `sourccey-host` from
-[`lerobot-robot-sourccey`](https://github.com/vulcan-forge/lerobot-robot-sourccey),
-installed alongside a pinned
-[`lerobot-vulcan`](https://github.com/vulcan-forge/lerobot-vulcan) revision and
-supervised independently by systemd. The kiosk will connect to it. Runtime
-installation and a systemd unit are intentionally left for that integration;
-this starter does not install or start a second hardware owner.
-
-The kiosk is separate from workstation recording, datasets, and training tools.
+The separate systemd service owns one hardware session at a time. It uses
+the pinned Vulcan LeRobot and Sourccey packages. The UI communicates over a
+private Unix socket. The workstation retains its own control and observation
+channels. See [Pi installation](docs/pi-install.md) for operating assumptions,
+migration details and hardware checks.

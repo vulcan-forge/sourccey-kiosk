@@ -9,3 +9,11 @@ polkit.addRule(function(action, subject) {
     return polkit.Result.YES;
   }
 });
+
+polkit.addRule(function(action, subject) {
+  if (subject.local && subject.active && subject.isInGroup("sourccey-kiosk") &&
+      ["enable-disable-wifi", "network-control", "settings.modify.own",
+       "settings.modify.system", "wifi.scan", "wifi.share.protected"].some(function(name) {
+        return action.id === "org.freedesktop.NetworkManager." + name;
+      })) return polkit.Result.YES;
+});

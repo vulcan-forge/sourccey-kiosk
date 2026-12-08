@@ -9,12 +9,14 @@ import pwd
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from updater import (
     UpdateError,
     Updater,
     atomic_json,
+    motion_lock,
     read_manifest,
     run,
     verify_package,
@@ -31,6 +33,11 @@ def main() -> None:
         help="Public key independently obtained from the release owner",
     )
     parser.add_argument("--kiosk-user", required=True)
+    parser.add_argument("--runtime", action="store_true")
+    parser.add_argument("--development", action="store_true")
+    parser.add_argument(
+        "--offline", action="store_true", help="Use cached OS packages only"
+    )
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run this provisioning command with sudo.")
@@ -41,7 +48,40 @@ def main() -> None:
         parser.error("Use an existing non-root kiosk account.")
     updater = Updater()
     updater.platform_check()
-    updater.ensure_host_stopped()
+    with updater.lock(), motion_lock(), tempfile.TemporaryDirectory() as tmp:
+        updater.ensure_host_stopped()
+        if (updater.state / "transaction.json").exists():
+            raise UpdateError("Recover the interrupted update first.")
+        # Install exactly the bytes verified in root-owned staging.
+        stage = Path(tmp)
+        shutil.copyfile(args.public_key, stage / "key")
+        args.public_key = stage / "key"
+        for name in ("update.json", "update.sig"):
+            shutil.copyfile(args.release_directory / name, stage / name)
+        name = read_manifest(stage, args.public_key, stable=False)["package"]["file"]
+        shutil.copyfile(args.release_directory / name, stage / name)
+        args.release_directory = stage
+        install(args)
+
+
+def session_override(content):
+    # lightdm.conf is read after all drop-ins. Retain unrelated seat options.
+    seat = False
+    lines = []
+    for line in content.splitlines(keepends=True):
+        if line.strip().startswith("["):
+            seat = line.strip() in ("[Seat:*]", "[Seat:seat0]", "[SeatDefaults]")
+        if seat and re.match(
+            r"^\s*(autologin-user(?:-timeout)?|autologin-session|user-session)\s*=",
+            line,
+        ):
+            line = "# sourccey-kiosk replaced " + line
+        lines.append(line)
+    return "".join(lines)
+
+
+def install(args):
+    os.umask(0o022)
     manifest = read_manifest(args.release_directory, args.public_key, stable=False)
     package = verify_package(args.release_directory, manifest)
     trusted = Path("/etc/sourccey-kiosk/update-public.pem")
@@ -49,22 +89,47 @@ def main() -> None:
         raise UpdateError(
             "An existing trust key differs. Rotate keys explicitly before provisioning."
         )
-    run(["apt-get", "update"])
+    if not args.offline:
+        run(["apt-get", "update"])
     subprocess.run(
         [
             "apt-get",
             "install",
             "-y",
-            str(package.resolve()),
+            *(["--no-download"] if args.offline else []),
             "xserver-xorg",
             "openbox",
             "lightdm",
             "x11-xserver-utils",
             "dbus-user-session",
             "fonts-dejavu-core",
+            "network-manager",
+            "dnsmasq-base",
+            "python3-pexpect",
         ],
         check=True,
     )
+    subprocess.run(
+        [
+            "apt-get",
+            "install",
+            "-y",
+            "--reinstall",
+            *(["--no-download"] if args.offline else []),
+            str(package.resolve()),
+        ],
+        check=True,
+    )
+    if args.runtime:
+        subprocess.run(
+            [
+                "/usr/bin/python3",
+                "-I",
+                "/usr/lib/sourccey-kiosk/provision/runtime_setup.py",
+                args.kiosk_user,
+            ],
+            check=True,
+        )
     trusted.parent.mkdir(mode=0o755, exist_ok=True)
     trusted.parent.chmod(0o755)
     shutil.copyfile(args.public_key, trusted)
@@ -87,7 +152,16 @@ def main() -> None:
         ["usermod", "--append", "--groups", "sourccey-kiosk", args.kiosk_user],
         check=True,
     )
-    settings = Path("/etc/lightdm/lightdm.conf.d/90-sourccey-kiosk.conf")
+    main_config = Path("/etc/lightdm/lightdm.conf")
+    if main_config.exists():
+        original = main_config.read_text()
+        updated = session_override(original)
+        if updated != original:
+            backup = main_config.with_suffix(".conf.before-sourccey-kiosk")
+            if not backup.exists():
+                shutil.copy2(main_config, backup)
+            main_config.write_text(updated)
+    settings = Path("/etc/lightdm/lightdm.conf.d/zz-sourccey-kiosk.conf")
     settings.parent.mkdir(parents=True, exist_ok=True)
     content = f"[Seat:*]\nautologin-user={args.kiosk_user}\nautologin-user-timeout=0\nuser-session=sourccey-kiosk\nautologin-session=sourccey-kiosk\n"
     if settings.exists() and settings.read_text() != content:
@@ -96,12 +170,22 @@ def main() -> None:
     settings.chmod(0o644)
     run(["systemctl", "daemon-reload"])
     run(["systemctl", "enable", "lightdm.service"])
-    run(["systemctl", "enable", "--now", "sourccey-kiosk-check.timer"])
+    run(["systemctl", "set-default", "graphical.target"])
+    run(
+        [
+            "systemctl",
+            "disable" if args.development else "enable",
+            "--now",
+            "sourccey-kiosk-check.timer",
+        ]
+    )
     print(
         "Provisioned. Reboot when ready to activate the kiosk session and group membership."
     )
     print(
-        "Robot runtime and calibration were not installed or started by this command."
+        "Runtime enabled for next boot."
+        if args.runtime
+        else "Skipped runtime provisioning."
     )
 
 

@@ -1,0 +1,280 @@
+"""Local systemd host supervisor. Only one hardware operation can own the lock."""
+
+import dataclasses
+import fcntl
+import importlib.metadata
+import json
+import os
+import runpy
+import secrets
+import signal
+import socket
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from station import credentials, system_info
+
+RUN = Path("/run/sourccey-host")
+LOCK = Path("/run/sourccey-motion.lock")
+MAGIC = "SOURCCEY_DISCOVER_V1"
+MODULE = "lerobot_robot_sourccey.robots.sourccey."
+JOBS = {
+    "remote": [str(Path(__file__).with_name("worker.py").resolve()), "remote"],
+    "local": [str(Path(__file__).with_name("worker.py").resolve()), "local"],
+    "calibrate": ["-m", MODULE + "calibrate"],
+    "full": ["-m", MODULE + "calibrate", "--full-reset", "--yes"],
+    "untorque": ["-m", MODULE + "modules.torque.untorque", "--id=sourccey"],
+}
+
+
+class Supervisor:
+    def __init__(self):
+        self.process = None
+        self.mode = "idle"
+        self.message = "Choose a control mode."
+        self.session = None
+        self.sequence = -1
+        self.stopping = False
+        self.epoch = secrets.token_hex(16)
+        self.idle_battery = None
+        self.sampled = 0.0
+        self.guard = threading.RLock()
+
+    def refresh(self):
+        if self.process is None or self.process.poll() is None:
+            return
+        result = self.process.returncode
+        self.message = (
+            ("Stopped." if self.stopping else f"{self.mode.capitalize()} finished.")
+            if result == 0
+            else f"{self.mode.capitalize()} exited ({result}). Check logs before restarting."
+        )
+        self.process = None
+        self.mode = "idle"
+        self.stopping = False
+        self.session = None
+        self.channel.close()
+        self.lock.close()
+
+    def status(self):
+        self.refresh()
+        sample = (
+            {"battery": self.idle_battery}
+            if not self.process and time.monotonic() - self.sampled < 15
+            else {}
+        )
+        if self.process and not self.stopping:
+            try:
+                value = json.loads((RUN / "sample").read_text())
+                if (
+                    value["pid"] == self.process.pid
+                    and 0 <= time.monotonic() - value["at"] < 2
+                ):
+                    sample = value
+            except (OSError, ValueError, KeyError):
+                pass
+        return dict(
+            protocol=1,
+            epoch=self.epoch,
+            mode=self.mode,
+            stopping=self.stopping,
+            message=self.message,
+            sample=sample,
+        )
+
+    def start(self, mode):
+        if self.process:
+            raise ValueError("Stop the current operation first.")
+        lock = LOCK.open("rb")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            (RUN / "sample").unlink(missing_ok=True)
+            if Path("/run/sourccey-kiosk-updater/maintenance.json").exists():
+                permit = json.loads(
+                    Path("/run/sourccey-kiosk-updater/maintenance.json").read_text()
+                )
+                if permit["expires_at"] > time.time():
+                    raise ValueError("Update maintenance is active.")
+            parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+            with child:
+                env = dict(
+                    os.environ,
+                    KIOSK_FD=str(child.fileno()),
+                    VULCAN_DEVICE_CREDENTIALS_PATH=str(credentials()),
+                    SOURCCEY_CLOUD_CREDENTIALS_PATH=str(credentials()),
+                )
+                self.process = subprocess.Popen(
+                    [os.environ["KIOSK_PYTHON"], "-u", *JOBS[mode]],
+                    cwd=RUN,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    pass_fds=(child.fileno(), lock.fileno()),
+                )
+        except Exception:
+            lock.close()
+            raise
+        self.lock = lock
+        self.channel = parent
+        self.channel.setblocking(False)
+        self.epoch = secrets.token_hex(16)
+        self.idle_battery = None
+        self.mode = mode
+        self.sequence = -1
+        self.session = secrets.token_hex(16)
+        self.message = (
+            "Waiting for hardware."
+            if mode in ("local", "remote")
+            else "Operation in progress. See logs for details."
+        )
+        return self.session
+
+    def handle(self, request):
+        with self.guard:
+            state = self.status()
+            op = request["op"]
+            if op == "status":
+                return state
+            if op == "stop":
+                self.epoch = secrets.token_hex(16)
+                if self.process and not self.stopping:
+                    self.session = None
+                    self.stopping = True
+                    self.message = "Stopping. Waiting for hardware release."
+                    self.process.send_signal(
+                        signal.SIGINT
+                        if self.mode in ("calibrate", "full", "untorque")
+                        else signal.SIGTERM
+                    )
+                return {}
+            if op in JOBS:
+                if request.get("epoch") != self.epoch:
+                    raise ValueError("Session changed. Confirm again.")
+                if request.get("confirmed") is not True:
+                    raise ValueError("Confirm this operation.")
+                return {"session": self.start(op)}
+            if (
+                op != "drive"
+                or self.mode != "local"
+                or not self.session
+                or request.get("session") != self.session
+                or not state["sample"]
+            ):
+                raise ValueError("Start local drive again.")
+            seq = request["seq"]
+            key = request["key"]
+            stamp = request["time"]
+            if (
+                type(seq) is not int
+                or type(request.get("press")) is not int
+                or request["press"] < 1
+                or request.get("speed") not in (0, 1, 2)
+                or seq <= self.sequence
+                or key not in ("", "w", "a", "s", "d", "q", "e", "z", "x")
+                or not -50 <= time.time() * 1000 - stamp < 300
+            ):
+                raise ValueError("Expired or invalid drive input.")
+            self.sequence = seq
+            self.channel.send(
+                json.dumps(
+                    [
+                        key,
+                        time.monotonic() + (300 - (time.time() * 1000 - stamp)) / 1000,
+                        request["press"],
+                        request["speed"],
+                        request.get("begin") is True,
+                    ]
+                ).encode()
+            )
+            return {}
+
+
+manager = Supervisor()
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.connection.settimeout(0.5)
+        try:
+            result = {"data": manager.handle(json.loads(self.rfile.readline(4096)))}
+        except ValueError as exc:
+            result = {"error": str(exc)}
+        except Exception:
+            result = {
+                "error": "Robot request failed. Check service logs and maintenance state."
+            }
+        self.wfile.write(json.dumps(result, allow_nan=False).encode() + b"\n")
+
+
+def idle_battery():
+    # Load the pinned standalone reader without importing cameras or torch.
+    module = importlib.metadata.distribution("lerobot-robot-sourccey").locate_file(
+        "lerobot_robot_sourccey/battery/battery.py"
+    )
+    read = runpy.run_path(str(module))["get_battery_data"]
+    while True:
+        with manager.guard:
+            if not manager.process:
+                try:
+                    with LOCK.open("rb") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        value = dataclasses.asdict(read())
+                        manager.idle_battery = (
+                            value
+                            if not value.get("error") and value["voltage"] > 0
+                            else None
+                        )
+                        manager.sampled = time.monotonic()
+                except Exception:
+                    manager.idle_battery = None
+        time.sleep(8)
+
+
+def discovery():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.bind(("", 42111))
+        while True:
+            data, peer = udp.recvfrom(1024)
+            if data.strip() != MAGIC.encode():
+                continue
+            with manager.guard:
+                state = manager.status()
+            sample = state["sample"]
+            payload = dict(
+                discovery_magic=MAGIC,
+                robot_type="sourccey",
+                host_running=state["mode"] == "remote" and bool(sample),
+                command_port=5555,
+                observation_port=5556,
+                battery_data=sample.get("battery"),
+                thermal_data=system_info()["thermal"],
+            )
+            try:
+                udp.sendto(json.dumps(payload).encode(), peer)
+            except OSError:
+                continue
+
+
+if __name__ == "__main__":
+    with open("/var/log/sourccey-host/runtime.log", "a") as logs:
+        os.dup2(logs.fileno(), 1)
+        os.dup2(logs.fileno(), 2)
+    threading.Thread(target=idle_battery, daemon=True).start()
+    path = RUN / "control"
+    path.unlink(missing_ok=True)
+    threading.Thread(target=discovery, daemon=True).start()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        with socketserver.UnixStreamServer(str(path), Handler) as server:
+            server.timeout = 0.25
+            while True:
+                server.handle_request()
+                with manager.guard:
+                    manager.refresh()
+    finally:
+        manager.handle({"op": "stop"})
+        if manager.process:
+            manager.process.wait(timeout=12)

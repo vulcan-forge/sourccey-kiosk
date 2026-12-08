@@ -1,0 +1,25 @@
+[Unit]
+Description=Sourccey robot host (starts idle)
+After=systemd-tmpfiles-setup.service
+ConditionPathExists=/etc/sourccey-kiosk/runtime.json
+
+[Service]
+# Provisioning supplies the unprivileged account and pinned interpreter.
+User=sourccey-host
+ExecStart=/usr/bin/python3 -u /opt/sourccey-host/manager.py
+RuntimeDirectory=sourccey-host
+RuntimeDirectoryMode=0700
+LogsDirectory=sourccey-host
+LogsDirectoryMode=0700
+WorkingDirectory=/run/sourccey-host
+StandardError=inherit
+Environment=PYNPUT_BACKEND=dummy
+UMask=0077
+NoNewPrivileges=yes
+KillMode=mixed
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

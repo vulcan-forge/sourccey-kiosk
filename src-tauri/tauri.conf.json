@@ -36,7 +36,14 @@
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png"],
     "linux": {
       "deb": {
-        "depends": ["python3 (>= 3.11)", "openssl", "polkitd", "util-linux"],
+        "depends": [
+          "python3 (>= 3.11)",
+          "openssl",
+          "polkitd",
+          "util-linux",
+          "network-manager",
+          "python3-pexpect"
+        ],
         "files": {
           "/usr/lib/sourccey-kiosk/updater.py": "../deploy/updater.py",
           "/usr/lib/systemd/system/sourccey-kiosk-check.service": "../deploy/systemd/sourccey-kiosk-check.service",
@@ -45,7 +52,17 @@
           "/usr/lib/systemd/user/sourccey-kiosk.service": "../deploy/systemd/sourccey-kiosk.service",
           "/usr/share/polkit-1/rules.d/50-sourccey-kiosk.rules": "../deploy/polkit/50-sourccey-kiosk.rules",
           "/usr/bin/sourccey-kiosk-session": "../deploy/session/sourccey-kiosk-session",
-          "/usr/share/xsessions/sourccey-kiosk.desktop": "../deploy/session/sourccey-kiosk.desktop"
+          "/usr/share/xsessions/sourccey-kiosk.desktop": "../deploy/session/sourccey-kiosk.desktop",
+          "/usr/lib/sourccey-kiosk/station.py": "../deploy/robot/station.py",
+          "/usr/lib/sourccey-kiosk/provision/runtime_setup.py": "../deploy/runtime_setup.py",
+          "/usr/lib/sourccey-kiosk/provision/systemd/sourccey-host.service": "../deploy/systemd/sourccey-host.service",
+          "/usr/lib/sourccey-kiosk/provision/robot/99-robot-hardware-ports.rules": "../deploy/robot/99-robot-hardware-ports.rules",
+          "/usr/lib/sourccey-kiosk/provision/robot/LICENSE": "../deploy/robot/LICENSE",
+          "/usr/lib/sourccey-kiosk/provision/robot/manager.py": "../deploy/robot/manager.py",
+          "/usr/lib/sourccey-kiosk/provision/robot/runtime.json": "../deploy/robot/runtime.json",
+          "/usr/lib/sourccey-kiosk/provision/robot/station.py": "../deploy/robot/station.py",
+          "/usr/lib/sourccey-kiosk/provision/robot/worker.py": "../deploy/robot/worker.py",
+          "/usr/lib/sourccey-kiosk/provision/robot/arm64.txt": "../deploy/robot/arm64.txt"
         },
         "postInstallScript": "../deploy/postinst",
         "postRemoveScript": "../deploy/postrm"
