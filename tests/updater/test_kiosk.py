@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ from fixtures import ROOT, ReleaseFixture, updater
 sys.path[:0] = [str(ROOT), str(ROOT / "deploy/robot")]
 import manager
 import provision
+import runtime_setup
 import station
 from worker import Hold
 
@@ -17,6 +19,29 @@ import setup
 
 
 class Kiosk(ReleaseFixture):
+    def test_existing_user_uv_needs_no_download(self):
+        binary = self.root / ".local/bin/uv"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\necho 'uv 0.9.1'\n")
+        binary.chmod(0o755)
+        with (
+            patch.object(shutil, "which", return_value=None),
+            patch.object(
+                runtime_setup.urllib.request, "urlopen", side_effect=AssertionError
+            ),
+        ):
+            self.assertEqual(runtime_setup.find_uv(self.root), binary)
+
+    def test_invalid_uv_download_never_replaces_existing_binary(self):
+        binary = self.root / "uv"
+        binary.write_bytes(b"original")
+        with patch.object(
+            runtime_setup.urllib.request, "urlopen", return_value=io.BytesIO(b"corrupt")
+        ):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                runtime_setup.bootstrap_uv(binary)
+        self.assertEqual(binary.read_bytes(), b"original")
+
     def test_exact_tag_and_wrong_signed_version(self):
         source = self.root / "release"
         self.bundle(source)

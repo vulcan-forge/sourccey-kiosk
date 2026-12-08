@@ -9,7 +9,9 @@ service provides local drive, workstation sessions, calibration, torque release,
 telemetry and discovery. The kiosk includes pairing, network setup, a touch
 keyboard, logs and signed software updates.
 
-Run `python3 setup.py --build` on a development Pi with the toolchains below.
+Run `uv run setup.py --build` on a development Pi with the toolchains below.
+On a fresh Pi without uv, use `python3 setup.py --build`. Setup automatically
+bootstraps uv for the robot environment.
 For a published release use `python3 setup.py --tag VERSION --public-key PATH`.
 Reboot and run `python3 deploy/doctor.py` as the kiosk account. Verify on real
 hardware before rolling out to customers.

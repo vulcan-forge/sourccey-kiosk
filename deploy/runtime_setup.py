@@ -3,14 +3,64 @@
 import grp
 import hashlib
 import json
+import os
 import pwd
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+UV_WHEEL = "https://files.pythonhosted.org/packages/1c/b1/773dcd5ef4947a5bd7c183f1cc8afb9e761488ff1b48b46cb0d95bc5c8cf/uv-0.8.4-py3-none-manylinux_2_28_aarch64.whl"
+UV_SHA256 = "e6fa3754a2b965dceecfce8c38cacf7cd6b76a2787b9e189cf33acdb64a7472a"
+
+
+def bootstrap_uv(destination):
+    """Install only the verified ARM64 executable, as the kiosk account."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+        wheel = Path(folder) / "uv.whl"
+        with (
+            urllib.request.urlopen(UV_WHEEL, timeout=60) as source,
+            wheel.open("wb") as output,
+        ):
+            shutil.copyfileobj(source, output)
+        with wheel.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != UV_SHA256:
+                raise ValueError("The uv download failed SHA-256 verification.")
+        binary = Path(folder) / "uv"
+        with (
+            zipfile.ZipFile(wheel) as archive,
+            archive.open("uv-0.8.4.data/scripts/uv") as source,
+            binary.open("wb") as output,
+        ):
+            shutil.copyfileobj(source, output)
+        binary.chmod(0o755)
+        binary.replace(destination)
+
+
+def find_uv(home):
+    tools = home / ".local/share/sourccey/tools/bin/uv"
+    destination = home / ".local/share/sourccey/uv/bin/uv"
+    candidates = [home / ".local/bin/uv", tools, destination]
+    if installed := shutil.which("uv"):
+        candidates.insert(0, Path(installed))
+    for candidate in candidates:
+        try:
+            version = subprocess.check_output(
+                [candidate, "--version"], text=True, timeout=5
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        match = re.match(r"uv (\d+)\.(\d+)\.(\d+)", version)
+        if match and tuple(map(int, match.groups())) >= (0, 8, 4):
+            return candidate
+    bootstrap_uv(destination)
+    return destination
 
 
 def install_file(dest, content, mode=0o644):
@@ -34,8 +84,8 @@ def install(user):
     )
     python = env / "bin/python"
 
-    def as_user(*args):
-        subprocess.run(
+    def as_user(*args, capture=False):
+        return subprocess.run(
             [
                 "runuser",
                 "-u",
@@ -50,6 +100,8 @@ def install(user):
             ],
             cwd=home,
             check=True,
+            stdout=subprocess.PIPE if capture else None,
+            text=True,
         )
 
     subprocess.run(
@@ -57,7 +109,6 @@ def install(user):
             "apt-get",
             "install",
             "-y",
-            "python3-venv",
             "git",
             "ca-certificates",
             "swig",
@@ -74,9 +125,13 @@ def install(user):
         check=True,
     )
     if not (env / ".installed").exists():
-        as_user("python3", "-m", "venv", root / "tools")
-        as_user(root / "tools/bin/pip", "install", "uv==0.8.4")
-        uv = root / "tools/bin/uv"
+        uv = as_user(
+            "/usr/bin/python3",
+            "-I",
+            Path(__file__).resolve(),
+            "--find-uv",
+            capture=True,
+        ).stdout.strip()
         if not python.exists():
             as_user(uv, "venv", "--python", "3.12", env)
         requirements = [
@@ -158,4 +213,9 @@ def install(user):
 
 
 if __name__ == "__main__":
-    install(sys.argv[1])
+    if sys.argv[1:] == ["--find-uv"]:
+        if os.geteuid() == 0:
+            raise SystemExit("Resolve uv as the kiosk account.")
+        print(find_uv(Path.home()))
+    else:
+        install(sys.argv[1])

@@ -16,9 +16,15 @@ test Pi. Ensure they are on the login user's PATH. Then run
 ```sh
 git clone https://github.com/vulcan-forge/sourccey-kiosk.git
 cd sourccey-kiosk
-python3 setup.py --build
+uv run setup.py --build
 sudo reboot
 ```
+
+If the Pi has no uv yet, run `python3 setup.py --build` instead. Both entry
+points use uv to create the Python 3.12 robot environment, install the pinned
+CPU dependencies and check compatibility. Setup reuses an available uv
+(0.8.4 or newer) or downloads a checksum-verified ARM64 executable for the
+kiosk account. The service runs the prepared interpreter directly at boot.
 
 This builds the fullscreen package with locked Bun and Rust dependencies,
 retains caches and uses a local development signing key under

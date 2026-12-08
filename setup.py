@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Pi installation. Build as the login user, elevate only for system configuration."""
 
 import argparse
