@@ -244,13 +244,16 @@ To additionally test the actual Rust broker with the Python runtime and simulate
 hardware, set `VULCAN_TEST_BACKEND=/absolute/path/to/vulcan-relay` for the runtime
 checks above. No public service or physical devices are used by that test.
 
-## Neutral release from a workstation
+## Persistent action acceptance
 
-The pinned runtime advertises `neutral_release: true`. An exact, validated action
-patch of `{"x.vel": 0, "y.vel": 0, "theta.vel": 0}` stops base/lift and holds
-arms without disarming action acceptance. It clears active command deadlines and
-retains source ownership. Normal button release and completed bounded moves may
-use this patch. Partial zero patches and mixed joint targets retain their leases.
-Explicit `stop_motion: true`, expired active commands and owning connection loss
-remain terminal. A late release cannot revive an expired session. Restarting the
-supervisor still returns to observations with actions disabled.
+Start and explicit Stop control action acceptance. The pinned runtime advertises
+`persistent_actions: true`: motion watchdog expiry or connection loss stops
+base/lift and holds arms while keeping the motor controller accepting input.
+Fresh, authorized commands can follow; expired packets and retired connection
+commands cannot resume motion. Explicit `stop_motion: true` still disarms, as do
+hardware failures and service shutdown. A supervisor restart starts observations
+with actions disabled, and never replays movement.
+
+Zero wheel velocity is an ordinary motor action, not a special release message.
+Stopping a lift jog targets its measured position. The action/observation cadence
+remains approximately 30 Hz; port 5557 carries separate supported one-time events.
