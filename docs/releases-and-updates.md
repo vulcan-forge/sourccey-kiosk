@@ -71,8 +71,8 @@ from it. No local version bump or local application build is required.
 Start the first Pi trial with an explicit prerelease:
 
 ```sh
-git tag v0.0.1-rc.2
-git push origin v0.0.1-rc.2
+git tag v0.0.1-rc.3
+git push origin v0.0.1-rc.3
 ```
 
 After Pi validation, a new stable tag advances the stable feed automatically:
@@ -138,7 +138,7 @@ sourccey/
     │   ├── update.sig
     │   ├── update-public.pem
     │   └── SHA256SUMS
-    └── v0.0.1-rc.2/
+    └── v0.0.1-rc.3/
         └── same five version-specific files
 ```
 
