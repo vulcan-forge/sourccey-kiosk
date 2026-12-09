@@ -284,3 +284,21 @@ startup returns to observations with motor actions disabled.
 
 Tagging the runtime does not rewrite old kiosk releases. Update the kiosk pin and
 build/publish a new kiosk release to include a new runtime in prebuilt installs.
+
+## Visible setup and update progress
+
+Kiosk Setup & Updates displays actual download bytes, source-build stages,
+verification, installation, runtime provisioning and restart. Long builds use an
+indeterminate indicator, not an invented percentage. A small activity banner
+links to progress from other screens and prevents idle dimming during an update.
+The screen briefly closes when the kiosk restarts, then reads the saved status.
+
+`setup/setup.py --build` reports progress in the login session, while `--tag`
+reports its verified download and full install. Build commands still run in the
+terminal; the UI does not expose a shell or arbitrary build arguments. The
+privileged updater publishes its own status independently. The native reader
+selects the newest operation and checks the reporting process identity so an
+exited build is shown as interrupted. Progress files authorize no operation.
+Existing maintenance checks, signatures, rollback copies and hardware locks stay
+in force. A normal UI update preserves the runtime; full setup or runtime repair
+installs this release's exact pins with motor actions off.

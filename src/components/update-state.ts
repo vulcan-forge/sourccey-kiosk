@@ -1,0 +1,50 @@
+export type UpdateStatus = {
+  state: string;
+  message: string;
+  source?: "build" | "download" | "runtime";
+  operation_id?: string;
+  started_at?: number;
+  updated_at?: number;
+  version?: string;
+  current_version?: string;
+  configured?: boolean;
+  maintenance_ready?: boolean;
+  runtime_enabled?: boolean;
+  restart_required?: boolean;
+  completed_bytes?: number;
+  total_bytes?: number;
+  failed_stage?: string;
+  runtime_installed?: Record<string, string>;
+  runtime_target?: Record<string, string>;
+};
+export const busyStates = new Set([
+  "preparing",
+  "checking",
+  "building",
+  "downloading",
+  "verifying",
+  "installing",
+  "repairing_runtime",
+  "restarting",
+]);
+export const stageLabels: Record<string, string> = {
+  preparing: "Preparing setup",
+  checking: "Checking releases",
+  building: "Building from source",
+  downloading: "Downloading release",
+  verifying: "Verifying package",
+  installing: "Installing kiosk",
+  repairing_runtime: "Installing robot runtime",
+  restarting: "Restarting kiosk",
+  ready: "Ready to install",
+  installed: "Update installed",
+  runtime_installed: "Runtime installed",
+  up_to_date: "Up to date",
+  error: "Update needs attention",
+  interrupted: "Update interrupted",
+  rolled_back: "Previous version restored",
+  preview: "Robot updates",
+  idle: "Software updates",
+  unavailable: "No release available",
+  unconfigured: "Updates not configured",
+};

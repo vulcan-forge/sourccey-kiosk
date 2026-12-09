@@ -45,6 +45,9 @@ def motion_lock(path=Path("/run/sourccey-motion.lock")):
         yield
 
 
+from progress import Progress
+
+
 class UpdateError(Exception):
     pass
 
@@ -206,7 +209,7 @@ class HTTPSRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, message, headers, newurl)
 
 
-def download(url: str, destination: Path, limit: int) -> None:
+def download(url: str, destination: Path, limit: int, *, progress=None) -> None:
     if not url.startswith("https://"):
         raise UpdateError("Update downloads require HTTPS.")
     opener = urllib.request.build_opener(HTTPSRedirects())
@@ -216,11 +219,19 @@ def download(url: str, destination: Path, limit: int) -> None:
     started = time.monotonic()
     with opener.open(request, timeout=30) as response, destination.open("wb") as stream:
         total = 0
+        reported = 0.0
+        if progress:
+            progress(0)
         while chunk := response.read(64 * 1024):
             total += len(chunk)
             if total > limit or time.monotonic() - started > 600:
                 raise UpdateError("Update download exceeded its size or time limit.")
             stream.write(chunk)
+            if progress and time.monotonic() - reported >= 0.5:
+                progress(total)
+                reported = time.monotonic()
+        if progress:
+            progress(total)
         stream.flush()
         os.fsync(stream.fileno())
 
@@ -324,15 +335,9 @@ class Updater:
     def status(self, state: str, message: str, **extra) -> None:
         self.public.mkdir(mode=0o755, parents=True, exist_ok=True)
         self.public.chmod(0o755)
-        atomic_json(
-            self.public / "status.json",
-            {
-                "state": state,
-                "message": message,
-                "updated_at": int(time.time()),
-                **extra,
-            },
-        )
+        if not hasattr(self, "progress"):
+            self.progress = Progress(self.public / "status.json")
+        self.progress.set(state, message, **extra)
 
     def platform_check(self) -> None:
         if self.runner(["dpkg", "--print-architecture"]).stdout.strip() != "arm64":
@@ -377,9 +382,12 @@ class Updater:
             manifest_url, signature_url = manifest_urls(tag, base)
             stable = tag is None and bundle is None
 
-            def fetch(url, path, limit):
+            def fetch(url, path, limit, progress=None):
                 if bundle is None:
-                    self.downloader(url, path, limit)
+                    if progress and self.downloader is download:
+                        self.downloader(url, path, limit, progress=progress)
+                    else:
+                        self.downloader(url, path, limit)
                 else:
                     source = bundle / path.name
                     if source.stat().st_size > limit:
@@ -450,6 +458,18 @@ class Updater:
                     else package["url"],
                     folder / package["file"],
                     package["size"],
+                    progress=lambda count: self.status(
+                        "downloading",
+                        "Downloading the signed kiosk package.",
+                        version=version,
+                        completed_bytes=count,
+                        total_bytes=package["size"],
+                    ),
+                )
+                self.status(
+                    "verifying",
+                    "Verifying the package signature and checksum.",
+                    version=version,
                 )
                 verify_package(folder, manifest, self.runner)
                 # Only replace the staged package once the replacement is verified.
@@ -524,6 +544,11 @@ class Updater:
         )
 
     def restart_and_wait(self, version: str) -> None:
+        self.status(
+            "restarting",
+            "Restarting the kiosk and waiting for its ready signal.",
+            version=version,
+        )
         started = int(time.time())
         self.session(["daemon-reload"])
         self.session(["restart", "sourccey-kiosk.service"])
@@ -696,6 +721,7 @@ class Updater:
                 if (self.state / "transaction.json").exists():
                     raise UpdateError("Recover the interrupted kiosk update first.")
                 user = self.user()
+                self.progress = Progress(self.public / "status.json", "runtime")
                 self.status(
                     "repairing_runtime",
                     "Installing the robot runtime bundled with this kiosk release.",

@@ -16,6 +16,8 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# The installer is invoked with -I, which omits its directory from sys.path.
+Progress = runpy.run_path(str(HERE / "progress.py"))["Progress"]
 UV_WHEEL = "https://files.pythonhosted.org/packages/1c/b1/773dcd5ef4947a5bd7c183f1cc8afb9e761488ff1b48b46cb0d95bc5c8cf/uv-0.8.4-py3-none-manylinux_2_28_aarch64.whl"
 UV_SHA256 = "e6fa3754a2b965dceecfce8c38cacf7cd6b76a2787b9e189cf33acdb64a7472a"
 
@@ -72,6 +74,10 @@ def install_file(dest, content, mode=0o644):
 
 
 def install(user):
+    progress = Progress(
+        "/run/sourccey-kiosk-updater/status.json", "runtime", resume=True
+    )
+    progress.set("repairing_runtime", "Preparing the pinned robot runtime.")
     account = pwd.getpwnam(user)
     home = Path(account.pw_dir)
     if not re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(home)):
@@ -144,6 +150,10 @@ def install(user):
                 ("lerobot-robot-sourccey[robot]", "lerobot-robot-sourccey"),
             ]
         ]
+        progress.set(
+            "repairing_runtime",
+            "Installing the pinned LeRobot and Sourccey packages. This may take several minutes.",
+        )
         as_user(
             uv,
             "pip",
@@ -157,6 +167,9 @@ def install(user):
             *requirements,
         )
         as_user(uv, "pip", "check", "--python", python)
+    progress.set(
+        "repairing_runtime", "Checking the installed robot runtime and dependencies."
+    )
     as_user(
         python,
         "-c",
@@ -242,6 +255,10 @@ def install(user):
     install_file("/etc/sourccey-kiosk/runtime.json", pins)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "sourccey-host.service"], check=True)
+    progress.set(
+        "runtime_installed",
+        "The pinned robot runtime is installed. Motor actions remain off.",
+    )
 
 
 if __name__ == "__main__":

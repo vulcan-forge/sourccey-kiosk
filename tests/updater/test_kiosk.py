@@ -20,6 +20,33 @@ import setup
 
 
 class Kiosk(ReleaseFixture):
+    def setUp(self):
+        super().setUp()
+        (self.root / "session").mkdir()
+        self.progress_env = patch.dict(
+            os.environ, {"XDG_RUNTIME_DIR": str(self.root / "session")}
+        )
+        self.progress_env.start()
+        self.addCleanup(self.progress_env.stop)
+
+    def test_runtime_installer_imports_with_isolated_python(self):
+        import subprocess
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import runpy; runpy.run_path("
+                + repr(str(ROOT / "deploy/runtime_setup.py"))
+                + ", run_name='installer_import_test')",
+            ],
+            cwd=self.root,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_hardware_boot_config_is_global_idempotent_and_preserves_other_options(
         self,
     ):
@@ -201,14 +228,32 @@ class Kiosk(ReleaseFixture):
         host.session = "observation-session"
         with patch.object(manager, "RUN", self.root):
             sample = self.root / "sample"
+
             def report(enabled):
-                sample.write_text(json.dumps({"pid": 123, "at": time.monotonic(), "control": {"actions_enabled": enabled, "request_id": host.control_request}}))
+                sample.write_text(
+                    json.dumps(
+                        {
+                            "pid": 123,
+                            "at": time.monotonic(),
+                            "control": {
+                                "actions_enabled": enabled,
+                                "request_id": host.control_request,
+                            },
+                        }
+                    )
+                )
+
             report(False)
             with patch.object(host, "start") as start:
-                result = host.handle({"op": "remote", "confirmed": True, "epoch": host.epoch})
+                result = host.handle(
+                    {"op": "remote", "confirmed": True, "epoch": host.epoch}
+                )
                 self.assertNotEqual(result["session"], "observation-session")
                 start.assert_not_called()
-            self.assertEqual(json.loads(host.channel.send.call_args.args[0]), {"actions": True, "request_id": host.control_request})
+            self.assertEqual(
+                json.loads(host.channel.send.call_args.args[0]),
+                {"actions": True, "request_id": host.control_request},
+            )
             # Even a fresh sample cannot acknowledge an action request it has not processed.
             report(False)
             value = json.loads(sample.read_text())
@@ -220,7 +265,10 @@ class Kiosk(ReleaseFixture):
             self.assertEqual(host.status()["mode"], "remote")
             host.handle({"op": "disarm"})
             self.assertIsNone(host.session)
-            self.assertEqual(json.loads(host.channel.send.call_args.args[0]), {"actions": False, "request_id": host.control_request})
+            self.assertEqual(
+                json.loads(host.channel.send.call_args.args[0]),
+                {"actions": False, "request_id": host.control_request},
+            )
             report(False)
             self.assertEqual(host.status()["mode"], "observe")
             host.process.send_signal.assert_not_called()
@@ -234,8 +282,16 @@ class Kiosk(ReleaseFixture):
         host.session = "fresh"
         host.channel = Mock()
         state = {"sample": {"control": {"actions_enabled": True, "owner": None}}}
-        request = dict(op="drive", session="fresh", seq=1, key="q", press=1,
-                       speed=0, time=time.time() * 1000, begin=True)
+        request = dict(
+            op="drive",
+            session="fresh",
+            seq=1,
+            key="q",
+            press=1,
+            speed=0,
+            time=time.time() * 1000,
+            begin=True,
+        )
         with patch.object(host, "status", return_value=state):
             host.handle(request)
             self.assertEqual(json.loads(host.channel.send.call_args.args[0])[0], "q")

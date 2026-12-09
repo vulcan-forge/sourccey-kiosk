@@ -18,9 +18,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "deploy"), str(ROOT / "scripts/release")]
 import updater
+from progress import Progress
 
 
-def fetch(folder, key, tag, download=updater.download, *, base=None):
+def fetch(folder, key, tag, download=updater.download, *, base=None, progress=None):
     base = base or updater.DEFAULT_RELEASE_BASE
     manifest_url, _ = updater.manifest_urls(tag, base)
     download(manifest_url, folder / "update.json", 65536)
@@ -30,17 +31,39 @@ def fetch(folder, key, tag, download=updater.download, *, base=None):
     if tag and "v" + manifest["version"] != tag:
         raise ValueError("Signed version differs from requested tag")
     package = manifest["package"]
-    download(
+    package_url = (
         updater.release_prefix("v" + manifest["version"], base) + package["file"]
         if base
-        else package["url"],
-        folder / package["file"],
-        package["size"],
+        else package["url"]
     )
+    if progress:
+        progress.set(
+            "downloading",
+            "Downloading the signed kiosk package.",
+            version=manifest["version"],
+            completed_bytes=0,
+            total_bytes=package["size"],
+        )
+    if progress and download is updater.download:
+        download(
+            package_url,
+            folder / package["file"],
+            package["size"],
+            progress=lambda count: progress.set(
+                "downloading",
+                "Downloading the signed kiosk package.",
+                completed_bytes=count,
+                total_bytes=package["size"],
+            ),
+        )
+    else:
+        download(package_url, folder / package["file"], package["size"])
+    if progress:
+        progress.set("verifying", "Verifying the package signature and checksum.")
     updater.verify_package(folder, manifest)
 
 
-def build(folder):
+def build(folder, progress=None):
     import release
 
     if os.geteuid() == 0:
@@ -60,6 +83,12 @@ def build(folder):
         )
     tag = "v" + json.loads((ROOT / "package.json").read_text())["version"]
     release.validate(tag)
+    if progress:
+        progress.set(
+            "preparing",
+            "Preparing the source build and system dependencies.",
+            version=tag[1:],
+        )
     subprocess.run(["sudo", "apt-get", "update"], check=True)
     subprocess.run(
         [
@@ -77,6 +106,11 @@ def build(folder):
         check=True,
     )
     subprocess.run(["bun", "install", "--frozen-lockfile"], check=True, cwd=ROOT)
+    if progress:
+        progress.set(
+            "building",
+            "Building the kiosk app from source. Compiler output remains in the terminal.",
+        )
     subprocess.run(["bun", "run", "tauri:build:kiosk"], check=True, cwd=ROOT)
     packages = list(
         (ROOT / "src-tauri/target/release/bundle/deb").glob(f"*_{tag[1:]}_arm64.deb")
@@ -87,6 +121,8 @@ def build(folder):
     if not keys.exists():
         release.keygen(keys)
     key = keys / "update-public.pem"
+    if progress:
+        progress.set("verifying", "Verifying and signing the built kiosk package.")
     release.bundle(tag, packages[0], folder, keys / "update-private.pem", key)
     return key
 
@@ -215,41 +251,70 @@ def main():
             parser.error("Multiple tags at HEAD. Select one with --tag.")
     if args.tag:
         updater.release_prefix(args.tag, args.release_base_url)
-    with tempfile.TemporaryDirectory() as tmp:
-        folder = Path(tmp)
-        key = args.public_key.resolve()
-        if args.build:
-            key = build(folder)
-        else:
-            if not key.is_file():
-                parser.error(
-                    "Supply the independently trusted release key with --public-key"
-                )
-            if args.bundle:
-                folder = args.bundle.resolve()
+    progress = Progress.user(
+        "build" if args.build else "download",
+        runtime_enabled=not args.ui_only,
+        version=args.tag[1:] if args.tag else None,
+    )
+    progress.set("preparing", "Preparing the kiosk setup.")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            key = args.public_key.resolve()
+            if args.build:
+                key = build(folder, progress=progress)
             else:
-                fetch(folder, key, args.tag, base=args.release_base_url)
-        subprocess.run(
-            [
-                "sudo",
-                "/usr/bin/python3",
-                ROOT / "deploy/provision.py",
-                folder,
-                "--public-key",
-                key,
-                "--kiosk-user",
-                args.kiosk_user,
-                *([] if args.ui_only else ["--runtime"]),
-                *(
-                    ["--release-base-url", args.release_base_url]
-                    if args.release_base_url
-                    else []
-                ),
-                *(["--offline"] if args.offline else []),
-                *(["--development"] if args.build else []),
-            ],
-            check=True,
+                if not key.is_file():
+                    parser.error(
+                        "Supply the independently trusted release key with --public-key"
+                    )
+                if args.bundle:
+                    folder = args.bundle.resolve()
+                else:
+                    fetch(
+                        folder,
+                        key,
+                        args.tag,
+                        base=args.release_base_url,
+                        progress=progress,
+                    )
+            progress.set(
+                "installing",
+                "Installing the verified kiosk package. Progress continues after the kiosk restarts.",
+            )
+            subprocess.run(
+                [
+                    "sudo",
+                    "/usr/bin/python3",
+                    ROOT / "deploy/provision.py",
+                    folder,
+                    "--public-key",
+                    key,
+                    "--kiosk-user",
+                    args.kiosk_user,
+                    *([] if args.ui_only else ["--runtime"]),
+                    *(
+                        ["--release-base-url", args.release_base_url]
+                        if args.release_base_url
+                        else []
+                    ),
+                    *(["--offline"] if args.offline else []),
+                    *(["--development"] if args.build else []),
+                ],
+                check=True,
+            )
+        progress.set(
+            "installed",
+            "Setup finished. Restart the kiosk session to load the new app; motor actions remain off.",
+            restart_required=True,
         )
+    except BaseException as exc:
+        progress.set(
+            "error",
+            str(exc)[:300]
+            or "Setup was interrupted. Check the terminal before retrying.",
+        )
+        raise
 
 
 if __name__ == "__main__":

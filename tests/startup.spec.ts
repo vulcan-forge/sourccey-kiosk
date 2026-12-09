@@ -164,9 +164,9 @@ test("an authorized update requests the fixed install job", async ({
   await page.goto("/");
   await page.locator("summary").filter({ hasText: "Software updates" }).click();
   await page.getByRole("button", { name: "Install and restart kiosk" }).click();
-  await expect(page.getByRole("status")).toHaveText(
-    "Your update request has been queued.",
-  );
+  await expect(
+    page.getByText("Your update request has been queued.", { exact: true }),
+  ).toBeVisible();
   expect(
     await page.evaluate(
       () => Object.getOwnPropertyDescriptor(window, "requestedUpdates")?.value,
@@ -203,6 +203,7 @@ test("runtime repair and kiosk reinstall stay disabled without maintenance", asy
       exact: true,
     }),
   ).toBeDisabled();
+  await page.getByText("Recovery options", { exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Reinstall current kiosk", exact: true }),
   ).toBeDisabled();
@@ -242,4 +243,155 @@ test("authorized runtime repair requests only its fixed background job", async (
   expect(
     await page.evaluate(() => Reflect.get(window, "requestedUpdates")),
   ).toEqual(["repair_robot_runtime"]);
+});
+
+for (const source of ["build", "download"] as const) {
+  test(`${source} progress is visible and touch-friendly on the update screen`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 800, height: 480 });
+    await page.addInitScript(
+      ({ source }) => {
+        Object.assign(window, {
+          isTauri: true,
+          __TAURI_INTERNALS__: {
+            invoke: async (command: string) => {
+              if (command === "get_update_status")
+                return {
+                  state: source === "build" ? "building" : "downloading",
+                  source,
+                  message:
+                    source === "build"
+                      ? "Building the kiosk app from source."
+                      : "Downloading the signed kiosk package.",
+                  configured: true,
+                  maintenance_ready: true,
+                  version: "0.0.1-rc.7",
+                  current_version: "0.0.1-rc.6",
+                  runtime_enabled: true,
+                  ...(source === "download"
+                    ? { completed_bytes: 5242880, total_bytes: 10485760 }
+                    : {}),
+                };
+              throw Error("No robot actions in this test");
+            },
+          },
+        });
+      },
+      { source },
+    );
+    await page.goto("/setup/");
+    await expect(
+      page.getByRole("heading", {
+        name:
+          source === "build" ? "Building from source" : "Downloading release",
+      }),
+    ).toBeVisible();
+    const progress = page.getByRole("progressbar");
+    if (source === "download") {
+      await expect(progress).toHaveAttribute("aria-valuenow", "50");
+      await expect(page.getByText("5.0 MB of 10.0 MB")).toBeVisible();
+    } else await expect(progress).not.toHaveAttribute("aria-valuenow");
+    await expect(
+      page.getByRole("button", { name: "Check for updates" }),
+    ).toBeDisabled();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await page.screenshot({
+      path: testInfo.outputPath(`${source}-progress.png`),
+      fullPage: true,
+    });
+  });
+}
+
+test("an interrupted update reports the problem and keeps recovery accessible", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command === "get_update_status")
+            return {
+              state: "interrupted",
+              failed_stage: "building",
+              source: "build",
+              message: "The build process stopped before reporting completion.",
+              configured: true,
+              maintenance_ready: false,
+            };
+          throw Error("Unexpected command");
+        },
+      },
+    }),
+  );
+  await page.goto("/setup/");
+  await expect(
+    page.getByRole("heading", { name: "Update interrupted" }),
+  ).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "View update logs →" }),
+  ).toBeVisible();
+  await page.getByText("Recovery options", { exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Reinstall current kiosk" }),
+  ).toBeDisabled();
+});
+
+test("up-to-date checks do not pretend installation stages ran", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command === "get_update_status")
+            return {
+              state: "up_to_date",
+              message: "Your kiosk is up to date.",
+              configured: true,
+            };
+          throw Error("Unexpected command");
+        },
+      },
+    }),
+  );
+  await page.goto("/setup/");
+  await expect(page.getByRole("heading", { name: "Up to date" })).toBeVisible();
+  await expect(
+    page.getByRole("list", { name: "Installation stages" }),
+  ).toHaveCount(0);
+});
+
+test("a pending restart remains a pending stage", async ({ page }) => {
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command === "get_update_status")
+            return {
+              state: "installed",
+              message: "Restart the kiosk to finish.",
+              restart_required: true,
+              configured: true,
+            };
+          throw Error("Unexpected command");
+        },
+      },
+    }),
+  );
+  await page.goto("/setup/");
+  await expect(
+    page.getByRole("heading", { name: "Restart to finish" }),
+  ).toBeVisible();
+  await expect(
+    page.locator('.update-steps [aria-current="step"]'),
+  ).toContainText("Restart");
 });

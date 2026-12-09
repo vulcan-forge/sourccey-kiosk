@@ -41,7 +41,12 @@ export function IdleScreen() {
     function sleep() {
       // A physically held direction is active use. A latched command without
       // further input is stopped by screen-idle before the cover is shown.
-      if (keys.size || pointers.size) return arm();
+      if (
+        keys.size ||
+        pointers.size ||
+        document.documentElement.dataset.updateActive === "true"
+      )
+        return arm();
       asleep = true;
       document.documentElement.dataset.screenIdle = "true";
       window.dispatchEvent(new Event("sourccey:screen-idle"));

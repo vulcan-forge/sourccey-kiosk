@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Sourccey Kiosk",
-  "version": "0.0.1",
+  "version": "0.0.1-rc.7",
   "identifier": "ai.vulcanrobotics.sourccey.kiosk",
   "build": {
     "beforeDevCommand": "bun run dev",
@@ -30,10 +30,16 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb"],
+    "targets": [
+      "deb"
+    ],
     "category": "Utility",
     "shortDescription": "Sourccey robot touchscreen interface",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/256x256.png"
+    ],
     "linux": {
       "deb": {
         "depends": [
@@ -67,7 +73,9 @@
           "/usr/lib/sourccey-kiosk/provision/hardware_setup.py": "../deploy/hardware_setup.py",
           "/usr/lib/systemd/system/sourccey-kiosk-runtime.service": "../deploy/systemd/sourccey-kiosk-runtime.service",
           "/usr/lib/systemd/system/sourccey-kiosk-reinstall.service": "../deploy/systemd/sourccey-kiosk-reinstall.service",
-          "/usr/lib/udev/rules.d/90-sourccey-backlight.rules": "../deploy/90-sourccey-backlight.rules"
+          "/usr/lib/udev/rules.d/90-sourccey-backlight.rules": "../deploy/90-sourccey-backlight.rules",
+          "/usr/lib/sourccey-kiosk/progress.py": "../deploy/progress.py",
+          "/usr/lib/sourccey-kiosk/provision/progress.py": "../deploy/progress.py"
         },
         "postInstallScript": "../deploy/postinst",
         "postRemoveScript": "../deploy/postrm"

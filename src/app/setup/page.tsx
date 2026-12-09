@@ -5,7 +5,7 @@ export default function Page() {
     <>
       <div className="page-heading">
         <h1>Kiosk Setup & Updates</h1>
-        <p>The kiosk app and robot runtime update separately.</p>
+        <p>Keep your kiosk and robot runtime ready for the next session.</p>
       </div>
       <div>
         <Link className="action" href="/settings/" prefetch={false}>

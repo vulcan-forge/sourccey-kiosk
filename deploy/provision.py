@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from progress import Progress
+
 from updater import (
     UpdateError,
     Updater,
@@ -89,6 +91,15 @@ def install(args):
     os.umask(0o022)
     manifest = read_manifest(args.release_directory, args.public_key, stable=False)
     package = verify_package(args.release_directory, manifest)
+    progress = Progress(
+        "/run/sourccey-kiosk-updater/status.json",
+        "build" if args.development else "download",
+        version=manifest["version"],
+        runtime_enabled=args.runtime,
+    )
+    progress.set(
+        "installing", "Installing the verified kiosk package and system services."
+    )
     trusted = Path("/etc/sourccey-kiosk/update-public.pem")
     if trusted.exists() and trusted.read_bytes() != args.public_key.read_bytes():
         raise UpdateError(
@@ -126,6 +137,9 @@ def install(args):
         check=True,
     )
     if args.runtime:
+        progress.set(
+            "repairing_runtime", "Installing this release's pinned robot runtime."
+        )
         subprocess.run(
             [
                 "/usr/bin/python3",
@@ -186,6 +200,11 @@ def install(args):
             "--now",
             "sourccey-kiosk-check.timer",
         ]
+    )
+    progress.set(
+        "installed",
+        "Setup finished. Restart the kiosk session to load the new app; motor actions remain off.",
+        restart_required=True,
     )
     print(
         "Provisioned. Reboot when ready to activate the kiosk session and group membership."
