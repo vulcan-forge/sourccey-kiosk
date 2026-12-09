@@ -1,6 +1,7 @@
 mod display;
 mod station;
 use tauri::Manager;
+mod ui_session;
 mod updates;
 
 pub fn run() {
@@ -13,6 +14,13 @@ pub fn run() {
         }
         return;
     }
+    let _ui_lease = match ui_session::acquire() {
+        Ok(lease) => lease,
+        Err(error) => {
+            eprintln!("Sourccey UI: {error}");
+            std::process::exit(1);
+        }
+    };
     // Hardware and camera initialization belong to the independent robot service.
     tauri::Builder::default()
         .manage(display::DisplayPower::default())

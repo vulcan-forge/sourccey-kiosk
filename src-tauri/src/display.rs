@@ -14,8 +14,7 @@ impl Default for DisplayPower {
     fn default() -> Self {
         Self(Arc::new(Mutex::new(Backlight {
             root: PathBuf::from("/sys/class/backlight"),
-            runtime: std::env::var_os("XDG_RUNTIME_DIR")
-                .map(|path| PathBuf::from(path).join("sourccey-kiosk")),
+            runtime: crate::ui_session::runtime_dir(),
         })))
     }
 }

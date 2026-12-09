@@ -14,14 +14,26 @@ export function UpdateActivity() {
       delete document.documentElement.dataset.updateActive;
     };
   }, [working]);
-  if (!working || pathname.startsWith("/setup")) return null;
   return (
-    <Link className="update-activity" href="/setup/" prefetch={false}>
-      <span className="update-spinner" aria-hidden="true" />
-      <span>
-        <strong>{stageLabels[status.state] || "Updating kiosk"}</strong>
-        <small>View update progress →</small>
-      </span>
-    </Link>
+    <>
+      {status.development && (
+        <span
+          className="development-indicator"
+          role="status"
+          aria-label="Development mode"
+        >
+          Dev preview
+        </span>
+      )}
+      {working && !pathname.startsWith("/setup") && (
+        <Link className="update-activity" href="/setup/" prefetch={false}>
+          <span className="update-spinner" aria-hidden="true" />
+          <span>
+            <strong>{stageLabels[status.state] || "Updating kiosk"}</strong>
+            <small>View update progress →</small>
+          </span>
+        </Link>
+      )}
+    </>
   );
 }

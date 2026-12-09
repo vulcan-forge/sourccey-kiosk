@@ -158,6 +158,49 @@ test("update installation requires maintenance authorization", async ({
   ).toBeVisible();
 });
 
+test("development preview identifies itself and cannot request install or runtime jobs", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command === "get_update_status")
+            return {
+              state: "ready",
+              message: "A release is available.",
+              development: true,
+              configured: true,
+              maintenance_ready: true,
+              version: "0.0.1-rc.9",
+              current_version: "0.0.1-rc.8",
+              runtime_target: { "lerobot-robot-sourccey": "a".repeat(40) },
+            };
+          throw Error("Dev preview must not request an update job.");
+        },
+      },
+    });
+  });
+  await page.goto("/setup/");
+  await expect(
+    page.getByText(/Development preview uses the installed robot host/),
+  ).toBeVisible();
+  for (const name of [
+    "Check for updates",
+    "Install and restart kiosk",
+    "Install / repair robot runtime",
+  ]) {
+    await expect(
+      page.getByRole("button", { name, exact: true }),
+    ).toBeDisabled();
+  }
+  await page.getByText("Recovery options", { exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Reinstall current kiosk" }),
+  ).toBeDisabled();
+});
+
 test("an authorized update requests the fixed install job", async ({
   page,
 }) => {

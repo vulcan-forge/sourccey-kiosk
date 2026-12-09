@@ -187,6 +187,7 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
       | "repair_robot_runtime"
       | "reinstall_kiosk",
   ) {
+    if (status.development) return;
     setPending(true);
     setActionError("");
     try {
@@ -215,6 +216,12 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
   const body = (
     <div className="update-content">
       <UpdateProgress status={status} />
+      {status.development && (
+        <p className="notice">
+          Development preview uses the installed robot host. Exit dev mode to
+          install updates or repair its runtime.
+        </p>
+      )}
       {waiting && (
         <p className="notice">Your update request has been queued.</p>
       )}
@@ -248,7 +255,7 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
           </div>
           <div className="update-actions">
             <button
-              disabled={working || !status.configured}
+              disabled={working || status.development || !status.configured}
               onClick={() => void request("check_for_update")}
             >
               Check for updates
@@ -256,7 +263,9 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
             {status.state === "ready" && (
               <button
                 className="primary"
-                disabled={working || !status.maintenance_ready}
+                disabled={
+                  working || status.development || !status.maintenance_ready
+                }
                 onClick={() => void request("install_update")}
               >
                 Install and restart kiosk
@@ -272,7 +281,10 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
               </p>
               <button
                 disabled={
-                  working || !status.configured || !status.maintenance_ready
+                  working ||
+                  status.development ||
+                  !status.configured ||
+                  !status.maintenance_ready
                 }
                 onClick={() => void request("reinstall_kiosk")}
               >
@@ -323,7 +335,10 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
             <button
               className="primary"
               disabled={
-                working || !status.maintenance_ready || !status.runtime_target
+                working ||
+                status.development ||
+                !status.maintenance_ready ||
+                !status.runtime_target
               }
               onClick={() => void request("repair_robot_runtime")}
             >
@@ -332,12 +347,14 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
           </section>
         )}
       </div>
-      {!status.maintenance_ready && (expanded || status.state === "ready") && (
-        <p className="notice">
-          <Icon name="lock" /> Stop the robot and ask your administrator to
-          enable update maintenance mode before installing.
-        </p>
-      )}
+      {!status.development &&
+        !status.maintenance_ready &&
+        (expanded || status.state === "ready") && (
+          <p className="notice">
+            <Icon name="lock" /> Stop the robot and ask your administrator to
+            enable update maintenance mode before installing.
+          </p>
+        )}
       {expanded && (
         <footer className="update-help">
           <span>

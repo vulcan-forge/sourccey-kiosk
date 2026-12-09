@@ -19,6 +19,19 @@ hardware before rolling out to customers.
 
 ## Development
 
+On a robot with a tagged kiosk installed, use the managed UI workflow:
+
+```sh
+bun run robot:dev:start
+bun run robot:dev:status
+bun run robot:dev:stop
+```
+
+It reuses the installed robot host and restores the tagged UI on exit/failure.
+See [robot development](docs/robot-development.md) for prerequisites, SSH and
+the single-host/single-UI guarantees. The commands below are for workstation
+previews or an unprovisioned development image.
+
 Use Node.js 24 LTS, Bun 1.4.5, a current stable Rust toolchain, and the native
 [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/).
 On Raspberry Pi, use **64-bit Raspberry Pi OS** and native ARM64 dependencies.

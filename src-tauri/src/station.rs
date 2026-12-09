@@ -4,7 +4,7 @@ use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-fn request(input: Value) -> Result<Value, String> {
+pub(crate) fn request(input: Value) -> Result<Value, String> {
     let mut bytes = serde_json::to_vec(&input).map_err(|_| "Invalid request")?;
     if bytes.len() > 4000 {
         return Err("Request too large".into());

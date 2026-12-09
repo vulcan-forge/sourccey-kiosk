@@ -18,6 +18,10 @@ remain under the existing robot account; the UI only exposes pairing controls.
 
 ## Control ownership and stopping
 
+[Managed robot development](robot-development.md) switches only the UI while
+retaining this installed host. Repeated dev starts cannot create more action
+listeners, observation publishers or hardware sessions.
+
 Local, remote and calibration jobs are mutually exclusive. Standalone hosts use
 the same `/run/sourccey-motion.lock` as the supervisor and updater. Supervised
 children validate the inherited lock rather than acquiring a competing one.

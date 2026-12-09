@@ -96,6 +96,10 @@ pub fn get_update_status() -> Value {
         status["restart_required"] = json!(false);
     }
     status["configured"] = json!(configured);
+    status["development"] = json!(crate::ui_session::development());
+    if crate::ui_session::development() {
+        status["maintenance_ready"] = json!(false);
+    }
     status["runtime_installed"] =
         read_json(Path::new("/etc/sourccey-kiosk/runtime.json")).unwrap_or(Value::Null);
     status["runtime_target"] = read_json(Path::new(
@@ -106,6 +110,12 @@ pub fn get_update_status() -> Value {
 }
 
 async fn start_job(unit: &'static str) -> Result<(), String> {
+    if crate::ui_session::development() {
+        return Err(
+            "Exit development mode and use the installed kiosk for updates or runtime repair."
+                .into(),
+        );
+    }
     #[cfg(target_os = "linux")]
     {
         tauri::async_runtime::spawn_blocking(move || {
@@ -150,15 +160,14 @@ pub async fn reinstall_kiosk() -> Result<(), String> {
 }
 
 pub fn report_loaded_page() {
-    let Ok(directory) = std::env::var("XDG_RUNTIME_DIR") else {
+    let Some(folder) = crate::ui_session::runtime_dir() else {
         return;
     };
-    let folder = Path::new(&directory).join("sourccey-kiosk");
     if fs::create_dir_all(&folder).is_err() {
         return;
     }
     let temporary = folder.join(".ready.json");
-    let body = json!({ "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "ready_at": now() });
+    let body = json!({ "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "ready_at": now(), "invocation_id": std::env::var("INVOCATION_ID").ok() });
     if fs::write(&temporary, body.to_string()).is_ok() {
         let _ = fs::rename(temporary, folder.join("ready.json"));
     }

@@ -1029,6 +1029,29 @@ details[open] > .hardware-summary > span:before {
 }
 
 /* Software update center */
+.development-indicator {
+  position: fixed;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  pointer-events: none;
+  padding: 4px 8px;
+  border: 1px solid #fbbf2444;
+  border-radius: 6px;
+  background: #332b1c;
+  color: #fde68a;
+  font-size: 11px;
+}
+@media (max-width: 700px) {
+  .development-indicator {
+    top: auto;
+    bottom: 12px;
+    right: 12px;
+    left: auto;
+    transform: none;
+  }
+}
 .update-content {
   display: grid;
   gap: 20px;

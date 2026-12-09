@@ -8,6 +8,7 @@ export type UpdateStatus = {
   version?: string;
   current_version?: string;
   configured?: boolean;
+  development?: boolean;
   maintenance_ready?: boolean;
   runtime_enabled?: boolean;
   restart_required?: boolean;
