@@ -1,5 +1,7 @@
-import { Nav } from "@/components/station";
-import { RobotMark } from "@/components/robot-mark";
+import { HeaderStatus, Nav } from "@/components/station";
+import Image from "next/image";
+import Link from "next/link";
+import { TouchKeyboard } from "@/components/touch-keyboard";
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
@@ -7,13 +9,13 @@ export const metadata: Metadata = {
   title: "Sourccey Kiosk",
   description: "Your Sourccey robot's local control interface.",
   robots: { index: false, follow: false },
-  icons: { icon: "/icon.svg" },
+  icons: { icon: "/sourccey-logo.png" },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#101411",
+  themeColor: "#1e293b",
   colorScheme: "dark",
 };
 
@@ -23,14 +25,24 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body>
-        <header>
-          <RobotMark className="h-8 w-8 text-accent" /> sourccey
-          <span>KIOSK</span>
+        <header className="app-header">
+          <Link className="brand" href="/" prefetch={false}>
+            <Image
+              src="/sourccey-logo.png"
+              alt="Sourccey Logo"
+              width={48}
+              height={48}
+              priority
+            />
+            <span>Sourccey</span>
+          </Link>
+          <HeaderStatus />
         </header>
         <div className="shell">
           <Nav />
           <main>{children}</main>
         </div>
+        <TouchKeyboard />
       </body>
     </html>
   );

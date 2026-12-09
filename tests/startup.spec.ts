@@ -23,7 +23,7 @@ for (const viewport of [
     });
     await page.goto("/", { waitUntil: "networkidle" });
     await expect(
-      page.getByRole("heading", { name: "Hello, Sourccey." }),
+      page.getByRole("heading", { name: "Welcome back!" }),
     ).toBeVisible();
     await expect(
       page.getByText("Runtime not connected", { exact: true }),
@@ -55,6 +55,11 @@ for (const viewport of [
       body: JSON.stringify(paint),
       contentType: "application/json",
     });
+    expect(
+      await page
+        .getByAltText("Sourccey Logo")
+        .evaluate((image) => (image as HTMLImageElement).naturalWidth),
+    ).toBeGreaterThan(0);
     await page.screenshot({
       path: testInfo.outputPath("home.png"),
       fullPage: true,
@@ -69,7 +74,7 @@ test("home and disclosure work with JavaScript disabled", async ({
   const page = await context.newPage();
   await page.goto("http://127.0.0.1:1421/");
   await expect(
-    page.getByRole("heading", { name: "Hello, Sourccey." }),
+    page.getByRole("heading", { name: "Welcome back!" }),
   ).toBeVisible();
   await page.locator("summary").filter({ hasText: "About this kiosk" }).click();
   await expect(
@@ -167,4 +172,74 @@ test("an authorized update requests the fixed install job", async ({
       () => Object.getOwnPropertyDescriptor(window, "requestedUpdates")?.value,
     ),
   ).toEqual(["install_update"]);
+});
+
+test("runtime repair and kiosk reinstall stay disabled without maintenance", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command === "station") throw Error("No runtime");
+          if (command === "get_update_status")
+            return {
+              state: "idle",
+              message: "Maintenance required",
+              configured: true,
+              maintenance_ready: false,
+              runtime_target: { "lerobot-robot-sourccey": "a".repeat(40) },
+            };
+          throw Error("Unauthorized repair");
+        },
+      },
+    });
+  });
+  await page.goto("/setup/");
+  await expect(
+    page.getByRole("button", {
+      name: "Install / repair robot runtime",
+      exact: true,
+    }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Reinstall current kiosk", exact: true }),
+  ).toBeDisabled();
+});
+
+test("authorized runtime repair requests only its fixed background job", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const requests: string[] = [];
+    Object.assign(window, {
+      requestedUpdates: requests,
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command === "station") throw Error("No runtime");
+          if (command === "get_update_status")
+            return {
+              state: "idle",
+              message: "Ready",
+              configured: true,
+              maintenance_ready: true,
+              runtime_target: { "lerobot-robot-sourccey": "a".repeat(40) },
+            };
+          requests.push(command);
+        },
+      },
+    });
+  });
+  await page.goto("/setup/");
+  await page
+    .getByRole("button", {
+      name: "Install / repair robot runtime",
+      exact: true,
+    })
+    .click();
+  expect(
+    await page.evaluate(() => Reflect.get(window, "requestedUpdates")),
+  ).toEqual(["repair_robot_runtime"]);
 });

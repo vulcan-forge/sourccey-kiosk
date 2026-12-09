@@ -1,7 +1,10 @@
-"""Unprivileged Pi settings and pairing. Never return credentials to the webview."""
+"""Unprivileged settings. Device tokens stay private; network keys need explicit reveal."""
 
 import fcntl
+import pwd
+import stat
 import json
+import ipaddress
 import os
 import re
 import socket
@@ -11,11 +14,13 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 import uuid
 from pathlib import Path
 
 CACHE = Path.home() / ".cache/huggingface/lerobot"
 SETTINGS = Path.home() / ".config/sourccey-kiosk"
+RUNTIME_LOG = Path("/var/log/sourccey-host/runtime.log")
 DOMAINS = {
     "production": "app.vulcanrobotics.ai",
     "staging": "app.staging.vulcanrobotics.ai",
@@ -35,6 +40,56 @@ def read(path, default):
 
 def environment():
     return read(SETTINGS / "environment.json", "production")
+
+
+def private_host(host):
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+        return (
+            address.is_private
+            and not address.is_unspecified
+            and not address.is_multicast
+        )
+    except ValueError:
+        return False
+
+
+def origin(value):
+    parsed = urlparse(value if "://" in value else "https://" + value)
+    if (
+        parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in ("", "/")
+        or not parsed.hostname
+        or not (
+            parsed.scheme == "https"
+            or parsed.scheme == "http"
+            and private_host(parsed.hostname)
+        )
+    ):
+        raise ValueError(
+            "Use HTTPS, or HTTP on a private development LAN. Enter an origin without a path or credentials."
+        )
+    parsed.port
+    return parsed.scheme + "://" + parsed.netloc
+
+
+def environment_info():
+    env = environment()
+    custom = read(SETTINGS / "custom-environment.json", {})
+    api = custom.get("api", "") if env == "local" else "https://" + DOMAINS[env]
+    portal = custom.get("portal", "") if env == "local" else "https://" + DOMAINS[env]
+    return {
+        "environment": env,
+        "api": api,
+        "portal": portal,
+        "customApi": custom.get("api", ""),
+        "customPortal": custom.get("portal", ""),
+    }
 
 
 def credentials():
@@ -72,11 +127,18 @@ def device_id():
 
 def pairing(refresh, code=""):
     env = environment()
-    domain = DOMAINS[env]
-    api = "https://" + domain
+    info = environment_info()
+    api = origin(info["api"]) if info["api"] else ""
+    domain = info["portal"].removeprefix("https://")
+    if not api:
+        if refresh:
+            raise ValueError(
+                "Save the local API and portal URLs in Developer Settings first"
+            )
+        return {"environment": env, "portal": domain, "status": None}
     path = credentials()
     state = read(path, {})
-    if state.get("relay_http_base_url") not in (None, api):
+    if not code and state.get("relay_http_base_url") not in (None, api):
         raise ValueError("Pairing environment mismatch")
     if code:
         code = code.strip().lower()
@@ -101,12 +163,15 @@ def pairing(refresh, code=""):
             "version": 2,
             "protocol": "vulcan-robot/v1",
             "relay_http_base_url": api,
-            "relay_ws_base_url": "wss://" + domain,
+            "relay_ws_base_url": api.replace("https://", "wss://", 1).replace(
+                "http://", "ws://", 1
+            ),
             "device_id": device_id(),
             "owned_robot_id": result["robotId"],
             "bridge_id": result["bridgeId"],
             "device_auth_token": result["token"],
             "saved_at_ms": int(time.time() * 1000),
+            "allow_insecure_local": env == "local" and api.startswith("http://"),
         }
         save(path, state)
     elif refresh and state:
@@ -123,6 +188,9 @@ def pairing(refresh, code=""):
         "environment": env,
         "portal": domain,
         "status": "claimed" if state else None,
+        "deviceId": state.get("device_id"),
+        "robotId": state.get("owned_robot_id"),
+        "api": api,
     }
 
 
@@ -190,21 +258,114 @@ def rows(output):
 def network():
     devices = rows(nm("-f", "DEVICE,TYPE,STATE,CONNECTION", "device"))
     saved = rows(nm("-f", "UUID,NAME,TYPE", "connection", "show"))
+    hotspot = {"active": False, "uuid": None, "ssid": None}
+    for device, kind, state, connection in devices:
+        if kind != "wifi" or state != "connected":
+            continue
+        profile = next((p for p in saved if p[1] == connection), None)
+        if (
+            profile
+            and nm(
+                "-g", "802-11-wireless.mode", "connection", "show", "uuid", profile[0]
+            ).strip()
+            == "ap"
+        ):
+            hotspot = {
+                "active": True,
+                "uuid": profile[0],
+                "ssid": nm(
+                    "-g",
+                    "802-11-wireless.ssid",
+                    "connection",
+                    "show",
+                    "uuid",
+                    profile[0],
+                ).strip(),
+            }
+    stored = read(SETTINGS / "hotspot.json", {})
+    hotspot.update(
+        configured=bool(stored.get("password")),
+        savedSSID=stored.get("ssid", "Sourccey"),
+    )
     wifi = (
         rows(nm("-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list"))
-        if any(d[1] == "wifi" for d in devices)
+        if not hotspot["active"] and any(d[1] == "wifi" for d in devices)
         else []
     )
     return dict(
         devices=devices,
         saved=[
-            s
-            for s in saved
-            if s[2] in ("802-11-wireless", "802-3-ethernet", "wifi", "ethernet")
+            p
+            for p in saved
+            if p[2] in ("802-11-wireless", "802-3-ethernet", "wifi", "ethernet")
+            and p[0] != stored.get("uuid")
+            and p[0] != hotspot["uuid"]
         ],
         wifi=wifi,
+        hotspot=hotspot,
+        wifiEnabled=nm("radio", "wifi").strip() == "enabled",
         ip=subprocess.check_output(["hostname", "-I"], text=True, timeout=2).strip(),
     )
+
+
+def hotspot_values(name, password):
+    stored = read(SETTINGS / "hotspot.json", {})
+    name, password = (
+        name or stored.get("ssid", ""),
+        password or stored.get("password", ""),
+    )
+    if not 8 <= len(password) <= 63 or not 1 <= len(name.encode()) <= 32:
+        raise ValueError("Choose a network name and an 8–63 character password.")
+    return name, password, stored
+
+
+def start_hotspot(name, password):
+    name, password, stored = hotspot_values(name, password)
+    profile = str(uuid.uuid4())
+    nm(
+        "connection",
+        "add",
+        "type",
+        "wifi",
+        "ifname",
+        "*",
+        "con-name",
+        "Sourccey hotspot",
+        "connection.uuid",
+        profile,
+        "autoconnect",
+        "no",
+        "ssid",
+        name,
+        "wifi.mode",
+        "ap",
+        "ipv4.method",
+        "shared",
+        "ipv6.method",
+        "disabled",
+        "wifi-sec.key-mgmt",
+        "wpa-psk",
+        "wifi-sec.psk-flags",
+        "2",
+    )
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=os.environ.get("XDG_RUNTIME_DIR")
+        ) as secrets:
+            secrets.write("802-11-wireless-security.psk:" + password + "\n")
+            secrets.flush()
+            nm("connection", "up", "uuid", profile, "passwd-file", secrets.name)
+    except Exception:
+        nm("connection", "delete", "uuid", profile)
+        raise
+    save(
+        SETTINGS / "hotspot.json", {"ssid": name, "password": password, "uuid": profile}
+    )
+    if stored.get("uuid"):
+        try:
+            nm("connection", "delete", "uuid", str(uuid.UUID(stored["uuid"])))
+        except ValueError:
+            pass
 
 
 def field(data, key):
@@ -218,10 +379,28 @@ def field(data, key):
     return value
 
 
-def handle(data):
+def _handle(data):
     op = data["op"]
     name = field(data, "name")
     password = field(data, "password")
+    if op == "calibration":
+        root = (
+            Path(os.environ.get("HF_LEROBOT_CALIBRATION", str(CACHE / "calibration")))
+            / "robots/sourccey_follower"
+        )
+        result = {}
+        for side in ("left", "right"):
+            path = root / ("sourccey_" + side + ".json")
+            try:
+                value = (
+                    json.loads(path.read_text())
+                    if path.stat().st_size <= 65536
+                    else None
+                )
+                result[side] = {"saved": isinstance(value, dict) and bool(value)}
+            except (OSError, ValueError):
+                result[side] = {"saved": False}
+        return result
     if op == "system":
         return dict(
             **system_info(),
@@ -230,6 +409,7 @@ def handle(data):
             ).strip(),
             passwordChanged=(SETTINGS / "password-set").exists(),
             runtime=read(Path("/etc/sourccey-kiosk/runtime.json"), None),
+            username=pwd.getpwuid(os.getuid()).pw_name,
         )
     if op == "logs":
         lines = subprocess.check_output(
@@ -239,11 +419,12 @@ def handle(data):
                 "-n",
                 "50",
                 "--no-pager",
+                "--since=@" + str(int(read(SETTINGS / "logs-since.json", 0))),
             ],
             text=True,
             timeout=4,
         )
-        log = Path("/var/log/sourccey-host/runtime.log")
+        log = RUNTIME_LOG
         if log.exists():
             with log.open("rb") as stream:
                 stream.seek(max(0, log.stat().st_size - 24000))
@@ -254,14 +435,36 @@ def handle(data):
             lines[-32000:],
             flags=re.M,
         )
+    if op == "clearLogs":
+        path = RUNTIME_LOG
+        if path.exists():
+            fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise ValueError("Unexpected log file")
+                os.ftruncate(fd, 0)
+            finally:
+                os.close(fd)
+        save(SETTINGS / "logs-since.json", time.time())
+        return {}
+    if op == "environmentStatus":
+        return environment_info()
     if op in ("pair", "pairStatus", "environment"):
         SETTINGS.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (SETTINGS / "pair.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if op == "environment":
-                if name not in DOMAINS:
+                if name not in (*DOMAINS, "local"):
                     raise ValueError("Unknown environment")
+                if name == "local":
+                    api, portal = field(data, "api"), field(data, "portal")
+                    if api or portal:
+                        save(
+                            SETTINGS / "custom-environment.json",
+                            {"api": origin(api), "portal": origin(portal)},
+                        )
                 save(SETTINGS / "environment.json", name)
+                return environment_info()
             return pairing(op == "pair", name if op == "pair" else "")
     if op == "password":
         import pexpect
@@ -307,46 +510,38 @@ def handle(data):
             if child.exitstatus != 0:
                 raise ValueError("Could not join Wi-Fi")
     elif op == "hotspot":
-        if not 8 <= len(password) <= 63 or not 1 <= len(name.encode()) <= 32:
-            raise ValueError("Choose a network name and an 8–63 character password.")
-        # Supply secrets through stdin, never command arguments or browser storage.
-        profile = str(uuid.uuid4())
-        nm(
-            "connection",
-            "add",
-            "type",
-            "wifi",
-            "ifname",
-            "*",
-            "con-name",
-            "Sourccey hotspot",
-            "connection.uuid",
-            profile,
-            "autoconnect",
-            "no",
-            "ssid",
-            name,
-            "wifi.mode",
-            "ap",
-            "ipv4.method",
-            "shared",
-            "ipv6.method",
-            "disabled",
-            "wifi-sec.key-mgmt",
-            "wpa-psk",
-            "wifi-sec.psk-flags",
-            "2",
-        )
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", dir=os.environ.get("XDG_RUNTIME_DIR")
-            ) as secrets:
-                secrets.write("802-11-wireless-security.psk:" + password + "\n")
-                secrets.flush()
-                nm("connection", "up", "uuid", profile, "passwd-file", secrets.name)
-        except Exception:
-            nm("connection", "delete", "uuid", profile)
-            raise
+        start_hotspot(name, password)
+    elif op == "saveHotspot":
+        name, password, stored = hotspot_values(name, password)
+        if network()["hotspot"]["active"]:
+            start_hotspot(name, password)
+        else:
+            save(
+                SETTINGS / "hotspot.json",
+                {**stored, "ssid": name, "password": password},
+            )
+    elif op == "hotspotSecret":
+        return {"password": read(SETTINGS / "hotspot.json", {}).get("password", "")}
+    elif op == "wifiMode":
+        current = network()["hotspot"]
+        if current["active"]:
+            nm("connection", "down", "uuid", str(uuid.UUID(current["uuid"])))
+        choices = rows(nm("-f", "UUID,TYPE,TIMESTAMP", "connection", "show"))
+        for profile, kind, _ in sorted(
+            choices, key=lambda p: int(p[2]) if p[2].isdigit() else 0, reverse=True
+        ):
+            if (
+                kind in ("802-11-wireless", "wifi")
+                and nm(
+                    "-g", "802-11-wireless.mode", "connection", "show", "uuid", profile
+                ).strip()
+                != "ap"
+            ):
+                try:
+                    nm("connection", "up", "uuid", str(uuid.UUID(profile)))
+                    break
+                except ValueError:
+                    continue
     elif op in ("activate", "forget"):
         nm(
             "connection",
@@ -357,10 +552,34 @@ def handle(data):
     elif op in ("disconnect", "ethernet"):
         nm("device", "disconnect" if op == "disconnect" else "connect", name)
     elif op == "radio":
-        nm("radio", "wifi", "on")
+        nm("radio", "wifi", "off" if name == "off" else "on")
     elif op != "network":
         raise ValueError("Unknown operation")
     return network()
+
+
+def handle(data):
+    if data.get("op") not in (
+        "join",
+        "hotspot",
+        "saveHotspot",
+        "wifiMode",
+        "activate",
+        "forget",
+        "disconnect",
+        "ethernet",
+        "radio",
+    ):
+        return _handle(data)
+    SETTINGS.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (SETTINGS / "network.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError(
+                "Another network setting is being changed. Try again shortly."
+            ) from exc
+        return _handle(data)
 
 
 if __name__ == "__main__":

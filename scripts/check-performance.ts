@@ -46,7 +46,7 @@ if (!scripts.length || !styles.length)
   failures.push(
     "Initial scripts or styles were not detected; review the budget checker.",
   );
-if (!html.includes("Hello, Sourccey."))
+if (!html.includes("Welcome back!"))
   failures.push("Home screen must be present in the initial HTML.");
 if (js.gzip > budgets.javascriptGzip)
   failures.push("Initial JavaScript exceeds 200 KiB gzip.");

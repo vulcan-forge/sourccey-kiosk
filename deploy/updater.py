@@ -549,7 +549,12 @@ class Updater:
         return manifest
 
     def apply(
-        self, *, rollback: bool = False, allow_older=False, expected_version=None
+        self,
+        *,
+        rollback: bool = False,
+        allow_older=False,
+        expected_version=None,
+        reinstall=False,
     ) -> None:
         with self.lock(), motion_lock():
             self.platform_check()
@@ -559,7 +564,9 @@ class Updater:
                 )
             self.require_maintenance()
             self.session(["is-active", "--quiet", "sourccey-kiosk.service"])
-            target = self.state / ("previous" if rollback else "ready")
+            target = self.state / (
+                "installed" if reinstall else "previous" if rollback else "ready"
+            )
             manifest = read_manifest(target, self.key, stable=False)
             if expected_version and manifest["version"] != expected_version:
                 raise UpdateError(
@@ -569,6 +576,7 @@ class Updater:
             installed = self.installed_version()
             if (
                 not rollback
+                and not reinstall
                 and not allow_older
                 and self.runner(
                     [
@@ -631,23 +639,55 @@ class Updater:
                     raise RolledBackError(
                         "Update failed and was rolled back."
                     ) from failure
-                previous = self.state / "previous"
-                if previous.exists():
-                    shutil.rmtree(previous)
-                shutil.copytree(backup, previous)
+                if not reinstall:
+                    previous = self.state / "previous"
+                    if previous.exists():
+                        shutil.rmtree(previous)
+                    shutil.copytree(backup, previous)
                 shutil.rmtree(current)
                 shutil.copytree(selected, current)
                 journal.unlink()
-                if not rollback:
+                if not rollback and not reinstall:
                     shutil.rmtree(target)
                 self.status(
                     "installed",
-                    "The kiosk update is installed.",
+                    "The kiosk was reinstalled."
+                    if reinstall
+                    else "The kiosk update is installed.",
                     version=manifest["version"],
                 )
             finally:
                 if not (self.state / "transaction.json").exists():
                     shutil.rmtree(transaction)
+
+    def repair_runtime(self) -> None:
+        with self.lock():
+            with motion_lock():
+                self.platform_check()
+                self.require_maintenance()
+                if (self.state / "transaction.json").exists():
+                    raise UpdateError("Recover the interrupted kiosk update first.")
+                user = self.user()
+                self.status(
+                    "repairing_runtime",
+                    "Installing the robot runtime bundled with this kiosk release.",
+                )
+                self.runner(["systemctl", "stop", "sourccey-host.service"])
+                self.runner(
+                    [
+                        "/usr/bin/python3",
+                        "-I",
+                        "/usr/lib/sourccey-kiosk/provision/runtime_setup.py",
+                        user.pw_name,
+                    ],
+                    timeout=3600,
+                )
+            # A fresh supervisor returns with motor actions disabled.
+            self.runner(["systemctl", "start", "sourccey-host.service"])
+            self.status(
+                "runtime_installed",
+                "Robot runtime installed. Motor actions remain disabled.",
+            )
 
     def recover(self) -> None:
         with self.lock(), motion_lock():
@@ -677,7 +717,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "operation",
-        choices=("check", "apply", "maintenance", "rollback", "recover", "update"),
+        choices=(
+            "check",
+            "apply",
+            "maintenance",
+            "rollback",
+            "recover",
+            "update",
+            "repair_runtime",
+            "reinstall",
+        ),
     )
     parser.add_argument("--tag")
     parser.add_argument("--bundle", type=Path)
@@ -715,6 +764,8 @@ def main() -> int:
         elif args.operation == "rollback":
             updater.maintenance()
             updater.apply(rollback=True)
+        elif args.operation == "reinstall":
+            updater.apply(reinstall=True)
         elif args.operation == "apply":
             updater.apply(rollback=args.operation == "rollback")
         else:

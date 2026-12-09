@@ -1,0 +1,15 @@
+[Unit]
+Description=Reinstall the verified current Sourccey Kiosk package in maintenance mode
+ConditionPathExists=/etc/sourccey-kiosk/update-public.pem
+ConditionPathExists=/etc/sourccey-kiosk/updater.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/lib/sourccey-kiosk/updater.py reinstall
+StateDirectory=sourccey-kiosk-updater
+StateDirectoryMode=0700
+RuntimeDirectory=sourccey-kiosk-updater
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0077
+TimeoutStartSec=10min

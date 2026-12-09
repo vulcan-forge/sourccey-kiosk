@@ -19,7 +19,7 @@
         "height": 800,
         "minWidth": 640,
         "minHeight": 480,
-        "backgroundColor": "#101411"
+        "backgroundColor": "#1b2333"
       }
     ],
     "security": {
@@ -62,7 +62,9 @@
           "/usr/lib/sourccey-kiosk/provision/robot/runtime.json": "../deploy/robot/runtime.json",
           "/usr/lib/sourccey-kiosk/provision/robot/station.py": "../deploy/robot/station.py",
           "/usr/lib/sourccey-kiosk/provision/robot/arm64.txt": "../deploy/robot/arm64.txt",
-          "/usr/lib/sourccey-kiosk/provision/hardware_setup.py": "../deploy/hardware_setup.py"
+          "/usr/lib/sourccey-kiosk/provision/hardware_setup.py": "../deploy/hardware_setup.py",
+          "/usr/lib/systemd/system/sourccey-kiosk-runtime.service": "../deploy/systemd/sourccey-kiosk-runtime.service",
+          "/usr/lib/systemd/system/sourccey-kiosk-reinstall.service": "../deploy/systemd/sourccey-kiosk-reinstall.service"
         },
         "postInstallScript": "../deploy/postinst",
         "postRemoveScript": "../deploy/postrm"

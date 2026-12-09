@@ -1,8 +1,10 @@
 "use client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { TouchKeyboard } from "./touch-keyboard";
+import { Icon } from "./icon";
+import { Modal } from "./modal";
+const NetworkPanel = lazy(() => import("./network-settings"));
 import { usePathname } from "next/navigation";
 export async function call<T>(
   op: string,
@@ -44,27 +46,57 @@ export type System = {
   passwordChanged: boolean;
   runtime: Record<string, string> | null;
 };
+type Poll = {
+  value?: unknown;
+  ms: number;
+  listeners: Set<(value: unknown) => void>;
+  timer?: ReturnType<typeof setTimeout>;
+  reading?: boolean;
+  refresh?: () => Promise<void>;
+};
+const polls = new Map<string, Poll>();
 export function usePoll<T>(op: string, ms: number) {
   const [value, set] = useState<T>();
   useEffect(() => {
     if (!isTauri()) return;
-    let live = true,
-      timer: ReturnType<typeof setTimeout>;
-    async function read() {
-      const next = await call<T>(op).catch(() => undefined);
-      if (live) {
-        set(next);
-        timer = setTimeout(read, ms);
-      }
+    let poll = polls.get(op);
+    const first = !poll;
+    if (!poll) {
+      poll = { ms, listeners: new Set() };
+      polls.set(op, poll);
     }
-    void read();
+    const current = poll;
+    current.ms = Math.min(current.ms, ms);
+    const listener = (next: unknown) => set(next as T);
+    current.listeners.add(listener);
+    if (current.value !== undefined)
+      queueMicrotask(() => {
+        if (current.listeners.has(listener)) listener(current.value);
+      });
+    async function read() {
+      if (current.reading) return;
+      current.reading = true;
+      clearTimeout(current.timer);
+      const next = await call(op).catch(() => undefined);
+      current.reading = false;
+      if (polls.get(op) !== current) return;
+      current.value = next;
+      current.listeners.forEach((listener) => listener(next));
+      current.timer = setTimeout(read, current.ms);
+    }
+    current.refresh = read;
+    if (first) void read();
     return () => {
-      live = false;
-      clearTimeout(timer);
+      current.listeners.delete(listener);
+      if (!current.listeners.size) {
+        clearTimeout(current.timer);
+        polls.delete(op);
+      }
     };
   }, [op, ms]);
   return value;
 }
+
 export function label(s?: State) {
   return !s
     ? "Runtime not connected"
@@ -84,57 +116,299 @@ export function label(s?: State) {
                   : "Workstation ready"
                 : s.mode + " · " + s.message;
 }
+const hardwareNames: Record<string, string> = {
+  robotLeftArm: "Left arm",
+  robotRightArm: "Right arm",
+  cameraFrontLeft: "Front left camera",
+  cameraFrontRight: "Front right camera",
+  cameraWristLeft: "Left wrist camera",
+  cameraWristRight: "Right wrist camera",
+  cameraFrontBottom: "Front bottom camera",
+  lidarFront: "LiDAR",
+  audio: "Speaker",
+  microphone: "Microphone",
+};
 export function Nav() {
   const path = usePathname();
   return (
-    <nav aria-label="Main">
-      {[
-        ["/", "Home", "M3 10 12 3l9 7v11h-6v-7H9v7H3Z"],
-        ["/robot/", "Robot", "M4 8h16v12H4zM12 8V3M9 13v2m6-2v2"],
+    <nav className="side-nav" aria-label="Main">
+      {(
         [
-          "/settings/",
-          "Settings",
-          "M3 7h7m4 0h7M3 17h11m4 0h3M10 5h4v4h-4zM14 15h4v4h-4z",
-        ],
-      ].map(([href, title, d]) => (
+          ["/", "Home", "home"],
+          ["/robot/", "Robot", "robot"],
+          ["/settings/", "Settings", "settings"],
+        ] as const
+      ).map(([href, title, icon]) => (
         <Link
           key={href}
           href={href}
           prefetch={false}
           aria-current={
-            path.replace(/\/$/, "") === href.replace(/\/$/, "")
+            (
+              href === "/"
+                ? path === "/"
+                : path.startsWith(href.replace(/\/$/, ""))
+            )
               ? "page"
               : undefined
           }
         >
-          <svg
-            width="23"
-            height="23"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinejoin="round"
-            aria-hidden
-          >
-            <path d={d} />
-          </svg>
+          <Icon name={icon} />
           {title}
         </Link>
       ))}
     </nav>
   );
 }
-export function Overview() {
+type Detail = "battery" | "temperature" | "network";
+function batteryPercent(state?: State) {
+  const value = state?.sample.battery?.state_of_charge;
+  return typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 100
+    ? Math.round(value) + "%"
+    : "Unavailable";
+}
+export function HeaderStatus() {
   const state = usePoll<State>("status", 1000),
-    sys = usePoll<System>("system", 12000);
-  const s = state?.sample,
-    b = s?.battery,
-    t = sys?.thermal;
+    sys = usePoll<System>("system", 10000),
+    [detail, open] = useState<Detail>();
   return (
     <>
+      <div className="header-status">
+        <button
+          type="button"
+          aria-label="Battery information"
+          onClick={() => open("battery")}
+        >
+          <Icon name="battery" />
+          <span>{batteryPercent(state)}</span>
+        </button>
+        <button
+          type="button"
+          aria-label="Open network settings"
+          onClick={() => open("network")}
+        >
+          <Icon name="network" />
+          <span className="header-network-label">
+            Network<small>{sys?.ip || "Status unavailable"}</small>
+          </span>
+        </button>
+      </div>
+      {detail && (
+        <SystemDialog
+          detail={detail}
+          close={() => open(undefined)}
+          state={state}
+          sys={sys}
+        />
+      )}
+    </>
+  );
+}
+export function SystemDialog({
+  detail,
+  close,
+  state,
+  sys,
+}: {
+  detail: Detail;
+  close: () => void;
+  state?: State;
+  sys?: System;
+}) {
+  const battery = state?.sample.battery,
+    thermal = sys?.thermal;
+  return (
+    <Modal
+      title={
+        detail === "battery"
+          ? "Battery Information"
+          : detail === "temperature"
+            ? "Temperature & Cooling"
+            : "Network Settings"
+      }
+      close={close}
+    >
+      {detail === "network" ? (
+        <Suspense fallback={<p>Loading network settings…</p>}>
+          <NetworkPanel networkOnly />
+        </Suspense>
+      ) : (
+        <>
+          <p>
+            {detail === "battery"
+              ? "Current battery readings from the robot."
+              : "Processor temperature and active fan readings."}
+          </p>
+          <dl>
+            {Object.entries(
+              detail === "battery"
+                ? {
+                    "Battery Life": batteryPercent(state),
+                    Voltage: battery ? battery.voltage + " V" : "Unavailable",
+                    Current: battery ? battery.current_a + " A" : "Unavailable",
+                    "Remaining Capacity": battery
+                      ? battery.remaining_capacity_ah + " Ah"
+                      : "Unavailable",
+                    "Maximum Capacity": battery
+                      ? battery.max_capacity_ah + " Ah"
+                      : "Unavailable",
+                  }
+                : {
+                    Temperature:
+                      thermal?.temperature_celsius != null
+                        ? thermal.temperature_celsius.toFixed(1) + " °C"
+                        : "Unavailable",
+                    "Fan Speed":
+                      thermal?.fan_speed_rpm != null
+                        ? thermal.fan_speed_rpm + " RPM"
+                        : "Unavailable",
+                  },
+            ).map(([name, value]) => (
+              <div className="row" key={name}>
+                <dt>{name}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
+    </Modal>
+  );
+}
+export function Overview() {
+  const state = usePoll<State>("status", 1000),
+    sys = usePoll<System>("system", 10000),
+    [detail, open] = useState<Detail>();
+  const devices = Object.entries(sys?.devices ?? {}),
+    detected = devices.filter(([, v]) => v).length;
+  return (
+    <>
+      <section className="box welcome-panel">
+        <div className="welcome-heading">
+          <div>
+            <h1>Welcome back!</h1>
+            <p>Here&apos;s what&apos;s happening with sourccey today.</p>
+          </div>
+          <div className="robot-type">
+            <small>Robot Type</small>
+            <strong>Sourccey</strong>
+          </div>
+        </div>
+        <div className="tiles">
+          <button
+            type="button"
+            aria-label="Open battery details"
+            onClick={() => open("battery")}
+          >
+            <span>
+              <span className="tile-label">
+                <Icon name="battery" />
+                Battery Life
+              </span>
+              <b>{batteryPercent(state)}</b>
+            </span>
+            <Icon name="arrow" className="chevron" />
+          </button>
+          <button
+            type="button"
+            aria-label="Open temperature and cooling details"
+            onClick={() => open("temperature")}
+          >
+            <span>
+              <span className="tile-label">
+                <Icon name="temperature" />
+                Temperature
+              </span>
+              <b>
+                {sys?.thermal?.temperature_celsius != null
+                  ? sys.thermal.temperature_celsius.toFixed(1) + " °C"
+                  : "Unavailable"}
+              </b>
+            </span>
+            <Icon name="arrow" className="chevron" />
+          </button>
+          <button
+            type="button"
+            aria-label="Open network details"
+            onClick={() => open("network")}
+          >
+            <span>
+              <span className="tile-label">
+                <Icon name="ethernet" />
+                Network
+              </span>
+              <b style={{ fontSize: "18px", overflowWrap: "anywhere" }}>
+                {sys?.ip || "Unavailable"}
+              </b>
+            </span>
+            <Icon name="arrow" className="chevron" />
+          </button>
+        </div>
+        <details className="hardware">
+          <summary className="hardware-summary">
+            <span>
+              Hardware connections{" "}
+              <small>
+                {devices.length
+                  ? detected + "/" + devices.length + " detected"
+                  : "Status unavailable"}
+              </small>
+            </span>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Refresh hardware connections"
+              disabled={!sys}
+              onClick={(event) => {
+                event.preventDefault();
+                void polls.get("system")?.refresh?.();
+              }}
+            >
+              <Icon name="refresh" />
+            </button>
+          </summary>
+          <p style={{ paddingInline: 16 }} className="hint">
+            Detected devices have a system path. Live health comes from the
+            robot service.
+          </p>
+          <div className="hardware-grid">
+            {devices.map(([name, value]) => (
+              <div className="row" key={name}>
+                <span>{hardwareNames[name] || name}</span>
+                <strong>{value ? "Detected" : "Missing"}</strong>
+              </div>
+            ))}
+            {Object.entries({
+              ...state?.sample.cameras,
+              IMU: state?.sample.imu,
+              LiDAR: state?.sample.lidar,
+              ...Object.fromEntries(
+                Object.entries(state?.sample.capabilities?.arms ?? {}).map(
+                  ([name, value]) => [name + " arm", value.ready],
+                ),
+              ),
+            }).map(([name, value]) => (
+              <div className="row" key={name}>
+                <span>{name}</span>
+                <strong>
+                  {value === undefined
+                    ? "Awaiting service"
+                    : value
+                      ? "Ready"
+                      : "Unavailable"}
+                </strong>
+              </div>
+            ))}
+          </div>
+        </details>
+      </section>
       <div className="strip">
-        <strong className="indicator">{label(state)}</strong>
+        <span className="indicator" data-ready={!!state?.sample.pid}>
+          {label(state)}
+        </span>
         <Link className="action" href="/robot/" prefetch={false}>
           Robot controls →
         </Link>
@@ -144,76 +418,14 @@ export function Overview() {
           Review the robot account password in Settings →
         </Link>
       )}
-      <div className="tiles">
-        <details>
-          <summary>
-            Battery
-            <b>
-              {b && b.state_of_charge >= 0 && b.state_of_charge <= 100
-                ? b.state_of_charge + "%"
-                : "Unavailable"}
-            </b>
-          </summary>
-          {b ? (
-            <p>
-              {b.voltage} V · {b.current_a} A<br />
-              {b.remaining_capacity_ah} of {b.max_capacity_ah} Ah
-            </p>
-          ) : (
-            <p>Waiting for a fresh battery reading.</p>
-          )}
-        </details>
-        <details>
-          <summary>
-            Temperature
-            <b>
-              {t?.temperature_celsius != null
-                ? t.temperature_celsius.toFixed(1) + " °C"
-                : "Unavailable"}
-            </b>
-          </summary>
-          Fan ·{" "}
-          {t?.fan_speed_rpm != null ? t.fan_speed_rpm + " RPM" : "Unavailable"}
-        </details>
-        <Link href="/settings/#network" prefetch={false}>
-          Network ↗<b>{sys ? sys.ip || "No address" : "Unavailable"}</b>
-        </Link>
-      </div>
-      <details className="box">
-        <summary>Hardware and sensors</summary>
-        <p>
-          Detected devices have a system path. Live health comes from the robot
-          service.
-        </p>
-        {Object.entries(sys?.devices ?? {}).map(([k, v]) => (
-          <div className="row" key={k}>
-            {k}
-            <span>{v ? "Detected" : "Missing"}</span>
-          </div>
-        ))}
-        {Object.entries({
-          ...s?.cameras,
-          IMU: s?.imu,
-          LiDAR: s?.lidar,
-          ...Object.fromEntries(
-            Object.entries(s?.capabilities?.arms ?? {}).map(([k, v]) => [
-              k + " arm",
-              v.ready,
-            ]),
-          ),
-        }).map(([k, v]) => (
-          <div className="row" key={k}>
-            {k}
-            <span>
-              {v === undefined
-                ? "Awaiting service"
-                : v
-                  ? "Ready"
-                  : "Unavailable"}
-            </span>
-          </div>
-        ))}
-      </details>
+      {detail && (
+        <SystemDialog
+          detail={detail}
+          close={() => open(undefined)}
+          state={state}
+          sys={sys}
+        />
+      )}
     </>
   );
 }
@@ -256,8 +468,11 @@ export function Pairing({ developer = false }: { developer?: boolean }) {
     };
   }, []);
   return (
-    <section className="box">
-      <h2>{developer ? "Cloud environment" : "Robot registration"}</h2>
+    <section className="box registration">
+      <h2 className="icon-heading">
+        <Icon name="cloud" />
+        {developer ? "Cloud environment" : "Register Robot"}
+      </h2>
       {developer ? (
         <>
           <p>
@@ -314,7 +529,6 @@ export function Pairing({ developer = false }: { developer?: boolean }) {
               Check registration
             </button>
           )}
-          <TouchKeyboard />
         </>
       )}
       {error && <p role="alert">{error}</p>}

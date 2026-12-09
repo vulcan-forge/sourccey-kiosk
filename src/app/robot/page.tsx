@@ -3,8 +3,10 @@ import { Logs } from "@/components/station";
 export default function Robot() {
   return (
     <>
-      <small>Motion and maintenance</small>
-      <h1>Robot controls</h1>
+      <div className="page-heading">
+        <h1>Robot Control</h1>
+        <p>Manage observations, incoming actions and local movement.</p>
+      </div>
       <Controls />
       <Logs />
     </>

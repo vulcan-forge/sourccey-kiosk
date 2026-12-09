@@ -1,11 +1,13 @@
-// Members can start only the two fixed updater jobs. They cannot change units,
+// Members can start only the fixed updater/runtime jobs. They cannot change units,
 // authorize maintenance, pass an executable, or select a package path.
 polkit.addRule(function(action, subject) {
   if (action.id === "org.freedesktop.systemd1.manage-units" &&
       subject.local && subject.active && subject.isInGroup("sourccey-kiosk") &&
       action.lookup("verb") === "start" &&
       (action.lookup("unit") === "sourccey-kiosk-check.service" ||
-       action.lookup("unit") === "sourccey-kiosk-apply.service")) {
+       action.lookup("unit") === "sourccey-kiosk-apply.service" ||
+       action.lookup("unit") === "sourccey-kiosk-runtime.service" ||
+       action.lookup("unit") === "sourccey-kiosk-reinstall.service")) {
     return polkit.Result.YES;
   }
 });

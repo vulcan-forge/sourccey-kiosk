@@ -1,6 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
+import { createPortal } from "react-dom";
 export function TouchKeyboard() {
+  return <Keyboard key={usePathname()} />;
+}
+function Keyboard() {
   const [field, set] = useState<HTMLInputElement>(),
     [shift, toggle] = useState(false),
     [symbols, switchTo] = useState(false);
@@ -8,12 +13,23 @@ export function TouchKeyboard() {
     function focus(e: FocusEvent) {
       const input = e.target instanceof HTMLInputElement ? e.target : undefined;
       // Keep the layout stable while a button is pressed; Done dismisses it.
-      if (!input) return;
+      if (
+        !input ||
+        input.selectionStart === null ||
+        input.disabled ||
+        input.readOnly
+      )
+        return;
       set(input);
       requestAnimationFrame(() => input.scrollIntoView({ block: "start" }));
     }
+    const close = () => set(undefined);
     document.addEventListener("focusin", focus);
-    return () => document.removeEventListener("focusin", focus);
+    window.addEventListener("sourccey:keyboard-close", close);
+    return () => {
+      document.removeEventListener("focusin", focus);
+      window.removeEventListener("sourccey:keyboard-close", close);
+    };
   }, []);
   if (!field) return null;
   function type(key: string) {
@@ -28,7 +44,7 @@ export function TouchKeyboard() {
     );
     field.dispatchEvent(new Event("input", { bubbles: true }));
   }
-  return (
+  const keyboard = (
     <div className="keyboard" onPointerDown={(e) => e.preventDefault()}>
       {(symbols
         ? ["1234567890", "!@#$%^&*()", "-_=+[]{}|\\", ":;'\"<>?/~\x60", ",."]
@@ -60,4 +76,6 @@ export function TouchKeyboard() {
       </div>
     </div>
   );
+  const dialog = field.closest("dialog");
+  return dialog ? createPortal(keyboard, dialog) : keyboard;
 }

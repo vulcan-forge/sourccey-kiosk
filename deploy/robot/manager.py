@@ -240,7 +240,7 @@ class Supervisor:
                 or request["press"] < 1
                 or request.get("speed") not in (0, 1, 2)
                 or seq <= self.sequence
-                or key not in ("", "w", "a", "s", "d", "q", "e", "z", "x")
+                or key not in ("", "w", "a", "s", "d", "q", "e", "z", "x", "wa", "wd", "sa", "sd")
                 or not -50 <= time.time() * 1000 - stamp < 300
             ):
                 raise ValueError("Expired or invalid drive input.")

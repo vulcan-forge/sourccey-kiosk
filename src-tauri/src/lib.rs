@@ -9,6 +9,8 @@ pub fn run() {
             updates::get_update_status,
             updates::check_for_update,
             updates::install_update,
+            updates::repair_robot_runtime,
+            updates::reinstall_kiosk,
         ])
         .on_page_load(|_, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {

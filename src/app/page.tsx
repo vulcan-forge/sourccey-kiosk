@@ -4,8 +4,6 @@ import pkg from "../../package.json";
 export default function Home() {
   return (
     <>
-      <small>Robot overview</small>
-      <h1>Hello, Sourccey.</h1>
       <Overview />
       <Pairing />
       <SoftwareUpdates />

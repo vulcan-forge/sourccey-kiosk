@@ -36,6 +36,12 @@ pub fn get_update_status() -> Value {
         json!(expires.is_some_and(|expiry| expiry > now() && expiry <= now() + 300));
     status["current_version"] = json!(env!("CARGO_PKG_VERSION"));
     status["configured"] = json!(configured);
+    status["runtime_installed"] =
+        read_json(Path::new("/etc/sourccey-kiosk/runtime.json")).unwrap_or(Value::Null);
+    status["runtime_target"] = read_json(Path::new(
+        "/usr/lib/sourccey-kiosk/provision/robot/runtime.json",
+    ))
+    .unwrap_or(Value::Null);
     status
 }
 
@@ -71,6 +77,16 @@ pub async fn check_for_update() -> Result<(), String> {
 #[tauri::command]
 pub async fn install_update() -> Result<(), String> {
     start_job("sourccey-kiosk-apply.service").await
+}
+
+#[tauri::command]
+pub async fn repair_robot_runtime() -> Result<(), String> {
+    start_job("sourccey-kiosk-runtime.service").await
+}
+
+#[tauri::command]
+pub async fn reinstall_kiosk() -> Result<(), String> {
+    start_job("sourccey-kiosk-reinstall.service").await
 }
 
 pub fn report_loaded_page() {

@@ -1,7 +1,39 @@
 import { test, expect } from "@playwright/test";
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
-    let mode = "idle";
+    let mode = "idle",
+      hotspot = false,
+      savedSSID = "Sourccey",
+      savedPassword = "",
+      logs = "Fixture: observation host idle";
+    let environment = "production",
+      customApi = "",
+      customPortal = "";
+    const network = () => ({
+      devices: [],
+      wifi: [["Workshop", "80", "WPA2"]],
+      saved: [],
+      ip: "",
+      wifiEnabled: true,
+      hotspot: {
+        active: hotspot,
+        configured: !!savedPassword,
+        savedSSID,
+        ssid: hotspot ? savedSSID : null,
+        uuid: null,
+      },
+    });
+    const env = () => ({
+      environment,
+      api:
+        environment === "local" ? customApi : "https://app.vulcanrobotics.ai",
+      portal:
+        environment === "local"
+          ? customPortal
+          : "https://app.vulcanrobotics.ai",
+      customApi,
+      customPortal,
+    });
     const actions: Record<string, unknown>[] = [];
     Object.assign(window, {
       isTauri: true,
@@ -47,13 +79,49 @@ test.beforeEach(async ({ page }) => {
             case "stop":
               mode = "idle";
               return {};
-            case "network":
+            case "system":
               return {
-                devices: [],
-                wifi: [["Workshop", "80", "WPA2"]],
-                saved: [],
                 ip: "",
+                username: "testrobot",
+                thermal: { temperature_celsius: null, fan_speed_rpm: null },
+                devices: {},
+                passwordChanged: false,
               };
+            case "calibration":
+              return { left: { saved: true }, right: { saved: true } };
+            case "network":
+              return network();
+            case "saveHotspot":
+              savedSSID = String(input.name);
+              savedPassword = String(input.password);
+              return network();
+            case "hotspot":
+              hotspot = true;
+              return network();
+            case "wifiMode":
+              hotspot = false;
+              return network();
+            case "hotspotSecret":
+              return { password: savedPassword };
+            case "join":
+            case "activate":
+            case "forget":
+            case "radio":
+              return network();
+            case "environmentStatus":
+              return env();
+            case "environment":
+              environment = String(input.name);
+              if (input.api) customApi = String(input.api);
+              if (input.portal) customPortal = String(input.portal);
+              return env();
+            case "logs":
+              return logs;
+            case "clearLogs":
+              logs = "";
+              return {};
+            case "password":
+              return {};
             case "pairStatus":
               return {
                 environment: "production",
@@ -108,12 +176,16 @@ test("touch keyboard edits a network password without persisting it", async ({
 }) => {
   await page.goto("/settings/");
   await page.getByRole("button", { name: /Workshop/ }).click();
-  const input = page.getByLabel("Network password");
+  const input = page
+    .locator("#network")
+    .getByLabel("Network password", { exact: true });
   await input.click();
   for (const name of ["a", "b", "⌫", "c", "Done"])
     await page.getByRole("button", { name, exact: true }).click();
   await expect(input).toHaveValue("ac");
-  await expect(page.getByLabel("Network name")).toHaveValue("Workshop");
+  await expect(
+    page.locator("#network").getByLabel("Network name", { exact: true }),
+  ).toHaveValue("Workshop");
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
 });
 test("offline controls stay disabled", async ({ page }) => {
@@ -179,4 +251,184 @@ test("observation viewing and workstation action enable are separate kiosk opera
       ),
     ),
   ).toBe(false);
+});
+
+test("tap and diagonal manual controls stop on focus loss and never resume after a reload", async ({
+  page,
+}) => {
+  await page.goto("/robot/");
+  await page
+    .getByRole("button", { name: "Start local drive", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await page.getByRole("button", { name: "Tap to latch", exact: true }).click();
+  await page.getByRole("button", { name: "↖ NW", exact: true }).click();
+  const latest = () =>
+    page.evaluate(
+      () =>
+        (Reflect.get(window, "actions") as { op: string; key: string }[])
+          .filter((a) => a.op === "drive")
+          .at(-1)?.key,
+    );
+  await expect.poll(latest).toBe("wa");
+  await page.waitForTimeout(220);
+  await expect.poll(latest).toBe("wa");
+  await page
+    .getByRole("button", { name: "Battery information", exact: true })
+    .click();
+  await expect.poll(latest).toBe("");
+  const before = await page.evaluate(
+    () =>
+      (Reflect.get(window, "actions") as { op: string; key: string }[]).filter(
+        (a) => a.op === "drive",
+      ).length,
+  );
+  await page.keyboard.press("w");
+  await page.waitForTimeout(150);
+  expect(
+    await page.evaluate(
+      (index) =>
+        (Reflect.get(window, "actions") as { op: string; key: string }[])
+          .filter((a) => a.op === "drive")
+          .slice(index)
+          .every((a) => a.key === ""),
+      before,
+    ),
+  ).toBe(true);
+
+  await page.getByRole("button", { name: "Close dialog", exact: true }).click();
+  await expect.poll(latest).toBe("");
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Start local drive", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "↖ NW", exact: true }),
+  ).toHaveCount(0);
+});
+
+test("Home detail dialogs and preserved settings pages work in the local preview", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Open temperature and cooling details" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Temperature & Cooling" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog" }).click();
+  await page.getByRole("button", { name: "Open network details" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Network Settings" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /Workshop/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Robot Wi-Fi Router", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Open Logs", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Clear Logs", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("link", { name: "Back to Settings", exact: false })
+    .click();
+  await page
+    .getByRole("link", { name: "Open Developer Settings", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Developer Settings", exact: true }),
+  ).toBeVisible();
+});
+
+test("saved robot Wi-Fi credentials support broadcast, explicit reveal and returning to Wi-Fi", async ({
+  page,
+}) => {
+  await page.goto("/settings/");
+  await page
+    .getByLabel("Robot Network Name (SSID)", { exact: true })
+    .fill("Robot trial network");
+  const password = page.getByLabel("Robot Network Password", { exact: true });
+  await password.fill("test-network-password");
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Save Credentials", exact: true })
+    .click();
+  await expect(password).toHaveValue("");
+  const broadcast = page.getByRole("switch", {
+    name: "Broadcast Robot Wi-Fi",
+    exact: true,
+  });
+  await broadcast.click();
+  await expect(broadcast).toBeChecked();
+  await page
+    .getByRole("button", { name: "Show robot network password", exact: true })
+    .click();
+  await expect(password).toHaveValue("test-network-password");
+  await expect(password).toHaveAttribute("type", "text");
+  await broadcast.click();
+  await expect(broadcast).not.toBeChecked();
+  await expect(password).toHaveValue("");
+  expect(await page.evaluate(() => localStorage.length)).toBe(0);
+});
+
+test("custom environment and log controls persist through their native operations", async ({
+  page,
+}) => {
+  await page.goto("/settings/developer/");
+  await page.getByRole("button", { name: /Local \/ Custom/ }).click();
+  await page
+    .getByLabel("Local Portal URL", { exact: true })
+    .fill("http://192.168.1.220:3000");
+  await page
+    .getByLabel("Local API URL", { exact: true })
+    .fill("http://192.168.1.220:3000");
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Save environment", exact: true })
+    .click();
+  await expect(page.getByRole("status")).toContainText("Environment saved");
+  await page.goto("/settings/logs/");
+  await expect(page.getByLabel("Service log output")).toContainText("Fixture");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Clear Logs", exact: true }).click();
+  await expect(page.getByLabel("Service log output")).toHaveText(
+    "No logs available.",
+  );
+});
+
+test("the touch keyboard works inside the header network dialog", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Open network settings", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: "Network Settings",
+    exact: true,
+  });
+  await dialog.getByRole("button", { name: /Workshop/ }).click();
+  const input = dialog.getByLabel("Network password", { exact: true });
+  await input.click();
+  for (const name of ["a", "b", "⌫", "c", "Done"])
+    await dialog.getByRole("button", { name, exact: true }).click();
+  await expect(input).toHaveValue("ac");
+  await dialog
+    .getByRole("button", { name: "Join network", exact: true })
+    .click();
+  await expect(input).toHaveValue("");
+  const join = await page.evaluate(() =>
+    (
+      Reflect.get(window, "actions") as {
+        op: string;
+        name: string;
+        password: string;
+      }[]
+    ).find((a) => a.op === "join"),
+  );
+  expect(join).toMatchObject({ name: "Workshop", password: "ac" });
+  expect(await page.evaluate(() => localStorage.length)).toBe(0);
 });

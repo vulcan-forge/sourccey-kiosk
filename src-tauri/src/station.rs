@@ -25,8 +25,10 @@ fn request(input: Value) -> Result<Value, String> {
                 .read_to_end(&mut output)
                 .map_err(|_| "Robot request timed out")?;
         }
-        "system" | "logs" | "pair" | "pairStatus" | "environment" | "password" | "network"
-        | "join" | "hotspot" | "activate" | "forget" | "disconnect" | "ethernet" | "radio" => {
+        "system" | "calibration" | "logs" | "clearLogs" | "environmentStatus" | "saveHotspot"
+        | "hotspotSecret" | "wifiMode" | "pair" | "pairStatus" | "environment" | "password"
+        | "network" | "join" | "hotspot" | "activate" | "forget" | "disconnect" | "ethernet"
+        | "radio" => {
             let mut child = Command::new("/usr/bin/python3")
                 .args(["-I", "/usr/lib/sourccey-kiosk/station.py"])
                 .stdin(Stdio::piped())

@@ -78,7 +78,9 @@ release with all sessions stopped, then reboot.
 - Preserves NetworkManager profiles. Changing the account password requires
   the current password. A new kiosk may show a reminder even if the previous
   desktop changed it. Production is the default cloud environment. Select
-  staging explicitly if needed. Local custom endpoints are not supported.
+  staging explicitly if needed. Local / Custom portal and API origins are available in Developer Settings.
+  Use HTTPS for hosted servers; explicit local pairing also permits HTTP on a
+  private numeric LAN address or loopback.
 - Creates a trusted audio/event profile at `/etc/sourccey-kiosk/events.json`
   without replacing existing device choices. Speaker and microphone software
   switches start disabled. Pair with a code from the matching Vulcan app; see
@@ -303,3 +305,5 @@ The first production version is prepared as `v0.0.1`. If a test Pi already has
 the earlier development package `0.1.0`, `0.0.1` is numerically older. Use
 `--previous --tag v0.0.1` for that deliberate transition, or provision a fresh
 image. Ordinary update checks continue to prevent implicit downgrades.
+
+The [UI parity guide](ui-parity.md) maps the original kiosk screens to this app, including separate observation/action controls and maintenance-gated app/runtime repair.

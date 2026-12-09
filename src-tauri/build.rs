@@ -5,6 +5,8 @@ fn main() {
             "get_update_status",
             "check_for_update",
             "install_update",
+            "repair_robot_runtime",
+            "reinstall_kiosk",
         ]),
     ))
     .expect("failed to generate kiosk permissions");

@@ -64,7 +64,7 @@ class Drive(unittest.TestCase):
                 if key != previous:
                     mapping._z_pos_cmd_initialized = False
                 action = mapping._from_keyboard_to_base_action(
-                    [key] if key else [], 0.0 if lift else None
+                    list(key) if key else [], 0.0 if lift else None
                 )
                 previous = key
                 if key:
@@ -133,6 +133,13 @@ class Drive(unittest.TestCase):
                 self.assertEqual(set(command), {"z.pos"})
         self.assertIn(1, stops)
         self.assertIn(4, stops)
+
+    def test_diagonals_match_the_desktop_at_all_speeds(self):
+        for speed in range(3):
+            actual, stops = self.run_frames(["wa", "wd", "sd", "sa", "", "wa"], speed)
+            self.assertNotEqual(actual[0][1]["x.vel"], 0)
+            self.assertNotEqual(actual[0][1]["y.vel"], 0)
+            self.assertEqual(stops, [4])
 
     def test_quick_release_and_reverse_keeps_slew(self):
         for forward, reverse, axis in [("w", "s", "x.vel"), ("a", "d", "y.vel")]:
