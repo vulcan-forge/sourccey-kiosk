@@ -84,3 +84,15 @@ measurements. The control cadence stays at 30 Hz and serial reads/camera snapsho
 retrieval remain on the hardware thread. On the Pi, compare command-to-motor-write
 and release-to-stop distributions with all five cameras active before claiming a
 latency improvement. Keep CPU, memory and video freshness in that comparison.
+
+## Command wakeup regression
+
+The host now uses interruptible Unix/ZMQ polling for input and the earliest
+active control deadline. A bounded cloud notification also wakes it on commands
+or connection changes. Periodic mapper and observation schedules remain
+independent of extra wakeups. Real socket tests slow observations to 1 Hz and
+verify that kiosk/LAN/cloud commands, release, disconnect and expiry are handled
+before another observation read. Separate regressions compare the desktop mapper
+at irregular input times and ensure an expired lease after a slow write does not
+wait for the next periodic tick. These checks do not establish physical response
+times; serial/device work remains on the host owner thread.

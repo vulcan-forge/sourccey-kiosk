@@ -71,6 +71,22 @@ thread. Actual Pi latency and boot times need hardware measurement. Full setup
 or the bundled runtime repair installs the pinned package; a UI-only update
 does not replace the Python runtime.
 
+## Command wakeups and cadence
+
+The pinned host waits on touchscreen/IPC and LAN command sockets, plus a bounded
+cloud mailbox notification. New commands, releases and cloud connection changes
+interrupt the wait. The earliest active command/base/lift or kiosk press deadline
+also wakes the host, preserving stop behavior without waiting for another
+observation tick. Renewals of a held kiosk key refresh its lease without causing
+extra motor writes. Source ownership, deadlines, terminal remote stops and
+expired-press rejection retain their existing rules.
+
+The unchanged desktop mapper uses elapsed monotonic time for X/Y slew. Periodic
+drive ticks and observation reads keep their existing 30 Hz default; additional
+input wakes do not increase camera/joint-state reads or encoder submissions.
+Only the owner thread touches motors or ZMQ sockets. Existing device calls can
+still delay input processing; benchmark physical Pi latency separately.
+
 ## Cloud command contract
 
 The WebSocket adapter runs in the Sourccey package and forwards only to the

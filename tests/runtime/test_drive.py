@@ -92,9 +92,11 @@ class Drive(unittest.TestCase):
             actual.append((clock.frame, command)) or True
         )
         robot.stop_motion.side_effect = lambda: stops.append(clock.frame)
+        wake = Mock()
+        wake.wait.side_effect = clock.sleep
         with (
             patch.object(worker.time, "monotonic", clock.now),
-            patch.object(worker.time, "sleep", clock.sleep),
+            patch.object(worker, "HostWake", return_value=wake),
             self.assertRaises(EndOfFrames),
         ):
             worker.local(robot, Mock(), channel=Channel(clock, keys, speed))
@@ -146,6 +148,133 @@ class Drive(unittest.TestCase):
             actual, stops = self.run_frames([forward, "", reverse], 1)
             self.assertEqual(stops, [1])
             self.assertGreater(actual[0][1][axis] * actual[1][1][axis], 0)
+
+    def test_event_driven_changes_match_desktop_slew_at_irregular_times(self):
+        events = [
+            (0.0, "w"),
+            (0.005, "s"),
+            (0.006, "w"),
+            (0.010, "wa"),
+            (0.020, ""),
+            (0.024, "s"),
+            (0.050, ""),
+        ]
+        ticks = sorted(set([at for at, _ in events] + [1 / 30, 2 / 30]))
+        for speed in range(3):
+            now = [0.0]
+            last_delivered = [-1]
+            actual, stops, expected = [], [], []
+            robot = Mock()
+            robot.control_capabilities.return_value = {
+                "base_ready": True,
+                "lift_ready": True,
+            }
+            robot.send_action.side_effect = lambda command: (
+                actual.append((now[0], command)) or True
+            )
+            robot.stop_motion.side_effect = lambda: stops.append(now[0])
+
+            class Input:
+                def setblocking(self, _):
+                    pass
+
+                def recv(self, _):
+                    if now[0] >= 0.07:
+                        raise EndOfFrames
+                    pending = [
+                        (i, key)
+                        for i, (at, key) in enumerate(events)
+                        if at <= now[0] + 1e-9 and i > last_delivered[0]
+                    ]
+                    if not pending:
+                        raise BlockingIOError
+                    number, key = pending[0]
+                    last_delivered[0] = number
+                    return json.dumps(
+                        [key, now[0] + 0.3, number + 1, speed, bool(key)]
+                    ).encode()
+
+            wake = Mock()
+
+            def wait(deadline):
+                next_input = next((at for at, _ in events if at > now[0] + 1e-9), 0.07)
+                now[0] = min(next_input, deadline)
+
+            wake.wait.side_effect = wait
+            with patch.object(worker.time, "monotonic", lambda: now[0]):
+                mapping = SourcceyClient(
+                    SourcceyClientConfig(
+                        id="sourccey", remote_ip="127.0.0.1", cameras={}
+                    )
+                )
+                mapping.speed_index = speed
+                for at in ticks:
+                    now[0] = at
+                    key = next(
+                        key for stamp, key in reversed(events) if stamp <= at + 1e-9
+                    )
+                    action = mapping._from_keyboard_to_base_action(list(key))
+                    if key:
+                        expected.append(
+                            (
+                                at,
+                                {k: v for k, v in action.items() if k.endswith(".vel")},
+                            )
+                        )
+            now[0] = 0.0
+            with (
+                patch.object(worker.time, "monotonic", lambda: now[0]),
+                patch.object(worker, "HostWake", return_value=wake),
+                self.assertRaises(EndOfFrames),
+            ):
+                worker.local(robot, Mock(), channel=Input())
+            self.assertEqual(len(actual), len(expected))
+            for (at, action), (stamp, reference) in zip(actual, expected):
+                self.assertAlmostEqual(at, stamp)
+                for axis, value in reference.items():
+                    self.assertAlmostEqual(action[axis], value)
+            self.assertEqual(stops, [0.020, 0.050])
+
+    def test_expiry_during_a_device_write_does_not_wait_for_next_periodic_tick(self):
+        now = [0.0]
+        delivered = [False]
+        deadlines, stops = [], []
+
+        class Input:
+            def setblocking(self, _):
+                pass
+
+            def recv(self, _):
+                if delivered[0]:
+                    raise BlockingIOError
+                delivered[0] = True
+                return json.dumps(["w", 0.005, 1, 0, True]).encode()
+
+        robot, wake = Mock(), Mock()
+        robot.control_capabilities.return_value = {"base_ready": True}
+
+        def write(_):
+            now[0] = 0.010
+            return True
+
+        robot.send_action.side_effect = write
+        robot.stop_motion.side_effect = lambda: stops.append(now[0])
+
+        def wait(deadline):
+            deadlines.append(deadline)
+            if len(deadlines) == 2:
+                raise EndOfFrames
+            now[0] = max(now[0], deadline)
+
+        wake.wait.side_effect = wait
+        with (
+            patch.object(worker.time, "monotonic", lambda: now[0]),
+            patch.object(worker, "HostWake", return_value=wake),
+            self.assertRaises(EndOfFrames),
+        ):
+            worker.local(robot, Mock(), channel=Input())
+        self.assertEqual(deadlines[0], 0.005)
+        self.assertEqual(stops, [0.010])
 
 
 if __name__ == "__main__":

@@ -371,9 +371,12 @@ class Kiosk(ReleaseFixture):
         self,
     ):
         key = self.root / "development-public.pem"
+        device = self.device()
         with (
             patch.object(sys, "argv", ["setup/setup.py"]),
-            patch.object(setup.updater.Updater, "platform_check"),
+            # Use the fixture's /proc, independent of workstation desktop apps.
+            patch.object(setup.updater, "Updater", return_value=device),
+            patch.object(device, "platform_check"),
             patch.object(setup.subprocess, "check_output", return_value=""),
             patch.object(setup, "build", return_value=key) as build,
             patch.object(setup.subprocess, "run") as run,
