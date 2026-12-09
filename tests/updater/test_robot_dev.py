@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import socketserver
 import sys
 import tempfile
@@ -147,6 +148,15 @@ class ManagedDevelopment(unittest.TestCase):
         ):
             self.assertEqual(robot_dev.main(["stop"]), 0)
         commands.assert_not_called()
+
+    def test_standard_user_rust_is_found_in_a_minimal_ssh_path(self):
+        cargo = self.root / "home/.cargo/bin/cargo"
+        cargo.parent.mkdir(parents=True)
+        cargo.write_text("#!/bin/sh\nexit 0\n")
+        cargo.chmod(0o755)
+        with patch.object(Path, "home", return_value=self.root / "home"), patch.dict(os.environ, PATH="/usr/bin:/bin"):
+            env = robot_dev.environment()
+        self.assertEqual(shutil.which("cargo", path=env["PATH"]), str(cargo))
 
     def test_status_does_not_treat_old_readiness_as_current_dev(self):
         robot_dev.save(robot_dev.runtime() / "lease.json", {"invocation_id": "new", "checkout": str(self.root)})

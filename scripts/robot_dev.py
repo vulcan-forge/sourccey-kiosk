@@ -127,7 +127,7 @@ def status():
 def environment():
     env = dict(os.environ)
     tools = ROOT / ".local/dev-tools/bin"
-    env["PATH"] = str(tools) + ":" + env.get("PATH", "")
+    env["PATH"] = str(tools) + ":" + str(Path.home() / ".cargo/bin") + ":" + env.get("PATH", "")
     env.update(
         SOURCCEY_KIOSK_DEV="1", RUSTUP_TOOLCHAIN="1.100.0", CARGO_BUILD_JOBS="1",
         CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0", NEXT_TELEMETRY_DISABLED="1",
