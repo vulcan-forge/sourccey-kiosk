@@ -49,7 +49,7 @@ fieldset:disabled {
 }
 .app-header {
   height: 64px;
-  padding: 0 32px;
+  padding: 0 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -61,13 +61,13 @@ fieldset:disabled {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 30px;
+  font-size: 26px;
   font-weight: 700;
   line-height: 1;
 }
 .brand img {
-  width: 48px;
-  height: 48px;
+  width: 40px;
+  height: 40px;
   object-fit: contain;
 }
 .brand span {
@@ -79,10 +79,13 @@ fieldset:disabled {
 .header-status {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 8px;
 }
 .header-status button {
+  width: 152px;
+  height: 44px;
   min-height: 44px;
+  padding: 6px 12px;
   margin: 0;
   font-size: 13px;
   display: flex;
@@ -90,15 +93,27 @@ fieldset:disabled {
   gap: 9px;
   background: #33415599;
 }
+.header-status button > svg {
+  flex-shrink: 0;
+}
+.header-status-label {
+  min-width: 0;
+  text-align: left;
+  line-height: 1.25;
+}
 .header-status small {
   display: block;
   color: #94a3b8;
   font-size: 11px;
   font-weight: 400;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .shell {
   display: grid;
-  grid-template-columns: 256px minmax(0, 1fr);
+  grid-template-columns: 176px minmax(0, 1fr);
   height: calc(100dvh - 64px);
 }
 .side-nav {
@@ -110,10 +125,11 @@ fieldset:disabled {
 .side-nav a {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 20px 24px;
+  gap: 10px;
+  padding: 16px 18px;
+  min-height: 56px;
   color: #cbd5e1;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 500;
 }
 .side-nav a:hover {
@@ -128,17 +144,18 @@ fieldset:disabled {
   margin-top: auto;
 }
 .side-nav svg {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
 }
 main {
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 32px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
   background: #0f172a30;
   scroll-padding: 24px;
 }
@@ -178,7 +195,7 @@ small,
   border: 2px solid #334155;
   border-radius: 12px;
   background: var(--color-panel);
-  padding: 24px;
+  padding: 20px;
   min-width: 0;
 }
 .box > p:first-of-type {
@@ -199,22 +216,31 @@ small,
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  margin-bottom: 24px;
+  margin-bottom: 16px;
+}
+.welcome-heading h1 {
+  font-size: 24px;
+}
+.welcome-heading p {
+  margin: 6px 0 0;
+  color: #94a3b8;
+  font-size: 14px;
 }
 .robot-type {
   text-align: right;
 }
 .robot-type small {
   display: block;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
+  font-size: 11px;
 }
 .robot-type strong {
-  font-size: 20px;
+  font-size: 16px;
 }
 .tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  gap: 12px;
 }
 button,
 .action {
@@ -272,28 +298,37 @@ button[aria-pressed="true"] {
   width: 100%;
   margin: 0;
   text-align: left;
-  padding: 16px;
+  padding: 12px;
+  min-height: 92px;
   border-radius: 12px;
   background: #1e293b80;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+}
+.tiles > button > span {
+  min-width: 0;
 }
 .tiles .tile-label {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: 12px;
   color: #94a3b8;
   font-weight: 400;
 }
 .tiles b {
   display: block;
-  font-size: 30px;
+  font-size: clamp(20px, 2.2vw, 26px);
   font-weight: 700;
   margin-top: 8px;
   color: white;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.tiles .tile-address {
+  font-size: clamp(14px, 1.8vw, 18px);
 }
 .tiles .chevron {
   color: #64748b;
@@ -309,14 +344,15 @@ button[aria-pressed="true"] {
   color: #60a5fa;
 }
 .hardware {
-  margin-top: 16px;
+  margin-top: 12px;
   border: 1px solid #475569cc;
   border-radius: 12px;
   background: #1e293b80;
 }
 .hardware summary {
-  padding: 14px 16px;
+  padding: 6px 12px;
   color: #e2e8f0;
+  font-size: 13px;
 }
 .hardware summary small {
   margin-left: 10px;
@@ -565,6 +601,11 @@ input:not([type="checkbox"]) {
   color: #f8fafc;
   background: var(--color-panel);
 }
+.modal[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 .modal::backdrop {
   background: #020617b3;
 }
@@ -573,11 +614,53 @@ input:not([type="checkbox"]) {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 16px 24px;
+  padding: 12px 20px;
+  flex-shrink: 0;
   border-bottom: 1px solid #334155;
 }
 .modal-body {
-  padding: 24px;
+  padding: 20px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.system-modal {
+  max-width: min(520px, calc(100vw - 32px));
+}
+.system-modal.network-modal {
+  max-width: min(640px, calc(100vw - 32px));
+}
+.dialog-description {
+  margin: 0;
+  color: #94a3b8;
+  font-size: 14px;
+}
+.system-readings {
+  display: grid;
+  gap: 8px;
+  margin: 16px 0 0;
+}
+.system-readings .row {
+  margin: 0;
+  padding: 12px 14px;
+  gap: 12px;
+  flex-wrap: nowrap;
+}
+.system-readings dd {
+  max-width: 60%;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.network-modal .card-heading h2 {
+  font-size: 16px;
+}
+.network-modal .card-heading p {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+.network-modal h3 {
+  margin: 16px 0 8px;
+  font-size: 14px;
 }
 dialog:not(.modal):not(.idle-screen) {
   margin: auto;
@@ -654,7 +737,7 @@ body:has(.keyboard) main {
   padding-bottom: 340px;
 }
 body:has(.keyboard) .modal {
-  max-height: calc(100dvh - 310px);
+  max-height: calc(100dvh - 276px);
   margin-top: 12px;
 }
 input {
@@ -662,7 +745,7 @@ input {
 }
 @media (max-width: 1000px) {
   .shell {
-    grid-template-columns: 192px minmax(0, 1fr);
+    grid-template-columns: 160px minmax(0, 1fr);
   }
   .app-header {
     padding-inline: 24px;
@@ -676,14 +759,8 @@ input {
   main {
     padding: 24px;
   }
-  .tiles b {
-    font-size: 23px;
-  }
   .header-status {
     gap: 8px;
-  }
-  .header-status small {
-    display: none;
   }
 }
 @media (max-width: 700px) {
@@ -702,9 +779,11 @@ input {
     gap: 6px;
   }
   .header-status button {
-    padding: 8px;
+    width: 44px;
+    padding: 0;
+    justify-content: center;
   }
-  .header-network-label {
+  .header-status-label {
     display: none;
   }
   .shell {
@@ -746,7 +825,7 @@ input {
     grid-template-columns: 1fr;
   }
   .tiles b {
-    font-size: 26px;
+    font-size: 22px;
   }
   .robot-type {
     display: none;
@@ -771,7 +850,7 @@ input {
   }
   .shell {
     height: calc(100dvh - 56px);
-    grid-template-columns: 176px minmax(0, 1fr);
+    grid-template-columns: 160px minmax(0, 1fr);
   }
   main {
     padding: 20px;
@@ -812,9 +891,9 @@ details[open] > .hardware-summary > span:before {
   content: "▾";
 }
 .hardware-summary .icon-button {
-  min-height: 32px;
-  min-width: 32px;
-  padding: 5px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px;
 }
 
 .action-button {

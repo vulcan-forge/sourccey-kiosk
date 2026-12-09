@@ -26,11 +26,11 @@ for (const viewport of [
       page.getByRole("heading", { name: "Welcome back!" }),
     ).toBeVisible();
     await expect(
-      page.getByText("Runtime not connected", { exact: true }),
-    ).toBeVisible();
+      page.getByRole("button", { name: "Open battery details" }),
+    ).toContainText("Unavailable");
     await expect(
       page.getByRole("link", { name: "Robot controls →" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
     expect(
       await page.evaluate(

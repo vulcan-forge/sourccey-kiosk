@@ -191,7 +191,9 @@ export function HeaderStatus() {
           onClick={() => open("battery")}
         >
           <Icon name="battery" />
-          <span>{batteryPercent(state)}</span>
+          <span className="header-status-label">
+            Battery<small>{batteryPercent(state)}</small>
+          </span>
         </button>
         <button
           type="button"
@@ -199,7 +201,7 @@ export function HeaderStatus() {
           onClick={() => open("network")}
         >
           <Icon name="network" />
-          <span className="header-network-label">
+          <span className="header-status-label">
             Network<small>{sys?.ip || "Status unavailable"}</small>
           </span>
         </button>
@@ -230,6 +232,7 @@ export function SystemDialog({
     thermal = sys?.thermal;
   return (
     <Modal
+      className={`system-modal${detail === "network" ? " network-modal" : ""}`}
       title={
         detail === "battery"
           ? "Battery Information"
@@ -245,12 +248,12 @@ export function SystemDialog({
         </Suspense>
       ) : (
         <>
-          <p>
+          <p className="dialog-description">
             {detail === "battery"
               ? "Current battery readings from the robot."
               : "Processor temperature and active fan readings."}
           </p>
-          <dl>
+          <dl className="system-readings">
             {Object.entries(
               detail === "battery"
                 ? {
@@ -348,9 +351,7 @@ export function Overview() {
                 <Icon name="ethernet" />
                 Network
               </span>
-              <b style={{ fontSize: "18px", overflowWrap: "anywhere" }}>
-                {sys?.ip || "Unavailable"}
-              </b>
+              <b className="tile-address">{sys?.ip || "Unavailable"}</b>
             </span>
             <Icon name="arrow" className="chevron" />
           </button>
@@ -413,19 +414,6 @@ export function Overview() {
           </div>
         </details>
       </section>
-      <div className="strip">
-        <span className="indicator" data-ready={!!state?.sample.pid}>
-          {label(state)}
-        </span>
-        <Link className="action" href="/robot/" prefetch={false}>
-          Robot controls →
-        </Link>
-      </div>
-      {sys && !sys.passwordChanged && (
-        <Link className="notice" href="/settings/#password" prefetch={false}>
-          Review the robot account password in Settings →
-        </Link>
-      )}
       {detail && (
         <SystemDialog
           detail={detail}

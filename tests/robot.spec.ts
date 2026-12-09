@@ -407,6 +407,93 @@ test("tap and diagonal manual controls stop on focus loss and never resume after
   ).toHaveCount(0);
 });
 
+test("compact Home keeps its overview visible and removes redundant actions", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 600 });
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Welcome back!" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Robot controls →" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: /Review the robot account password/ }),
+  ).toHaveCount(0);
+  await expect(page.locator("main > .strip")).toHaveCount(0);
+  const overview = await page.locator(".welcome-panel").boundingBox();
+  expect(overview!.y + overview!.height).toBeLessThan(400);
+  const sidebar = await page
+    .getByRole("navigation", { name: "Main" })
+    .boundingBox();
+  expect(sidebar!.width).toBeLessThan(200);
+  const buttons = await page.locator(".header-status button").all();
+  const sizes = await Promise.all(
+    buttons.map((button) => button.boundingBox()),
+  );
+  expect(sizes[0]!.height).toBeGreaterThanOrEqual(44);
+  expect(sizes[0]!.height).toBe(sizes[1]!.height);
+  expect(sizes[0]!.width).toBe(sizes[1]!.width);
+});
+
+for (const viewport of [
+  { width: 1024, height: 600 },
+  { width: 800, height: 480 },
+]) {
+  test(`header dialogs fit and keep Close reachable at ${viewport.width}×${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await page.goto("/");
+    await page
+      .getByRole("button", { name: "Battery information", exact: true })
+      .click();
+    const battery = page.getByRole("dialog", {
+      name: "Battery Information",
+      exact: true,
+    });
+    await expect(
+      battery.getByText("Maximum Capacity", { exact: true }),
+    ).toBeVisible();
+    await battery.getByRole("button", { name: "Close dialog" }).click();
+    await page
+      .getByRole("button", { name: "Open network settings", exact: true })
+      .click();
+    const network = page.getByRole("dialog", {
+      name: "Network Settings",
+      exact: true,
+    });
+    await expect(
+      network.getByLabel("Network name", { exact: true }),
+    ).toBeVisible();
+    const before = await network
+      .getByRole("button", { name: "Close dialog" })
+      .boundingBox();
+    await network.locator(".modal-body").evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    const after = await network
+      .getByRole("button", { name: "Close dialog" })
+      .boundingBox();
+    expect(after).toEqual(before);
+    const bounds = await network.boundingBox();
+    expect(bounds!.y).toBeGreaterThanOrEqual(0);
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height);
+    const password = network.getByLabel("Network password", { exact: true });
+    await password.click();
+    await expect(password).toBeInViewport({ ratio: 1 });
+    await expect(
+      network.getByRole("button", { name: "Close dialog" }),
+    ).toBeInViewport({ ratio: 1 });
+    await network.getByRole("button", { name: "Done", exact: true }).click();
+    await network.getByRole("button", { name: "Close dialog" }).click();
+    await expect(
+      page.getByRole("button", { name: "Open network settings", exact: true }),
+    ).toBeFocused();
+  });
+}
+
 test("Home detail dialogs and preserved settings pages work in the local preview", async ({
   page,
 }) => {
