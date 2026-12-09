@@ -12,7 +12,8 @@ fn request(input: Value) -> Result<Value, String> {
     bytes.push(b'\n');
     let mut output = Vec::new();
     match input["op"].as_str().unwrap_or_default() {
-        "status" | "remote" | "local" | "stop" | "drive" | "calibrate" | "full" | "untorque" => {
+        "status" | "observe" | "disarm" | "remote" | "local" | "stop" | "drive" | "calibrate"
+        | "full" | "untorque" => {
             let mut socket = UnixStream::connect("/run/sourccey-host/control")
                 .map_err(|_| "Robot service unavailable")?;
             socket

@@ -17,19 +17,21 @@ import threading
 import time
 from pathlib import Path
 
-from station import credentials, system_info
+from station import credentials, device_id, system_info
 
 RUN = Path("/run/sourccey-host")
 LOCK = Path("/run/sourccey-motion.lock")
 MAGIC = "SOURCCEY_DISCOVER_V1"
 MODULE = "lerobot_robot_sourccey.robots.sourccey."
 JOBS = {
-    "remote": ["-m", MODULE + "sourccey_host", "--mode", "remote"],
+    "observe": ["-m", MODULE + "sourccey_host", "--mode", "observe", "--events-config", "/etc/sourccey-kiosk/events.json"],
     "local": ["-m", MODULE + "sourccey_host", "--mode", "local"],
     "calibrate": ["-m", MODULE + "calibrate"],
     "full": ["-m", MODULE + "calibrate", "--full-reset", "--yes"],
     "untorque": ["-m", MODULE + "modules.torque.untorque", "--id=sourccey"],
 }
+
+JOBS["remote"] = JOBS["observe"]
 
 
 @functools.lru_cache(maxsize=1)
@@ -57,6 +59,13 @@ class Supervisor:
         self.idle_battery = None
         self.sampled = 0.0
         self.guard = threading.RLock()
+        self.observation_host = False
+        self.transition = 0.0
+        self.next_observe = time.monotonic() + 3
+        try:
+            self.auto_observe = json.loads(Path("/etc/sourccey-kiosk/observations.json").read_text()).get("enabled") is True
+        except (OSError, ValueError):
+            self.auto_observe = False
 
     def refresh(self):
         if self.process is None or self.process.poll() is None:
@@ -89,6 +98,14 @@ class Supervisor:
                     and 0 <= time.monotonic() - value["at"] < 2
                 ):
                     sample = value
+                    if self.observation_host and value["at"] > self.transition:
+                        enabled = value.get("control", {}).get("actions_enabled", False)
+                        actual = "remote" if enabled else "observe"
+                        if self.mode != actual:
+                            self.mode = actual
+                            self.epoch = secrets.token_hex(16)
+                        self.message = value.get("control", {}).get("error", "")
+                        self.transition = 0.0
             except (OSError, ValueError, KeyError):
                 pass
         return dict(
@@ -122,7 +139,7 @@ class Supervisor:
                     SOURCCEY_CLOUD_CREDENTIALS_PATH=str(credentials()),
                 )
                 command = list(JOBS[mode])
-                if mode in ("local", "remote"):
+                if mode in ("local", "remote", "observe"):
                     command += [
                         "--control-fd",
                         str(child.fileno()),
@@ -147,14 +164,27 @@ class Supervisor:
         self.epoch = secrets.token_hex(16)
         self.idle_battery = None
         self.mode = mode
+        self.observation_host = mode in ("observe", "remote")
+        if mode == "remote":
+            self.channel.send(json.dumps({"actions": True}).encode())
+            self.transition = time.monotonic()
         self.sequence = -1
         self.session = secrets.token_hex(16)
         self.message = (
             "Waiting for hardware."
-            if mode in ("local", "remote")
+            if mode in ("local", "remote", "observe")
             else "Operation in progress. See logs for details."
         )
         return self.session
+
+    def tick(self):
+        self.refresh()
+        if self.auto_observe and not self.process and time.monotonic() >= self.next_observe:
+            self.next_observe = time.monotonic() + 30
+            try:
+                self.start("observe")
+            except (OSError, ValueError):
+                self.message = "Observation startup unavailable. Check service logs."
 
     def handle(self, request):
         with self.guard:
@@ -162,7 +192,14 @@ class Supervisor:
             op = request["op"]
             if op == "status":
                 return state
+            if op == "disarm" and self.observation_host and self.process:
+                self.channel.send(b'{"actions":false}')
+                self.transition = time.monotonic()
+                self.mode = "disarming"
+                self.epoch = secrets.token_hex(16)
+                return {}
             if op == "stop":
+                self.auto_observe = False
                 self.epoch = secrets.token_hex(16)
                 if self.process and not self.stopping:
                     self.session = None
@@ -179,6 +216,12 @@ class Supervisor:
                     raise ValueError("Session changed. Confirm again.")
                 if request.get("confirmed") is not True:
                     raise ValueError("Confirm this operation.")
+                if op == "remote" and self.mode == "observe" and self.process and not self.transition:
+                    self.channel.send(b'{"actions":true}')
+                    self.transition = time.monotonic()
+                    self.mode = "remote"
+                    self.epoch = secrets.token_hex(16)
+                    return {"session": self.session}
                 return {"session": self.start(op)}
             if (
                 op != "drive"
@@ -269,8 +312,13 @@ def discovery():
             sample = state["sample"]
             payload = dict(
                 discovery_magic=MAGIC,
+                protocol="sourccey-lan/v1",
+                id=device_id(),
+                name="Sourccey",
+                model="Sourccey",
                 robot_type="sourccey",
-                host_running=state["mode"] == "remote" and bool(sample),
+                host_running=state["mode"] in ("remote", "observe") and bool(sample),
+                actions_enabled=state["mode"] == "remote" and bool(sample.get("control", {}).get("actions_enabled")),
                 command_port=5555,
                 observation_port=5556,
                 battery_data=sample.get("battery"),
@@ -297,7 +345,7 @@ if __name__ == "__main__":
             while True:
                 server.handle_request()
                 with manager.guard:
-                    manager.refresh()
+                    manager.tick()
     finally:
         manager.handle({"op": "stop"})
         if manager.process:

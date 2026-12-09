@@ -192,6 +192,46 @@ class Kiosk(ReleaseFixture):
             with updater.motion_lock(lock):
                 pass
 
+    def test_observation_host_enables_and_disarms_actions_without_restarting(self):
+        host = manager.Supervisor()
+        host.process = Mock(pid=123, poll=Mock(return_value=None))
+        host.mode = "observe"
+        host.observation_host = True
+        host.channel = Mock()
+        host.session = "observation-session"
+        with patch.object(manager, "RUN", self.root):
+            sample = self.root / "sample"
+            def report(enabled):
+                sample.write_text(json.dumps({"pid": 123, "at": time.monotonic(), "control": {"actions_enabled": enabled}}))
+            report(False)
+            with patch.object(host, "start") as start:
+                result = host.handle({"op": "remote", "confirmed": True, "epoch": host.epoch})
+                self.assertEqual(result["session"], "observation-session")
+                start.assert_not_called()
+            self.assertEqual(json.loads(host.channel.send.call_args.args[0]), {"actions": True})
+            report(True)
+            self.assertEqual(host.status()["mode"], "remote")
+            host.handle({"op": "disarm"})
+            self.assertEqual(json.loads(host.channel.send.call_args.args[0]), {"actions": False})
+            report(False)
+            self.assertEqual(host.status()["mode"], "observe")
+            host.process.send_signal.assert_not_called()
+            # Delayed confirmations cannot re-enable actions after the state changes.
+            with self.assertRaises(ValueError):
+                host.handle({"op": "remote", "confirmed": True, "epoch": "old"})
+
+    def test_automatic_start_only_starts_observations_and_stop_suspends_it(self):
+        host = manager.Supervisor()
+        host.auto_observe = True
+        host.next_observe = 0
+        with patch.object(host, "start") as start:
+            host.tick()
+            start.assert_called_once_with("observe")
+            host.handle({"op": "stop"})
+            host.next_observe = 0
+            host.tick()
+            start.assert_called_once()
+
     def test_pair_claim_preserves_identity_and_hides_secret(self):
         with (
             patch.object(station, "CACHE", self.root),
@@ -199,26 +239,41 @@ class Kiosk(ReleaseFixture):
             patch.object(
                 station,
                 "request",
-                side_effect=[
-                    dict(status="pending", session_id="session", pairing_code="123"),
-                    dict(
-                        status="claimed",
-                        owned_robot_id="robot",
-                        device_auth_token="private-value",
-                    ),
-                ],
+                return_value={
+                    "protocol": "vulcan-robot/v1",
+                    "bridgeId": "bridge",
+                    "robotId": "bridge:sourccey",
+                    "token": "private-value",
+                },
             ) as http,
         ):
-            self.assertEqual(station.pairing(True)["code"], "123")
-            device = http.call_args.args[1]["device_id"]
-            result = station.pairing(True)
+            result = station.pairing(True, "a" * 32)
             self.assertEqual(result["status"], "claimed")
             self.assertNotIn("private-value", json.dumps(result))
+            identity = station.device_id()
             path = station.credentials()
-            self.assertEqual(json.loads(path.read_text())["device_id"], device)
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved["device_id"], identity)
+            self.assertEqual(saved["device_auth_token"], "private-value")
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(station.pairing(False), result)
-            self.assertEqual(http.call_count, 2)
+            self.assertEqual(http.call_count, 1)
+            self.assertEqual(http.call_args.args[1]["kind"], "robot")
+            self.assertTrue(http.call_args.args[0].startswith("https://app."))
+            self.assertNotIn("api.", http.call_args.args[0])
+
+    def test_new_pairing_does_not_overwrite_legacy_studio_credentials(self):
+        with (
+            patch.object(station, "CACHE", self.root),
+            patch.object(station, "SETTINGS", self.root),
+        ):
+            legacy = station.credentials().with_name("cloud_device_credentials.json")
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text("legacy-backup")
+            self.assertIsNone(station.pairing(False)["status"])
+            self.assertEqual(legacy.read_text(), "legacy-backup")
+            with self.assertRaises(ValueError):
+                station.pairing(True, "not-a-pairing-code")
 
     def test_lightdm_preserves_other_seats(self):
         text = (

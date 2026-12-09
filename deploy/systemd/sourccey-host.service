@@ -1,5 +1,5 @@
 [Unit]
-Description=Sourccey robot host (starts idle)
+Description=Sourccey robot host (motor actions disabled at startup)
 After=systemd-tmpfiles-setup.service
 ConditionPathExists=/etc/sourccey-kiosk/runtime.json
 

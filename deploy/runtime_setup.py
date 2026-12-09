@@ -217,6 +217,28 @@ def install(user):
         "/etc/systemd/system/sourccey-host.service.d/account.conf",
         f"[Service]\nUser={user}\nExecStart=\nExecStart={python} -u /opt/sourccey-host/manager.py\nEnvironment=KIOSK_PYTHON={python}\nEnvironment=PATH={env}/bin:/usr/local/bin:/usr/bin:/bin\n",
     )
+    observation_profile = Path("/etc/sourccey-kiosk/observations.json")
+    if not observation_profile.exists():
+        install_file(observation_profile, '{"enabled": true}\n')
+    audio_profile = Path("/etc/sourccey-kiosk/events.json")
+    if not audio_profile.exists():
+        install_file(
+            audio_profile,
+            json.dumps(
+                {
+                    "enabled": True,
+                    "profile_id": "default",
+                    "speaker_devices": {"speaker": "default"},
+                    "microphone_devices": {"microphone": "default"},
+                    "playback_allowed": True,
+                    "microphone_allowed": True,
+                    "ledger_path": str(home / ".cache/sourccey/events.sqlite"),
+                    "recording_root": str(home / ".cache/sourccey/audio"),
+                },
+                indent=2,
+            )
+            + "\n",
+        )
     install_file("/etc/sourccey-kiosk/runtime.json", pins)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "sourccey-host.service"], check=True)

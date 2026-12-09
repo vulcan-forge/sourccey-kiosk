@@ -79,6 +79,10 @@ release with all sessions stopped, then reboot.
   the current password. A new kiosk may show a reminder even if the previous
   desktop changed it. Production is the default cloud environment. Select
   staging explicitly if needed. Local custom endpoints are not supported.
+- Creates a trusted audio/event profile at `/etc/sourccey-kiosk/events.json`
+  without replacing existing device choices. Speaker and microphone software
+  switches start disabled. Pair with a code from the matching Vulcan app; see
+  [connection and migration details](robot-runtime.md#vulcan-app-connection).
 - Leaves calibration, battery configuration and flashing to commissioning.
   For factory battery work, stop the host service and use the installed robot
   package's documented gauge checks and explicit commissioning tools. Never
@@ -115,10 +119,13 @@ log is also available at `/var/log/sourccey-host/runtime.log`.
 5. Measure [physical boot and readiness](performance.md), then test a signed
    upgrade and rollback on a spare image before customer deployment.
 
-The system service starts idle. It serializes hardware jobs and samples battery
+The system service starts observations in the background after a short delay;
+motor devices remain closed until control is explicitly enabled. Stop the
+observation session before maintenance, local driving or calibration. It serializes hardware jobs and samples battery
 while idle. Hardware sessions run the pinned package's shared `sourccey-host` entry point.
 The kiosk contains no device/control loop or WebSocket implementation. Local drive skips camera
-initialization. Workstation mode still initializes cameras before readiness.
+initialization. Viewing opens cameras without motor initialization. Enabling workstation
+actions keeps the same observation connections.
 Both modes disable the added robot-side startup ramp. Local drive reuses the
 desktop's keyboard mapper: it starts at the requested speed from rest and keeps
 the existing forward/backward and strafe slew while moving. Direction changes

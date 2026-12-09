@@ -2,6 +2,10 @@
 import { useEffect, useRef, useState } from "react";
 import { call, label, usePoll, type State } from "./station";
 const jobs = {
+  observe: [
+    "Start observations",
+    "Open cameras and sensors for viewing. Motor actions stay disabled.",
+  ],
   remote: [
     "Start workstation control",
     "Allow a workstation on the robot network to control movement. Keep the area clear.",
@@ -31,7 +35,7 @@ export default function Controls() {
     [busy, wait] = useState(false),
     [job, choose] = useState<Job>();
   const idle = state?.protocol === 1 && state.mode === "idle";
-  async function run(op: Job | "stop") {
+  async function run(op: Job | "stop" | "disarm") {
     choose(undefined);
     wait(true);
     fail("");
@@ -49,7 +53,12 @@ export default function Controls() {
     }
   }
   const button = (op: Job) => (
-    <button disabled={!idle || busy} onClick={() => choose(op)}>
+    <button
+      disabled={
+        !(idle || (op === "remote" && state?.mode === "observe")) || busy
+      }
+      onClick={() => choose(op)}
+    >
       {jobs[op][0]}
     </button>
   );
@@ -63,9 +72,10 @@ export default function Controls() {
           </button>
         </div>
         {idle && <p>{state.message}</p>}
-        {(!state || idle) && (
+        {(!state || idle || state.mode === "observe") && (
           <>
-            {button("local")}
+            {(!state || idle) && button("observe")}
+            {(!state || idle) && button("local")}
             {button("remote")}
           </>
         )}
@@ -78,6 +88,14 @@ export default function Controls() {
               Stop this session and start local drive again to take control.
             </p>
           ))}
+        {state?.mode === "observe" && (
+          <p>Observations are available. Motor actions are disabled.</p>
+        )}
+        {state?.mode === "remote" && (
+          <button onClick={() => run("disarm")}>
+            Disable workstation actions
+          </button>
+        )}
         {state?.mode === "remote" && (
           <p>
             Use only on a trusted robot network. After a command timeout, start
@@ -99,7 +117,9 @@ export default function Controls() {
           message={jobs[job][1]}
           cancel={() => choose(undefined)}
           accept={() => run(job)}
-          disabled={!idle || busy}
+          disabled={
+            !(idle || (job === "remote" && state?.mode === "observe")) || busy
+          }
         />
       )}
     </>

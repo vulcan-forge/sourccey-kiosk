@@ -104,7 +104,8 @@ required before the first customer release.
 ## Runtime boundary
 
 The separate systemd service owns one hardware session at a time. It uses
-the pinned Vulcan LeRobot and Sourccey packages. The UI communicates over a
+the pinned Vulcan LeRobot and Sourccey packages. The observation-only host can stream cameras/sensors with motor actions disabled.
+Enable workstation control explicitly before sending fresh actions. The UI communicates over a
 private Unix socket. The workstation retains its own control and observation
 channels. See [Pi installation](docs/pi-install.md) for operating assumptions,
 migration details and hardware checks.

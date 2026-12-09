@@ -7,10 +7,12 @@ same runtime. The kiosk installs pinned revisions with uv; it does not copy or
 maintain a second robot loop.
 
 The kiosk's lightweight systemd supervisor owns session selection, confirmation,
-local IPC and the hardware lock. It starts idle and imports no camera, model or
-LeRobot code until a user explicitly starts a hardware job. Local mode initializes
-no cameras or cloud connection. Remote mode starts cameras and the optional relay
-after hardware readiness. Cloud authentication and retries run outside the motor
+local IPC and the hardware lock. It starts independently of the UI. Full setup enables an observation-only
+background job after a short delay; this opens cameras and sensors without
+constructing motor devices. It does not gate local touchscreen startup. Local mode initializes
+no cameras or cloud connection. The observation host starts the optional relay independently of motor readiness.
+Explicit workstation enable initializes the motor controller in that same host;
+viewing works without motor power or calibration. Cloud authentication and retries run outside the motor
 thread and do not delay touchscreen startup. Pairing credentials and calibration
 remain under the existing robot account; the UI only exposes pairing controls.
 
@@ -20,7 +22,11 @@ Local, remote and calibration jobs are mutually exclusive. Standalone hosts use
 the same `/run/sourccey-motion.lock` as the supervisor and updater. Supervised
 children validate the inherited lock rather than acquiring a competing one.
 Session shutdown stops motion before closing telemetry, relay and devices.
-A systemd restart returns to idle and does not restart a hardware job.
+A systemd restart can resume observation-only viewing, with actions disabled.
+It never restarts motor control. Set `enabled: false` in the trusted
+`/etc/sourccey-kiosk/observations.json` profile to disable automatic viewing.
+**Stop session** closes the entire job and suspends automatic viewing until the
+next service start; **Disable workstation actions** keeps observations running.
 
 In remote mode, the first valid command claims either the existing LAN transport
 or one particular cloud connection. Commands from the other source are ignored
@@ -31,7 +37,8 @@ Run one authorized workstation on an isolated robot LAN.
 The default watchdog is 500 ms. Malformed commands, heartbeats and rejected
 sources cannot keep motion alive. Arm-only patches do not renew a previous
 wheel/lift lease. A timeout, explicit remote stop, failed action or loss/change
-of the owning cloud connection ends the host session. Reconnection alone cannot
+of the owning cloud connection disables actions. The observation host keeps
+publishing cameras and sensors; standalone remote-only hosts still exit. Reconnection alone cannot
 resume motion: start a new workstation session explicitly from the kiosk.
 Before the first control command, an idle relay may reconnect without claiming
 hardware control. LAN and cloud status messages are not movement authorization.
@@ -67,11 +74,11 @@ New snapshots replace old ones; slow consumers do
 not create a video backlog. The host sends independent copies to LAN and cloud,
 so the cloud relay does not consume frames intended for the LAN workstation.
 
-## Planned WebSocket channels
+## Vulcan app connection
 
-The agreed three-connection design uses these endpoint names:
+The runtime and Vulcan app implement `vulcan-robot/v1` with three connections:
 
-| Channel                              | Proposed endpoint        | Corresponding LAN port |
+| Channel                              | Endpoint                 | Corresponding LAN port |
 | ------------------------------------ | ------------------------ | ---------------------- |
 | Actions and control acknowledgements | `/ws/robot/actions`      | TCP 5555               |
 | Observations, cameras and telemetry  | `/ws/robot/observations` | TCP 5556               |
@@ -83,10 +90,45 @@ buffering for actions, observations and events. Discovery continues to use
 pairing and HTTPS session lookup; it does not need another WebSocket port.
 LAN discovery remains UDP 42111.
 
-These endpoints are planned, not implemented. The current runtime uses one
-`/ws/robot` connection for actions and observations. The event bridge and matching
-cloud server routes remain implementation work. The LAN event channel is
-optional and disabled by default.
+In the Vulcan app, open **Robot connections → Pair a robot**. Enter its single-use
+code on the kiosk's pairing screen, selecting the same production/staging
+environment. The kiosk stores the device credential privately in
+`vulcan_app_credentials.json` under the existing LeRobot cache. Older desktop
+credentials are retained separately and are not reused by this protocol.
+
+Choose **Connect** on that robot in the app to view observations. No action
+commands or ownership claim are sent by connecting. Explicitly enable
+**Start workstation control** on the kiosk to accept fresh commands through
+that existing connection. Earlier commands are discarded. The runtime polls HTTPS `/api/v1/robot/session/active` outside
+the motor thread. Device WebSockets authenticate with a Bearer header; browser
+WebSockets use the owning workspace's HttpOnly cookie. URLs contain a session ID
+and role, never a token. All three channels must connect before browser control
+becomes ready. The app sends short-lived manual targets only after a deliberate hold with
+actions enabled; releasing a direction sends zero. Enabling alone sends nothing.
+**Stop robot** disarms actions while retaining observations. A dropped connection or stale telemetry during driving stops control and
+requires an explicit new start. Missing passive observations are marked stale.
+
+Observations carry real `robot.status.v1` JSON and the existing binary
+`SourcceyRobotState` Protobuf, including JPEG cameras. Actions use the desktop
+keyboard mapper and slew. Events carry bounded requests/results to the host's
+existing event service; the WebSocket bridge never opens motor devices.
+
+Full setup creates `/etc/sourccey-kiosk/events.json` only if absent. It maps the
+default ALSA speaker/microphone, recording directory and persistent request
+ledger. Playback and microphone software switches start disabled; enable them
+explicitly in the app. Events are independent of motor ownership in viewing mode. Tune the trusted profile for production audio devices.
+The event service binds loopback by default. Exposing TCP 5557 to a trusted LAN
+requires an explicit `bind_host` and `allowed_peer_addresses` profile; the cloud
+bridge continues to use loopback. LAN telemetry includes the event identity.
+
+The Vulcan computer agent also recognizes the kiosk's UDP discovery response;
+that discovery route remains inspection-only. Directly paired robots are the
+ones eligible for owner-initiated control. AI, API and MCP agent tools stay
+read-only.
+
+Deploy the matching Vulcan app backend before commissioning this runtime.
+Its current workspace registry is in memory: redeploy/restart or expiry (up to
+seven days) requires re-pairing. Durable account-linked pairing is separate work.
 
 ## Switching the Pi from the desktop
 
@@ -103,7 +145,7 @@ optional and disabled by default.
    for this migration. Full setup installs the pinned shared host, replaces
    the supervisor and removes the retired `/opt/sourccey-host/worker.py`.
 4. Reboot into the dedicated kiosk session and run `python3 deploy/doctor.py` as
-   the robot login. Check the UI, host idle state, battery, microphone, LiDAR,
+   the robot login. Check the UI, host observation-only state with actions disabled, battery, microphone, LiDAR,
    five distinct camera mappings, device access, calibration and the running host
    revision. Doctor compares the active interpreter's installed Git revision with
    the pinned runtime configuration. The dedicated
@@ -134,3 +176,7 @@ mapper at all three speeds, including rapid release/reverse transitions. The
 Sourccey package's own suite tests control ownership, expiry, lock exclusion,
 cleanup and real local WebSocket transport. Normal kiosk validation remains
 `bun run check` and `bun run test:browser`.
+
+To additionally test the actual Rust broker with the Python runtime and simulated
+hardware, set `VULCAN_TEST_BACKEND=/absolute/path/to/vulcan-relay` for the runtime
+checks above. No public service or physical devices are used by that test.

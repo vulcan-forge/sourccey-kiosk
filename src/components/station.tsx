@@ -2,6 +2,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { TouchKeyboard } from "./touch-keyboard";
 import { usePathname } from "next/navigation";
 export async function call<T>(
   op: string,
@@ -18,6 +19,7 @@ export type State = {
   stopping: boolean;
   sample: {
     pid?: number;
+    control?: { actions_enabled?: boolean; error?: string };
     capabilities?: {
       base_ready: boolean;
       lift_ready: boolean;
@@ -72,11 +74,15 @@ export function label(s?: State) {
         ? "Stopping"
         : s.mode === "idle"
           ? "Standing by"
-          : s.sample.pid
-            ? s.mode === "local"
-              ? "Local drive ready"
-              : "Workstation ready"
-            : s.mode + " · " + s.message;
+          : s.mode === "observe"
+            ? "Observations only · actions disabled"
+            : s.mode === "disarming"
+              ? "Disabling actions"
+              : s.sample.pid
+                ? s.mode === "local"
+                  ? "Local drive ready"
+                  : "Workstation ready"
+                : s.mode + " · " + s.message;
 }
 export function Nav() {
   const path = usePathname();
@@ -215,22 +221,20 @@ type Pair = {
   environment: string;
   portal: string;
   status?: string;
-  code?: string;
-  expires?: number;
 };
 export function Pairing({ developer = false }: { developer?: boolean }) {
   const [info, set] = useState<Pair>(),
     [error, fail] = useState(""),
-    [busy, wait] = useState(false),
-    [now, tick] = useState(0);
+    [busy, wait] = useState(false);
   async function run(op: string, name = "") {
     wait(true);
     fail("");
     try {
       set(await call<Pair>(op, { name }));
-      tick(Date.now());
+      return true;
     } catch (e) {
       fail(String(e));
+      return false;
     } finally {
       wait(false);
     }
@@ -242,7 +246,6 @@ export function Pairing({ developer = false }: { developer?: boolean }) {
       .then((value) => {
         if (live) {
           set(value);
-          tick(Date.now());
         }
       })
       .catch((e) => {
@@ -252,18 +255,6 @@ export function Pairing({ developer = false }: { developer?: boolean }) {
       live = false;
     };
   }, []);
-  useEffect(() => {
-    if (!info?.expires) return;
-    const timer = setInterval(() => tick(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [info?.expires]);
-  const pending =
-    info?.status === "pending" && (!info.expires || info.expires > now);
-  useEffect(() => {
-    if (!pending || developer || busy) return;
-    const timer = setTimeout(() => void run("pair"), 5000);
-    return () => clearTimeout(timer);
-  }, [pending, developer, busy]);
   return (
     <section className="box">
       <h2>{developer ? "Cloud environment" : "Robot registration"}</h2>
@@ -288,24 +279,42 @@ export function Pairing({ developer = false }: { developer?: boolean }) {
         <>
           <p>
             {info?.status === "claimed"
-              ? "Registered on " + info.portal
-              : pending
-                ? "Enter this code at " + info?.portal
-                : "Pair with Vulcan Studio for cloud access. Local controls work offline."}
+              ? "Paired with " + info.portal
+              : "Open Robot connections in the Vulcan app, choose Pair a robot, and enter its one-time code here. Local controls work offline."}
           </p>
-          {pending && (
-            <b className="code">
-              {info?.code}{" "}
-              {info?.expires && (
-                <small> · {Math.ceil((info.expires - now) / 1000)} s</small>
-              )}
-            </b>
+          <p>{info?.portal || "Select the cloud environment in Settings."}</p>
+          <form
+            method="post"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const code = String(new FormData(form).get("code") || "");
+              void run("pair", code).then((ok) => {
+                if (ok) form.reset();
+              });
+            }}
+          >
+            <label>
+              Vulcan pairing code
+              <input
+                name="code"
+                required
+                maxLength={32}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+              />
+            </label>
+            <button disabled={busy || !info} type="submit">
+              Pair robot
+            </button>
+          </form>
+          {info?.status === "claimed" && (
+            <button disabled={busy} onClick={() => run("pair")}>
+              Check registration
+            </button>
           )}
-          <button disabled={busy} onClick={() => run("pair")}>
-            {info?.status === "claimed" || pending
-              ? "Refresh registration"
-              : "Register robot"}
-          </button>
+          <TouchKeyboard />
         </>
       )}
       {error && <p role="alert">{error}</p>}

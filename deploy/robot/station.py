@@ -1,16 +1,15 @@
 """Unprivileged Pi settings and pairing. Never return credentials to the webview."""
 
-import datetime
 import fcntl
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -18,8 +17,8 @@ from pathlib import Path
 CACHE = Path.home() / ".cache/huggingface/lerobot"
 SETTINGS = Path.home() / ".config/sourccey-kiosk"
 DOMAINS = {
-    "production": "studio.vulcanrobotics.ai",
-    "staging": "staging.factory.studio.vulcanrobotics.ai",
+    "production": "app.vulcanrobotics.ai",
+    "staging": "app.staging.vulcanrobotics.ai",
 }
 
 
@@ -39,7 +38,7 @@ def environment():
 
 
 def credentials():
-    return CACHE / "pairing" / environment() / "cloud_device_credentials.json"
+    return CACHE / "pairing" / environment() / "vulcan_app_credentials.json"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -52,31 +51,65 @@ def request(url, data=None, token=None):
     if token:
         headers["Authorization"] = "Bearer " + token
     req = urllib.request.Request(
-        url, json.dumps(data).encode() if data else None, headers
+        url, json.dumps(data).encode() if data is not None else None, headers
     )
     with urllib.request.build_opener(NoRedirect).open(req, timeout=8) as response:
-        return {} if token else json.loads(response.read(65536))
+        raw = response.read(65536)
+        return json.loads(raw) if raw else {}
 
 
-def millis(value):
-    return (
-        int(datetime.datetime.fromisoformat(value).timestamp() * 1000)
-        if value
-        else None
-    )
+def device_id():
+    SETTINGS.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (SETTINGS / "device-id.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = SETTINGS / "device-id.json"
+        value = read(path, None)
+        if not value:
+            value = str(uuid.uuid4())
+            save(path, value)
+        return str(uuid.UUID(value))
 
 
-def pairing(refresh):
+def pairing(refresh, code=""):
     env = environment()
     domain = DOMAINS[env]
-    api = "https://api." + domain
-    cred = credentials()
-    path = cred.with_name("cloud_pairing_state.json")
+    api = "https://" + domain
+    path = credentials()
     state = read(path, {})
-    if state.get("api_base_url") not in (None, api):
+    if state.get("relay_http_base_url") not in (None, api):
         raise ValueError("Pairing environment mismatch")
-    now = int(time.time() * 1000)
-    if refresh and state.get("status") == "claimed":
+    if code:
+        code = code.strip().lower()
+        if not re.fullmatch(r"[a-f0-9]{32}", code):
+            raise ValueError("Enter the one-time code from Vulcan Robot connections")
+        result = request(
+            api + "/api/v1/bridge/pair",
+            {
+                "code": code,
+                "name": "Sourccey · " + socket.gethostname()[:40],
+                "kind": "robot",
+                "device_id": device_id(),
+            },
+        )
+        if (
+            result.get("protocol") != "vulcan-robot/v1"
+            or not result.get("token")
+            or not result.get("robotId")
+        ):
+            raise ValueError("The server did not register this robot")
+        state = {
+            "version": 2,
+            "protocol": "vulcan-robot/v1",
+            "relay_http_base_url": api,
+            "relay_ws_base_url": "wss://" + domain,
+            "device_id": device_id(),
+            "owned_robot_id": result["robotId"],
+            "bridge_id": result["bridgeId"],
+            "device_auth_token": result["token"],
+            "saved_at_ms": int(time.time() * 1000),
+        }
+        save(path, state)
+    elif refresh and state:
         try:
             request(
                 api + "/api/v1/robot/session/active", token=state["device_auth_token"]
@@ -84,85 +117,13 @@ def pairing(refresh):
         except urllib.error.HTTPError as exc:
             if exc.code not in (401, 403):
                 raise
-            cred.unlink(missing_ok=True)
-            state = {"device_id": state["device_id"]}
-            save(path, state)
-    if refresh and state.get("status") != "claimed":
-        device = state.get("device_id") or str(uuid.uuid4())
-        state.update(
-            device_id=device,
-            robot_model_name="sourccey",
-            api_base_url=api,
-            portal_base_url="https://" + domain,
-        )
-        save(path, state)
-        session = state.get("active_session_id")
-        base = api + "/api/v1/robot/bootstrap/"
-        if session:
-            try:
-                result = request(
-                    base
-                    + urllib.parse.quote(session, safe="")
-                    + "?"
-                    + urllib.parse.urlencode({"device_id": device})
-                )
-            except urllib.error.HTTPError as exc:
-                if exc.code not in (404, 410):
-                    raise
-                result = {"status": "expired"}
-            if result.get("status") not in ("pending", "claimed"):
-                session = None
-        if not session:
-            result = request(
-                base + "start",
-                dict(
-                    device_id=device,
-                    robot_model_name="sourccey",
-                    default_nickname="sourccey",
-                ),
-            )
-            session = result["session_id"]
-            state["pairing_code"] = result.get("pairing_code")
-        state.update(
-            active_session_id=session,
-            status=result["status"],
-            expires_at_ms=millis(result.get("expires_at_utc")),
-            claimed_at_ms=millis(result.get("claimed_at_utc")),
-            owned_robot_id=result.get("owned_robot_id"),
-            device_auth_token=result.get("device_auth_token"),
-        )
-        if state["status"] == "claimed":
-            if not state["device_auth_token"] or not state["owned_robot_id"]:
-                raise ValueError("Incomplete registration")
-            state["pairing_code"] = None
-            save(
-                cred,
-                dict(
-                    version=1,
-                    relay_http_base_url=api,
-                    relay_ws_base_url="wss://api." + domain,
-                    saved_at_ms=now,
-                    **{
-                        k: state[k]
-                        for k in (
-                            "device_id",
-                            "owned_robot_id",
-                            "robot_model_name",
-                            "active_session_id",
-                            "device_auth_token",
-                            "claimed_at_ms",
-                        )
-                    },
-                ),
-            )
-        save(path, state)
-    return dict(
-        environment=env,
-        portal=domain,
-        status=state.get("status"),
-        code=state.get("pairing_code"),
-        expires=state.get("expires_at_ms"),
-    )
+            path.unlink(missing_ok=True)
+            state = {}
+    return {
+        "environment": env,
+        "portal": domain,
+        "status": "claimed" if state else None,
+    }
 
 
 def number(path):
@@ -301,7 +262,7 @@ def handle(data):
                 if name not in DOMAINS:
                     raise ValueError("Unknown environment")
                 save(SETTINGS / "environment.json", name)
-            return pairing(op == "pair")
+            return pairing(op == "pair", name if op == "pair" else "")
     if op == "password":
         import pexpect
 
