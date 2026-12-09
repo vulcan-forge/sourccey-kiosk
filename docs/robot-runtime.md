@@ -152,6 +152,25 @@ actions enabled; releasing a direction sends zero. Enabling alone sends nothing.
 **Stop actions** disarms actions while retaining observations. A dropped connection or stale telemetry during driving stops control and
 requires an explicit new start. Missing passive observations are marked stale.
 
+The same controls are available in the robot's terminal as the kiosk login
+account (or with `sudo`):
+
+```sh
+robot-control start
+robot-control stop
+robot-control status
+robot-control status --json
+```
+
+`start` explicitly initializes motor control and waits for the host to confirm
+action acceptance. It does not send movement or take over an existing control
+owner. `stop` disables actions and keeps observations running. Both use the
+existing supervisor; they never launch a second host. `status` is read-only.
+After terminal activation, stop and start from the UI to obtain its touchscreen
+control session. A normal service start or reboot still starts observations
+with actions disabled. Use `systemctl stop sourccey-host.service` with sudo
+when maintenance requires stopping the entire host, including cameras.
+
 Observations carry real `robot.status.v1` JSON and the existing binary
 `SourcceyRobotState` Protobuf, including JPEG cameras. Actions use the desktop
 keyboard mapper and slew. Events carry bounded requests/results to the host's

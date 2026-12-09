@@ -46,6 +46,7 @@
           "udev"
         ],
         "files": {
+          "/usr/bin/robot-control": "../deploy/robot/control.py",
           "/usr/lib/sourccey-kiosk/updater.py": "../deploy/updater.py",
           "/usr/lib/systemd/system/sourccey-kiosk-check.service": "../deploy/systemd/sourccey-kiosk-check.service",
           "/usr/lib/systemd/system/sourccey-kiosk-check.timer": "../deploy/systemd/sourccey-kiosk-check.timer",

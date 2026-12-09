@@ -92,6 +92,11 @@ release with all sessions stopped, then reboot.
 
 ## Verify after reboot
 
+Use `robot-control status` to inspect the host. Explicitly enable waiting for
+commands with `robot-control start`, then disable actions with
+`robot-control stop`. Stopping actions preserves observations. Run these as
+the kiosk login account or with sudo; see [terminal controls](robot-runtime.md#vulcan-app-connection).
+
 ```sh
 cd ~/sourccey-kiosk
 python3 deploy/doctor.py
