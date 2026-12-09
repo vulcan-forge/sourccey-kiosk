@@ -43,9 +43,23 @@ test.beforeEach(async ({ page }) => {
       actionsReady: true,
       __TAURI_INTERNALS__: {
         invoke: async (
-          _command: string,
-          { input }: { input: Record<string, unknown> },
+          command: string,
+          { input, idle }: { input?: Record<string, unknown>; idle?: boolean },
         ) => {
+          if (command === "set_screen_idle") {
+            actions.push({ op: "screenIdle", idle });
+            if (idle && Reflect.get(window, "delayScreenDim")) {
+              await new Promise<void>((resolve) =>
+                Object.assign(window, { finishScreenDim: resolve }),
+              );
+            }
+            return {
+              hardware_dimmed:
+                Reflect.get(window, "screenDimmingAvailable") !== false,
+              restored: true,
+            };
+          }
+          if (!input) return {};
           actions.push(input);
           switch (input.op) {
             case "status":
@@ -566,4 +580,234 @@ test("base and lift controls fit the Pi touchscreen without scrolling", async ({
       page.getByRole("button", { name, exact: true }),
     ).toBeInViewport();
   }
+});
+
+test("five idle minutes dim the screen and the first tap only wakes it", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/robot/");
+  const start = page.getByRole("button", {
+    name: "Start accepting actions",
+    exact: true,
+  });
+  await expect(start).toBeEnabled();
+  const box = (await start.boundingBox())!;
+  await page.clock.fastForward(5 * 60_000 + 1);
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toBeVisible();
+  const cover = await page
+    .getByRole("dialog", { name: "Screen resting" })
+    .boundingBox();
+  expect(cover).toEqual({ x: 0, y: 0, ...page.viewportSize()! });
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (Reflect.get(window, "actions") as { op: string; idle: boolean }[])
+          .filter((a) => a.op === "screenIdle")
+          .map((a) => a.idle),
+      ),
+    )
+    .toEqual([true]);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      (Reflect.get(window, "actions") as { op: string }[]).some(
+        (a) => a.op === "remote" || a.op === "drive",
+      ),
+    ),
+  ).toBe(false);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (Reflect.get(window, "actions") as { op: string; idle: boolean }[])
+          .filter((a) => a.op === "screenIdle")
+          .map((a) => a.idle),
+      ),
+    )
+    .toEqual([true, false]);
+  await start.click();
+  await expect(
+    page.getByRole("button", { name: "↑ Forward", exact: true }),
+  ).toBeEnabled();
+});
+
+test("idle stops latched movement and a held wake key cannot restart it", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/robot/");
+  await page
+    .getByRole("button", { name: "Start accepting actions", exact: true })
+    .click();
+  await page
+    .getByText("Drive options · Slow · Hold to drive", { exact: true })
+    .click();
+  await page.getByRole("button", { name: "Tap to latch", exact: true }).click();
+  await page.getByRole("button", { name: "↑ Forward", exact: true }).click();
+  const latest = () =>
+    page.evaluate(
+      () =>
+        (Reflect.get(window, "actions") as { op: string; key: string }[])
+          .filter((a) => a.op === "drive")
+          .at(-1)?.key,
+    );
+  await expect.poll(latest).toBe("w");
+  await page.clock.fastForward(5 * 60_000 + 1);
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toBeVisible();
+  await expect.poll(latest).toBe("");
+  await page.keyboard.down("ArrowUp");
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toHaveCount(0);
+  await page.keyboard.down("ArrowUp");
+  await expect.poll(latest).toBe("");
+  await page.keyboard.up("ArrowUp");
+  await page.keyboard.down("ArrowUp");
+  await expect.poll(latest).toBe("w");
+  await page.keyboard.up("ArrowUp");
+  await expect.poll(latest).toBe("");
+});
+
+test("physically held controls count as activity and release restarts the idle timeout", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/robot/");
+  await page
+    .getByRole("button", { name: "Start accepting actions", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "↑ Forward", exact: true }),
+  ).toBeEnabled();
+  await page.keyboard.down("ArrowUp");
+  await page.clock.fastForward(5 * 60_000 + 1);
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toHaveCount(0);
+  await page.keyboard.up("ArrowUp");
+  await page.clock.fastForward(5 * 60_000 + 1);
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toBeVisible();
+});
+
+test("idle cover sits above existing dialogs and reports unsupported backlight control", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, { screenDimmingAvailable: false }),
+  );
+  await page.clock.install();
+  await page.goto("/robot/");
+  await page
+    .getByRole("button", { name: "Battery information", exact: true })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Battery Information", exact: true }),
+  ).toBeVisible();
+  await page.clock.fastForward(5 * 60_000 + 1);
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Hardware dimming unavailable. Screen cover only."),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Touch to wake", exact: false })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("dialog", { name: "Battery Information", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog", exact: true }).click();
+});
+
+test.describe("touchscreen wake gesture", () => {
+  test.use({ hasTouch: true });
+  test("the first physical touch cannot start actions underneath the idle cover", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await page.goto("/robot/");
+    const start = page.getByRole("button", {
+      name: "Start accepting actions",
+      exact: true,
+    });
+    await expect(start).toBeEnabled();
+    const box = (await start.boundingBox())!;
+    await page.clock.fastForward(5 * 60_000 + 1);
+    await expect(
+      page.getByRole("dialog", { name: "Screen resting" }),
+    ).toBeVisible();
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(
+      page.getByRole("dialog", { name: "Screen resting" }),
+    ).toHaveCount(0);
+    expect(
+      await page.evaluate(() =>
+        (Reflect.get(window, "actions") as { op: string }[]).some(
+          (a) => a.op === "remote" || a.op === "drive",
+        ),
+      ),
+    ).toBe(false);
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(
+      page.getByRole("button", { name: "Stop actions", exact: true }),
+    ).toBeVisible();
+  });
+});
+
+test("a slow dim request is restored in order before exposing robot controls", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/robot/");
+  await page.evaluate(() => Object.assign(window, { delayScreenDim: true }));
+  await page.clock.fastForward(5 * 60_000 + 1);
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => typeof Reflect.get(window, "finishScreenDim")),
+    )
+    .toBe("function");
+  await page
+    .getByRole("button", { name: "Touch to wake", exact: false })
+    .click();
+  await expect(page.getByText("Waking screen…", { exact: true })).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (Reflect.get(window, "actions") as { op: string; idle: boolean }[])
+        .filter((a) => a.op === "screenIdle")
+        .map((a) => a.idle),
+    ),
+  ).toEqual([true]);
+  await page.evaluate(() => Reflect.get(window, "finishScreenDim")());
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      (Reflect.get(window, "actions") as { op: string; idle: boolean }[])
+        .filter((a) => a.op === "screenIdle")
+        .map((a) => a.idle),
+    ),
+  ).toEqual([true, false]);
+  expect(
+    await page.evaluate(() =>
+      (Reflect.get(window, "actions") as { op: string }[]).some(
+        (a) => a.op === "remote" || a.op === "drive",
+      ),
+    ),
+  ).toBe(false);
 });

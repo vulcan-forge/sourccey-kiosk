@@ -42,7 +42,8 @@
           "polkitd",
           "util-linux",
           "network-manager",
-          "python3-pexpect"
+          "python3-pexpect",
+          "udev"
         ],
         "files": {
           "/usr/lib/sourccey-kiosk/updater.py": "../deploy/updater.py",
@@ -64,7 +65,8 @@
           "/usr/lib/sourccey-kiosk/provision/robot/arm64.txt": "../deploy/robot/arm64.txt",
           "/usr/lib/sourccey-kiosk/provision/hardware_setup.py": "../deploy/hardware_setup.py",
           "/usr/lib/systemd/system/sourccey-kiosk-runtime.service": "../deploy/systemd/sourccey-kiosk-runtime.service",
-          "/usr/lib/systemd/system/sourccey-kiosk-reinstall.service": "../deploy/systemd/sourccey-kiosk-reinstall.service"
+          "/usr/lib/systemd/system/sourccey-kiosk-reinstall.service": "../deploy/systemd/sourccey-kiosk-reinstall.service",
+          "/usr/lib/udev/rules.d/90-sourccey-backlight.rules": "../deploy/90-sourccey-backlight.rules"
         },
         "postInstallScript": "../deploy/postinst",
         "postRemoveScript": "../deploy/postrm"

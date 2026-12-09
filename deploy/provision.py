@@ -157,7 +157,7 @@ def install(args):
     Path("/run/sourccey-kiosk-updater").chmod(0o755)
     subprocess.run(["groupadd", "--system", "--force", "sourccey-kiosk"], check=True)
     subprocess.run(
-        ["usermod", "--append", "--groups", "sourccey-kiosk", args.kiosk_user],
+        ["usermod", "--append", "--groups", "sourccey-kiosk,video", args.kiosk_user],
         check=True,
     )
     main_config = Path("/etc/lightdm/lightdm.conf")

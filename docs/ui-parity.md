@@ -66,3 +66,19 @@ Run `bun run check`, `bun run test:browser`, native fmt/clippy and the shared
 runtime regressions. Startup asset budgets remain 200 KiB gzip JavaScript,
 12 KiB gzip CSS and 32 KiB raw initial HTML. Browser timings do not establish
 physical Pi boot timings.
+
+After five minutes without touchscreen, mouse or keyboard activity, a top-layer
+**Touch to wake** cover dims writable Linux display backlights to approximately
+5% of their hardware range. A physically held control counts as activity; an
+unattended tap-latched drive is released before the cover appears. The complete
+wake gesture is consumed, including held keyboard repeats. Waking never sends a
+robot action. Remote robot services keep running independently of the screen.
+
+Native display control preserves the previous brightness in a private runtime
+file before dimming. It restores that value on wake, page reload, normal exit or
+the user service's stop/crash recovery hook. Brightness requests are serialized
+to prevent a delayed dim operation from running after wake. The signed package
+installs a backlight-only udev rule, and full setup adds the kiosk account to
+`video`. Displays without writable backlight controls use the visual cover and
+explicitly report that hardware dimming is unavailable. A dark cover on its own
+does not establish backlight power savings.

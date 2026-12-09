@@ -327,7 +327,12 @@ function Pad({
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
     window.addEventListener("pointerup", pointerUp);
-    for (const event of ["pointercancel", "blur", "pagehide"])
+    for (const event of [
+      "pointercancel",
+      "blur",
+      "pagehide",
+      "sourccey:screen-idle",
+    ])
       window.addEventListener(event, stop);
     const visibility = () => {
       if (document.hidden) stop();
@@ -339,7 +344,12 @@ function Pad({
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
       window.removeEventListener("pointerup", pointerUp);
-      for (const event of ["pointercancel", "blur", "pagehide"])
+      for (const event of [
+        "pointercancel",
+        "blur",
+        "pagehide",
+        "sourccey:screen-idle",
+      ])
         window.removeEventListener(event, stop);
       document.removeEventListener("visibilitychange", visibility);
     };

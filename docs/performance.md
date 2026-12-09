@@ -96,3 +96,13 @@ before another observation read. Separate regressions compare the desktop mapper
 at irregular input times and ensure an expired lease after a slow write does not
 wait for the next periodic tick. These checks do not establish physical response
 times; serial/device work remains on the host owner thread.
+
+## Idle display budget
+
+The idle cover adds approximately 1 KiB gzip of initial JavaScript. It uses one
+inactivity timeout, throttles pointer-move activity, and contacts the native
+brightness controller only when dimming or waking. It adds no startup service
+probe or root provider. The first screen remains static/local, and existing
+startup budgets are retained. Backlight power savings depend on the display;
+measure them on the Pi rather than infer total savings from a 5% brightness
+setting.

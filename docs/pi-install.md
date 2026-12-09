@@ -311,3 +311,28 @@ the earlier development package `0.1.0`, `0.0.1` is numerically older. Use
 image. Ordinary update checks continue to prevent implicit downgrades.
 
 The [UI parity guide](ui-parity.md) maps the original kiosk screens to this app, including separate observation/action controls and maintenance-gated app/runtime repair.
+
+## Idle display power
+
+The kiosk dims supported Linux backlights to approximately 5% after five idle
+minutes and shows **Touch to wake**. Wake restores the brightness from before
+dimming; the first touch/key only wakes the display. A latched touchscreen
+movement is released on idle, while physically held controls count as active use.
+Workstation actions, observations and robot services remain independent of this
+display feature.
+
+The package installs `/usr/lib/udev/rules.d/90-sourccey-backlight.rules` to grant
+the `video` group write access to backlight brightness attributes only. Full
+setup adds the kiosk login to that group; reboot to apply membership. The normal
+update path reloads the user unit and backlight udev rules. Native state is saved
+privately under `$XDG_RUNTIME_DIR/sourccey-kiosk/backlight.json`; a fixed
+`--restore-screen` helper runs after service exit/crash without starting a WebView
+or robot host. A failed restore retains its backup for retry.
+
+Verify original/dim/restored values in `/sys/class/backlight` on the actual Pi,
+including a UI restart while dim and a wake touch over a drive button. HDMI/USB
+displays may not expose hardware brightness control. The cover explicitly says
+when dimming is unavailable; its dark pixels alone are not a claim of backlight
+power reduction. Screen brightness percentage is not total robot power savings.
+See the [kernel backlight interface](https://docs.kernel.org/gpu/backlight.html)
+and [Raspberry Pi Touch Display 2 brightness documentation](https://www.raspberrypi.com/documentation/accessories/touch-display-2.html#change-display-brightness).

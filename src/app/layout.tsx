@@ -1,6 +1,7 @@
 import { HeaderStatus, Nav } from "@/components/station";
 import Image from "next/image";
 import Link from "next/link";
+import { IdleScreen } from "@/components/idle-screen";
 import { TouchKeyboard } from "@/components/touch-keyboard";
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
@@ -43,6 +44,7 @@ export default function RootLayout({
           <main>{children}</main>
         </div>
         <TouchKeyboard />
+        <IdleScreen />
       </body>
     </html>
   );

@@ -3,10 +3,12 @@ Description=Sourccey Kiosk touchscreen interface
 
 [Service]
 ExecStart=/usr/bin/sourccey-kiosk
+ExecStopPost=/usr/bin/sourccey-kiosk --restore-screen
 Restart=on-failure
 RestartSec=2
 RuntimeDirectory=sourccey-kiosk
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
 UMask=0077
 
 # Started by the graphical session, never by the robot hardware service.

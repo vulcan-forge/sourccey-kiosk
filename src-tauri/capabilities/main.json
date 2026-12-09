@@ -2,15 +2,14 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
   "description": "Local kiosk controls and fixed update jobs.",
-  "windows": [
-    "main"
-  ],
+  "windows": ["main"],
   "permissions": [
     "allow-station",
     "allow-get-update-status",
     "allow-check-for-update",
     "allow-install-update",
     "allow-repair-robot-runtime",
-    "allow-reinstall-kiosk"
+    "allow-reinstall-kiosk",
+    "allow-set-screen-idle"
   ]
 }
