@@ -30,6 +30,22 @@ def view(runner, tag):
     result = runner(["gh", "api", f"repos/{REPO}/releases/tags/{tag}"])
     if result.returncode:
         if "HTTP 404" in result.stderr:
+            # The tag endpoint omits drafts, including a draft just created by
+            # this publisher. Authenticated release listings include them.
+            listing = checked(
+                runner,
+                [
+                    "gh",
+                    "api",
+                    "--paginate",
+                    "--slurp",
+                    f"repos/{REPO}/releases?per_page=100",
+                ],
+            )
+            for page in json.loads(listing.stdout):
+                for candidate in page:
+                    if candidate["tag_name"] == tag:
+                        return candidate
             return None
         raise ValueError("Cannot inspect GitHub release. Check the repository token.")
     return json.loads(result.stdout)

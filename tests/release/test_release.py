@@ -68,6 +68,37 @@ class ReleaseTests(ReleaseFixture):
                 other_public,
             )
 
+    def test_debian_prerelease_precedes_stable_and_preserves_package_payload(self):
+        fixture = self.root / "fixture"
+        manifest = self.bundle(fixture, "0.1.0-rc.1")
+        source = fixture / manifest["package"]["file"]
+        original = source.read_bytes()
+        destination = self.root / "normalized.deb"
+        version = release.copy_release_package(source, destination, "0.1.0-rc.1")
+        self.assertEqual(version, "0.1.0~rc.1")
+        actual = updater.run(
+            ["dpkg-deb", "--field", str(destination), "Version"]
+        ).stdout.strip()
+        self.assertEqual(actual, version)
+        updater.run(["dpkg", "--compare-versions", actual, "lt", "0.1.0"])
+        self.assertEqual(source.read_bytes(), original)
+        release.verify_payload(destination)
+        repeated = self.root / "normalized-again.deb"
+        release.copy_release_package(destination, repeated, "0.1.0-rc.1")
+        self.assertEqual(repeated.read_bytes(), destination.read_bytes())
+
+    def test_debian_stable_package_is_preserved_and_wrong_version_is_rejected(self):
+        fixture = self.root / "fixture"
+        manifest = self.bundle(fixture, "0.1.0")
+        source = fixture / manifest["package"]["file"]
+        destination = self.root / "stable.deb"
+        self.assertEqual(
+            release.copy_release_package(source, destination, "0.1.0"), "0.1.0"
+        )
+        self.assertEqual(source.read_bytes(), destination.read_bytes())
+        with self.assertRaisesRegex(ValueError, "differs"):
+            release.copy_release_package(source, self.root / "wrong.deb", "0.1.1")
+
     def test_package_payload_is_checked_against_the_release_checkout(self):
         fixture = self.root / "fixture"
         version = json.loads((ROOT / "package.json").read_text())["version"]

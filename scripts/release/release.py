@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -112,6 +113,43 @@ def public_key_der(path):
     ).stdout
 
 
+def copy_release_package(package, destination, version):
+    """Keep app SemVer while making Debian prereleases precede stable builds."""
+    shutil.copyfile(package, destination)
+    actual = updater.run(
+        ["dpkg-deb", "--field", str(destination), "Version"]
+    ).stdout.strip()
+    expected = version.replace("-", "~", 1)
+    if actual not in (version, expected):
+        raise ValueError("Debian package version differs from the release tag.")
+    if actual != expected:
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "package"
+            updater.run(["dpkg-deb", "--raw-extract", str(destination), str(folder)])
+            control = folder / "DEBIAN/control"
+            updated, count = re.subn(
+                r"(?m)^Version: [^\n]+$",
+                "Version: " + expected,
+                control.read_text(),
+                count=1,
+            )
+            if count != 1:
+                raise ValueError("Debian package has no version field.")
+            control.write_text(updated)
+            normalized = Path(temp) / "normalized.deb"
+            updater.run(
+                [
+                    "dpkg-deb",
+                    "--build",
+                    "--root-owner-group",
+                    str(folder),
+                    str(normalized),
+                ]
+            )
+            shutil.copyfile(normalized, destination)
+    return expected
+
+
 def verify_bundle(folder, key, *, tag=None):
     entries = list(folder.iterdir())
     if any(path.is_symlink() or not path.is_file() for path in entries):
@@ -161,10 +199,7 @@ def bundle(
     output.mkdir(parents=True, exist_ok=True)
     name = f"sourccey-kiosk_{version}_arm64.deb"
     destination = output / name
-    shutil.copyfile(package, destination)
-    deb_version = updater.run(
-        ["dpkg-deb", "--field", str(destination), "Version"]
-    ).stdout.strip()
+    deb_version = copy_release_package(package, destination, version)
     source_commit = (
         source_commit
         or subprocess.check_output(

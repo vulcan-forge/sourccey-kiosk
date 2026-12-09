@@ -77,16 +77,18 @@ class GitHub:
         self.calls.append(args)
         result = subprocess.CompletedProcess(args, 0, "", "")
         if args[1] == "api":
-            if not self.exists:
+            metadata = {
+                "tag_name": self.tag,
+                "draft": self.draft,
+                "prerelease": self.prerelease,
+                "assets": [{"name": name} for name in self.assets],
+            }
+            if "--slurp" in args:
+                result.stdout = json.dumps([[metadata] if self.exists else []])
+                return result
+            if not self.exists or self.draft:
                 return subprocess.CompletedProcess(args, 1, "", "Not Found (HTTP 404)")
-            result.stdout = json.dumps(
-                {
-                    "tag_name": self.tag,
-                    "draft": self.draft,
-                    "prerelease": self.prerelease,
-                    "assets": [{"name": name} for name in self.assets],
-                }
-            )
+            result.stdout = json.dumps(metadata)
         elif args[2] == "create":
             self.exists = True
             self.tag = args[3]
@@ -349,6 +351,22 @@ class Publication(ReleaseFixture):
         with self.assertRaisesRegex(ValueError, "asset verification"):
             github.mirror(folder, self.key, "v0.1.1", runner=client)
         self.assertFalse(any("upload" in call for call in client.calls))
+
+    def test_existing_draft_is_found_on_a_later_release_page_without_recreation(self):
+        folder, client = self.public_bundle(), GitHub()
+        client.exists, client.tag = True, "v0.1.1"
+
+        def paginated(args):
+            result = client(args)
+            if "--slurp" in args:
+                result.stdout = json.dumps(
+                    [[{"tag_name": "v9.0.0"}], *json.loads(result.stdout)]
+                )
+            return result
+
+        github.mirror(folder, self.key, "v0.1.1", runner=paginated)
+        self.assertFalse(any("create" in call for call in client.calls))
+        self.assertFalse(client.draft)
 
     def test_github_rejects_unexpected_assets_and_marks_rc_as_prerelease(self):
         folder, client = self.public_bundle("0.2.0-rc.1"), GitHub()

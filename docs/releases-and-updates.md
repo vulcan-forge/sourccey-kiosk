@@ -19,6 +19,8 @@ the newer Ubuntu host libraries. Rust 1.100.0 and dependency lockfiles are used;
 compiler caches are retained. No ARM emulation is needed.
 
 The package identity, architecture, version, size, and checksum are verified.
+App versions retain SemVer; Debian prerelease metadata uses `~`, for example
+`0.0.1~rc.4`, so the stable package sorts after its release candidates.
 An Ed25519 signature authenticates the manifest. All assets are uploaded to a
 draft GitHub Release before publication. Retrying can replace draft assets but
 cannot overwrite an already published version. Never move/reuse published tags.
@@ -71,8 +73,8 @@ from it. No local version bump or local application build is required.
 Start the first Pi trial with an explicit prerelease:
 
 ```sh
-git tag v0.0.1-rc.3
-git push origin v0.0.1-rc.3
+git tag v0.0.1-rc.4
+git push origin v0.0.1-rc.4
 ```
 
 After Pi validation, a new stable tag advances the stable feed automatically:
@@ -138,7 +140,7 @@ sourccey/
     │   ├── update.sig
     │   ├── update-public.pem
     │   └── SHA256SUMS
-    └── v0.0.1-rc.3/
+    └── v0.0.1-rc.4/
         └── same five version-specific files
 ```
 
