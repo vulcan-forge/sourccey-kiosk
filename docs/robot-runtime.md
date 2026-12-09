@@ -243,3 +243,14 @@ cleanup and real local WebSocket transport. Normal kiosk validation remains
 To additionally test the actual Rust broker with the Python runtime and simulated
 hardware, set `VULCAN_TEST_BACKEND=/absolute/path/to/vulcan-relay` for the runtime
 checks above. No public service or physical devices are used by that test.
+
+## Neutral release from a workstation
+
+The pinned runtime advertises `neutral_release: true`. An exact, validated action
+patch of `{"x.vel": 0, "y.vel": 0, "theta.vel": 0}` stops base/lift and holds
+arms without disarming action acceptance. It clears active command deadlines and
+retains source ownership. Normal button release and completed bounded moves may
+use this patch. Partial zero patches and mixed joint targets retain their leases.
+Explicit `stop_motion: true`, expired active commands and owning connection loss
+remain terminal. A late release cannot revive an expired session. Restarting the
+supervisor still returns to observations with actions disabled.
