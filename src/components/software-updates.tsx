@@ -145,6 +145,12 @@ function UpdateProgress({ status }: { status: UpdateStatus }) {
             : "Keep the robot powered on. The screen may briefly close during restart."}
         </p>
       )}
+      {status.failure && (
+        <details className="update-advanced">
+          <summary>Failure details</summary>
+          <pre className="update-failure">{status.failure}</pre>
+        </details>
+      )}
       {failed && (
         <p className="update-footnote">
           Completed stages are saved. Check the logs before retrying an

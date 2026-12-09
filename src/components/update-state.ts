@@ -14,6 +14,7 @@ export type UpdateStatus = {
   completed_bytes?: number;
   total_bytes?: number;
   failed_stage?: string;
+  failure?: string;
   runtime_installed?: Record<string, string>;
   runtime_target?: Record<string, string>;
 };

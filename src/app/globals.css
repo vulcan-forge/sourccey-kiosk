@@ -1220,3 +1220,10 @@ details[open] > .hardware-summary > span:before {
     animation: none;
   }
 }
+
+.update-failure {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #fca5a5;
+  font-size: 12px;
+}

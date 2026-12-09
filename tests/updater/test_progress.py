@@ -57,3 +57,15 @@ class ProgressTests(unittest.TestCase):
             self.assertEqual(received[-1], len(content))
             self.assertEqual((Path(folder) / "package").read_bytes(), content)
             self.assertTrue(all(0 <= n <= len(content) for n in received))
+
+    def test_offline_prerelease_cache_contains_the_verified_bytes_and_is_removed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "sourccey-kiosk_0.0.1-rc.8_arm64.deb"
+            package.write_bytes(b"verified-package-fixture")
+            manifest = {"package": {"deb_version": "0.0.1~rc.8"}}
+            with updater.cached_archives(package, manifest) as archives:
+                expected = archives / "sourccey-kiosk_0.0.1~rc.8_arm64.deb"
+                self.assertEqual(expected.read_bytes(), package.read_bytes())
+                self.assertNotEqual(expected, package)
+            self.assertFalse(archives.exists())
+            self.assertEqual(package.read_bytes(), b"verified-package-fixture")

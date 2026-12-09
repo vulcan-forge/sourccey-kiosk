@@ -17,6 +17,7 @@ from progress import Progress
 
 from updater import (
     UpdateError,
+    cached_archives,
     Updater,
     atomic_json,
     motion_lock,
@@ -125,17 +126,20 @@ def install(args):
         ],
         check=True,
     )
-    subprocess.run(
-        [
-            "apt-get",
-            "install",
-            "-y",
-            "--reinstall",
-            *(["--no-download"] if args.offline else []),
-            str(package.resolve()),
-        ],
-        check=True,
-    )
+    with cached_archives(package, manifest) as archives:
+        subprocess.run(
+            [
+                "apt-get",
+                "install",
+                "-y",
+                "--reinstall",
+                *(["--no-download"] if args.offline else []),
+                "-o",
+                f"Dir::Cache::archives={archives}",
+                str(package.resolve()),
+            ],
+            check=True,
+        )
     if args.runtime:
         progress.set(
             "repairing_runtime", "Installing this release's pinned robot runtime."

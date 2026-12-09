@@ -302,3 +302,9 @@ exited build is shown as interrupted. Progress files authorize no operation.
 Existing maintenance checks, signatures, rollback copies and hardware locks stay
 in force. A normal UI update preserves the runtime; full setup or runtime repair
 installs this release's exact pins with motor actions off.
+
+Offline kiosk installation stages the verified package in a private APT archive
+cache, using its Debian version filename. This supports APT's `--no-download`
+mode for prereleases without permitting dependency downloads or relying on the
+machine's shared archive cache. Failed installs retain the package-manager error
+in the update screen and restore the previous UI.

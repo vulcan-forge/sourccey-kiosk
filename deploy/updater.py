@@ -311,6 +311,23 @@ def verify_package(directory: Path, manifest: dict, runner=run) -> Path:
     return package
 
 
+@contextlib.contextmanager
+def cached_archives(package: Path, manifest: dict):
+    """APT --no-download requires a cached archive, even for a local .deb.
+
+    Keep only the already-verified bytes in a private cache, using APT's Debian
+    version filename (which differs from a prerelease tag's asset filename).
+    """
+    with tempfile.TemporaryDirectory(
+        prefix="apt-archives-", dir=package.parent
+    ) as folder:
+        archive = (
+            Path(folder) / f"{PACKAGE}_{manifest['package']['deb_version']}_arm64.deb"
+        )
+        shutil.copyfile(package, archive)
+        yield Path(folder)
+
+
 class Updater:
     def __init__(
         self,
@@ -585,17 +602,20 @@ class Updater:
         manifest = read_manifest(directory, self.key, stable=stable)
         package = verify_package(directory, manifest, self.runner)
         self.ensure_host_stopped()
-        self.runner(
-            [
-                "apt-get",
-                "install",
-                "--no-download",
-                "--allow-downgrades",
-                "-y",
-                str(package.resolve()),
-            ],
-            timeout=180,
-        )
+        with cached_archives(package, manifest) as archives:
+            self.runner(
+                [
+                    "apt-get",
+                    "install",
+                    "--no-download",
+                    "--allow-downgrades",
+                    "-y",
+                    "-o",
+                    f"Dir::Cache::archives={archives}",
+                    str(package.resolve()),
+                ],
+                timeout=180,
+            )
         if self.installed_version() != manifest["package"]["deb_version"]:
             raise UpdateError("Installed package version did not match the release.")
         self.restart_and_wait(manifest["version"])
@@ -688,6 +708,10 @@ class Updater:
                     self.status(
                         "rolled_back",
                         "The update failed; the previous kiosk was restored.",
+                        failure=(getattr(failure, "stderr", None) or str(failure))[
+                            -600:
+                        ],
+                        target_version=manifest["version"],
                     )
                     raise RolledBackError(
                         "Update failed and was rolled back."
