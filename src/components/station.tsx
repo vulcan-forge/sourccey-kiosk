@@ -21,7 +21,11 @@ export type State = {
   stopping: boolean;
   sample: {
     pid?: number;
-    control?: { actions_enabled?: boolean; error?: string };
+    control?: {
+      actions_enabled?: boolean;
+      owner?: string | null;
+      error?: string;
+    };
     capabilities?: {
       base_ready: boolean;
       lift_ready: boolean;

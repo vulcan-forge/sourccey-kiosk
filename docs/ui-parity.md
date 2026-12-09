@@ -27,6 +27,20 @@ Observation viewing creates no motor controller. Actions require local kiosk
 enable; earlier input is discarded. Release, expiry, focus loss, navigation and
 UI restart do not resume movement. Hold-to-drive is the default. Tap latch is an
 explicit choice and still requires short-lived renewals; losing focus stops it.
+The Robot page has one primary Start accepting actions / Stop actions button.
+Stopping actions keeps observations running; observation-host and calibration
+controls are under Advanced robot settings. While actions are enabled, arrow
+keys/WASD and touchscreen arrows drive the base; Page Up/Page Down or Q/E and
+Lift up/down move the linear actuator. Unavailable axes stay disabled.
+
+Touchscreen and LAN/cloud input share one hardware host. The first valid input
+source owns the action session. Touchscreen release or its 300 ms input expiry
+stops movement but retains ownership, preventing queued workstation commands
+from taking over. Stop and start actions explicitly to switch owners. Reopening
+the UI requires that same explicit step to obtain a new touchscreen drive token.
+The supervisor rotates drive tokens on every action enable and rejects input
+while enabling, disarming, stopped, stale, or owned by a workstation.
+
 The robot runtime preserves the desktop mapper and X/Y slew for diagonals too.
 No missing battery/network/camera reading is replaced with fabricated live data.
 

@@ -202,23 +202,59 @@ class Kiosk(ReleaseFixture):
         with patch.object(manager, "RUN", self.root):
             sample = self.root / "sample"
             def report(enabled):
-                sample.write_text(json.dumps({"pid": 123, "at": time.monotonic(), "control": {"actions_enabled": enabled}}))
+                sample.write_text(json.dumps({"pid": 123, "at": time.monotonic(), "control": {"actions_enabled": enabled, "request_id": host.control_request}}))
             report(False)
             with patch.object(host, "start") as start:
                 result = host.handle({"op": "remote", "confirmed": True, "epoch": host.epoch})
-                self.assertEqual(result["session"], "observation-session")
+                self.assertNotEqual(result["session"], "observation-session")
                 start.assert_not_called()
-            self.assertEqual(json.loads(host.channel.send.call_args.args[0]), {"actions": True})
+            self.assertEqual(json.loads(host.channel.send.call_args.args[0]), {"actions": True, "request_id": host.control_request})
+            # Even a fresh sample cannot acknowledge an action request it has not processed.
+            report(False)
+            value = json.loads(sample.read_text())
+            value["control"]["request_id"] = "old-request"
+            sample.write_text(json.dumps(value))
+            self.assertEqual(host.status()["mode"], "remote")
+            self.assertGreater(host.transition, 0)
             report(True)
             self.assertEqual(host.status()["mode"], "remote")
             host.handle({"op": "disarm"})
-            self.assertEqual(json.loads(host.channel.send.call_args.args[0]), {"actions": False})
+            self.assertIsNone(host.session)
+            self.assertEqual(json.loads(host.channel.send.call_args.args[0]), {"actions": False, "request_id": host.control_request})
             report(False)
             self.assertEqual(host.status()["mode"], "observe")
             host.process.send_signal.assert_not_called()
             # Delayed confirmations cannot re-enable actions after the state changes.
             with self.assertRaises(ValueError):
                 host.handle({"op": "remote", "confirmed": True, "epoch": "old"})
+
+    def test_touchscreen_input_requires_ready_actions_fresh_token_and_ownership(self):
+        host = manager.Supervisor()
+        host.mode = "remote"
+        host.session = "fresh"
+        host.channel = Mock()
+        state = {"sample": {"control": {"actions_enabled": True, "owner": None}}}
+        request = dict(op="drive", session="fresh", seq=1, key="q", press=1,
+                       speed=0, time=time.time() * 1000, begin=True)
+        with patch.object(host, "status", return_value=state):
+            host.handle(request)
+            self.assertEqual(json.loads(host.channel.send.call_args.args[0])[0], "q")
+            for owner in ("lan", "cloud"):
+                state["sample"]["control"]["owner"] = owner
+                with self.assertRaisesRegex(ValueError, "Workstation owns"):
+                    host.handle(dict(request, seq=2))
+            state["sample"]["control"]["owner"] = "kiosk"
+            host.handle(dict(request, seq=2, key=""))
+            with self.assertRaises(ValueError):
+                host.handle(dict(request, seq=3, session="old"))
+            state["sample"]["control"]["actions_enabled"] = False
+            with self.assertRaisesRegex(ValueError, "not enabled"):
+                host.handle(dict(request, seq=3))
+            state["sample"]["control"]["actions_enabled"] = True
+            host.transition = time.monotonic()
+            with self.assertRaises(ValueError):
+                host.handle(dict(request, seq=3))
+        self.assertEqual(host.channel.send.call_count, 2)
 
     def test_automatic_start_only_starts_observations_and_stop_suspends_it(self):
         host = manager.Supervisor()

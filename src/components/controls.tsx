@@ -4,18 +4,6 @@ import { call, label, usePoll, type State } from "./station";
 import { Icon } from "./icon";
 import { Modal } from "./modal";
 const jobs = {
-  observe: [
-    "Start observations",
-    "Open cameras and sensors for viewing. Motor actions stay disabled.",
-  ],
-  remote: [
-    "Start workstation control",
-    "Allow a workstation on the robot network to control movement. Keep the area clear.",
-  ],
-  local: [
-    "Start local drive",
-    "Use the touchscreen to move the base and lift. Workstation control stays off.",
-  ],
   calibrate: [
     "Auto calibrate",
     "Apply the packaged arm ranges. Clear the workspace first.",
@@ -30,6 +18,7 @@ const jobs = {
   ],
 };
 type Job = keyof typeof jobs;
+type Operation = Job | "remote" | "observe" | "stop" | "disarm";
 export default function Controls() {
   const state = usePoll<State>("status", 500),
     [session, set] = useState(""),
@@ -37,7 +26,7 @@ export default function Controls() {
     [busy, wait] = useState(false),
     [job, choose] = useState<Job>();
   const idle = state?.protocol === 1 && state.mode === "idle";
-  async function run(op: Job | "stop" | "disarm") {
+  async function run(op: Operation) {
     choose(undefined);
     wait(true);
     fail("");
@@ -47,154 +36,136 @@ export default function Controls() {
         confirmed: true,
         epoch: state?.epoch,
       });
-      if (op === "local") set(reply.session ?? "");
+      if (op === "remote") set(reply.session ?? "");
     } catch (e) {
       fail(String(e));
     } finally {
       wait(false);
     }
   }
-  const button = (op: Job) => (
-    <button
-      disabled={
-        !(idle || (op === "remote" && state?.mode === "observe")) || busy
-      }
-      onClick={() => choose(op)}
-    >
-      {jobs[op][0]}
-    </button>
-  );
   const viewing =
     !!state?.sample.pid && ["observe", "remote"].includes(state.mode);
   const actions =
     state?.mode === "remote" && state.sample.control?.actions_enabled === true;
+  const accepting = state?.mode === "remote";
   const canEnable =
     !!state && state.protocol === 1 && (idle || state.mode === "observe");
+  const owner = state?.sample.control?.owner;
+  const workstation = owner === "lan" || owner === "cloud";
   return (
     <>
-      <section className="box">
-        <div className="strip session-bar">
+      <section className="box robot-controls">
+        <div className="action-header">
           <div>
             <h2 className="icon-heading">
               <Icon name="robot" />
               sourccey
             </h2>
-            <p className="hint">Robot Type · Sourccey</p>
+
+            <span className={"badge" + (actions ? " enabled" : "")}>
+              {actions
+                ? workstation
+                  ? "Workstation control"
+                  : owner === "kiosk"
+                    ? "Touchscreen control"
+                    : "Waiting for commands"
+                : label(state)}
+            </span>
           </div>
-          <span className={"badge" + (actions ? " enabled" : "")}>
-            {actions ? "Waiting for commands" : label(state)}
-          </span>
           <button
-            className="stop"
-            disabled={!state || state.mode === "idle" || state.stopping || busy}
-            onClick={() => run("stop")}
+            className={
+              accepting ? "stop action-button" : "primary action-button"
+            }
+            disabled={busy || (!canEnable && !accepting) || state?.stopping}
+            onClick={() => run(accepting ? "disarm" : "remote")}
           >
-            <Icon name="stop" style={{ display: "inline", marginRight: 8 }} />
-            Stop session
+            {accepting
+              ? "Stop actions"
+              : state?.mode === "disarming"
+                ? "Stopping actions…"
+                : "Start accepting actions"}
           </button>
         </div>
-        <div className="control-section control-toggle">
-          <div>
-            <h3>Observations</h3>
-            <p>View cameras and sensors while motor actions are disabled.</p>
-            <span className="hint">
-              {viewing
-                ? "Observations are available."
-                : state?.mode === "local"
-                  ? "Local drive is active."
-                  : "Observation host is not running."}
-            </span>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label="Enable observations"
-            checked={viewing}
-            disabled={
-              busy ||
-              !state ||
-              !["idle", "observe", "remote"].includes(state.mode) ||
-              state.stopping
-            }
-            onChange={() => (viewing ? void run("stop") : choose("observe"))}
-          />
-        </div>
-        <div className="control-section control-toggle">
-          <div>
-            <h3>Actions & Waiting for Commands</h3>
-            <p>
-              Allow the connected workstation or Vulcan app to send actions.
-              Turning actions off keeps observations available.
+        {!actions && (
+          <p className="hint">
+            {accepting
+              ? "Enabling actions. Movement controls become available when the hardware is ready."
+              : "Keep the area clear, then start to enable touchscreen and workstation control."}
+          </p>
+        )}
+        <p className="hint">
+          {viewing
+            ? "Observations are available."
+            : "Observations start with the robot host and remain available after stopping actions."}
+        </p>
+        {actions &&
+          (workstation ? (
+            <p role="status">
+              The workstation owns this session. Stop and start actions to
+              switch to touchscreen control.
             </p>
-            <span className="indicator" data-ready={actions}>
-              {actions ? "Waiting for commands" : "Actions disabled"}
-            </span>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label="Accept actions and wait for commands"
-            checked={actions}
-            disabled={busy || (!canEnable && !actions) || state?.stopping}
-            onChange={() => (actions ? void run("disarm") : choose("remote"))}
-          />
-        </div>
-        <div style={{ marginTop: 16 }}>
-          {(!state || idle || state.mode === "observe") && (
-            <>
-              {(!state || idle) && button("observe")}
-              {button("remote")}
-            </>
-          )}
-          {actions && (
-            <button onClick={() => run("disarm")}>
-              Disable workstation actions
-            </button>
-          )}
-        </div>
-        {state?.mode === "observe" && (
-          <p>Observations are available. Motor actions are disabled.</p>
+          ) : session && state.sample.capabilities ? (
+            <Pad
+              key={session}
+              session={session}
+              caps={state.sample.capabilities}
+            />
+          ) : (
+            <p>
+              Stop and start actions to use touchscreen controls after reopening
+              this screen.
+            </p>
+          ))}
+        {actions && owner === "kiosk" && (
+          <p className="hint">
+            The touchscreen owns this session. Stop and start actions to switch
+            to workstation control.
+          </p>
         )}
         {state?.message && <p role="status">{state.message}</p>}
         {error && <p role="alert">{error}</p>}
       </section>
-      <section className="box">
-        <h2>Local Drive</h2>
-        <p>
-          Use the touchscreen to move the base and lift. Stop observations or
-          workstation control before starting local drive.
-        </p>
-        {button("local")}
-        {state?.mode === "local" &&
-          state.sample.pid &&
-          (session ? (
-            <Pad session={session} caps={state.sample.capabilities!} />
-          ) : (
-            <p>
-              Stop this session and start local drive again to take control.
-            </p>
+      <details className="box">
+        <summary>Advanced robot settings</summary>
+        <div className="control-section">
+          <h2>Observation host</h2>
+          <p>
+            View cameras and sensors with actions disabled. Stop the host before
+            calibration or maintenance.
+          </p>
+          <button disabled={!idle || busy} onClick={() => run("observe")}>
+            Start observations only
+          </button>
+          <button
+            disabled={!state || idle || state.stopping || busy}
+            onClick={() => run("stop")}
+          >
+            Stop robot host
+          </button>
+        </div>
+        <div className="control-section">
+          <h2 className="icon-heading">
+            <Icon name="tools" /> Calibration & Arm Torque
+          </h2>
+          <CalibrationStatus />
+          {(["calibrate", "full", "untorque"] as const).map((op) => (
+            <button
+              key={op}
+              disabled={!idle || busy}
+              onClick={() => choose(op)}
+            >
+              {jobs[op][0]}
+            </button>
           ))}
-      </section>
-      <section className="box">
-        <h2 className="icon-heading">
-          <Icon name="tools" />
-          Calibration & Arm Torque
-        </h2>
-        <p>Stop the current session before calibration or torque release.</p>
-        <CalibrationStatus />
-        {button("calibrate")}
-        {button("full")}
-        {button("untorque")}
-      </section>
+        </div>
+      </details>
       {job && (
         <Confirm
           title={jobs[job][0]}
           message={jobs[job][1]}
           cancel={() => choose(undefined)}
           accept={() => run(job)}
-          disabled={
-            !(idle || (job === "remote" && state?.mode === "observe")) || busy
-          }
+          disabled={!idle || busy}
         />
       )}
     </>
@@ -301,7 +272,18 @@ function Pad({
       if (mode === "hold") stop();
     };
     const inputKey = (event: KeyboardEvent, down: boolean) => {
-      const key = event.key.toLowerCase();
+      const pressed = event.key.toLowerCase();
+      const key =
+        (
+          {
+            arrowup: "w",
+            arrowdown: "s",
+            arrowleft: "a",
+            arrowright: "d",
+            pageup: "q",
+            pagedown: "e",
+          } as Record<string, string>
+        )[pressed] ?? pressed;
       if (key === "escape") {
         stop();
         return;
@@ -407,66 +389,81 @@ function Pad({
     );
   }
   return (
-    <div className="control-section" ref={root}>
-      <h3>Manual Control</h3>
-      <p>
+    <div className="manual-controls" ref={root}>
+      <p className="hint">
         {mode === "hold"
-          ? "Hold a direction to move. Release to stop."
-          : "Tap a direction to latch it; tap it again or Stop movement to stop."}{" "}
-        Leaving this screen or losing focus stops movement.
+          ? "Hold to move. Release to stop."
+          : "Tap to move; tap again or Stop movement to stop."}
       </p>
-      <div className="speed-options">
-        <button
-          aria-pressed={mode === "hold"}
-          onClick={() => {
-            release();
-            setMode("hold");
-          }}
-        >
-          Hold to drive
-        </button>
-        <button
-          aria-pressed={mode === "tap"}
-          onClick={() => {
-            release();
-            setMode("tap");
-          }}
-        >
-          Tap to latch
-        </button>
-      </div>
-      <div className="pad">
-        {button("wa", "↖ NW")}
-        {button("w", "↑ Forward")}
-        {button("wd", "↗ NE")}
-        {button("a", "← Left")}
-        <button className="stop" onClick={release}>
-          Stop movement
-        </button>
-        {button("d", "→ Right")}
-        {button("sa", "↙ SW")}
-        {button("s", "↓ Back")}
-        {button("sd", "↘ SE")}
-      </div>
-      <div className="form-grid" style={{ marginTop: 8 }}>
-        {button("z", "↶ Turn left")}
-        {button("x", "↷ Turn right")}
-        {button("q", "Lift up")}
-        {button("e", "Lift down")}
-      </div>
-      <h3>Speed</h3>
-      <div className="speed-options">
-        {["Slow", "Medium", "Fast"].map((name, i) => (
-          <button
-            key={name}
-            disabled={!!active}
-            aria-pressed={speed === i}
-            onClick={() => setSpeed(i)}
-          >
-            {name}
+      <div className="drive-layout">
+        <div className="pad">
+          {button("wa", "↖ NW")}
+          {button("w", "↑ Forward")}
+          {button("wd", "↗ NE")}
+          {button("a", "← Left")}
+          <button className="stop" onClick={release}>
+            Stop movement
           </button>
-        ))}
+          {button("d", "→ Right")}
+          {button("sa", "↙ SW")}
+          {button("s", "↓ Back")}
+          {button("sd", "↘ SE")}
+        </div>
+        <div
+          className="axis-controls"
+          role="group"
+          aria-label="Linear actuator and rotation"
+        >
+          {button("q", "Lift up")}
+          {button("e", "Lift down")}
+          {button("z", "↶ Turn left")}
+          {button("x", "↷ Turn right")}
+        </div>
       </div>
+      <details className="drive-options">
+        <summary>
+          Drive options · {["Slow", "Medium", "Fast"][speed]} ·{" "}
+          {mode === "hold" ? "Hold to drive" : "Tap to latch"}
+        </summary>
+        <p className="hint">
+          Use arrow keys or WASD to drive, and Page Up / Page Down or Q / E for
+          the linear actuator. Leaving this screen or losing focus stops
+          movement.
+        </p>
+        <div className="speed-options">
+          <button
+            aria-pressed={mode === "hold"}
+            onClick={() => {
+              release();
+              setMode("hold");
+            }}
+          >
+            Hold to drive
+          </button>
+          <button
+            aria-pressed={mode === "tap"}
+            onClick={() => {
+              release();
+              setMode("tap");
+            }}
+          >
+            Tap to latch
+          </button>
+        </div>
+        <h3>Speed</h3>
+        <div className="speed-options">
+          {["Slow", "Medium", "Fast"].map((name, i) => (
+            <button
+              key={name}
+              disabled={!!active}
+              aria-pressed={speed === i}
+              onClick={() => setSpeed(i)}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      </details>
       {error && <p role="alert">{error}</p>}
     </div>
   );

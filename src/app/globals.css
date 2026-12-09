@@ -816,3 +816,81 @@ details[open] > .hardware-summary > span:before {
   min-width: 32px;
   padding: 5px;
 }
+
+.action-button {
+  min-height: 56px;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.action-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.action-header .badge {
+  margin-top: 8px;
+}
+.manual-controls {
+  margin-top: 12px;
+}
+.drive-layout {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  gap: 12px;
+}
+.axis-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.axis-controls button {
+  margin: 0;
+  touch-action: none;
+}
+.axis-controls button[aria-pressed="true"] {
+  background: #2563eb;
+  color: white;
+  border-color: #60a5fa;
+}
+.drive-options {
+  margin-top: 12px;
+}
+.drive-options summary {
+  font-size: 13px;
+  color: #cbd5e1;
+}
+@media (max-width: 700px) {
+  .action-header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .drive-layout {
+    grid-template-columns: 1fr;
+  }
+  .axis-controls button {
+    min-height: 48px;
+  }
+}
+@media (max-height: 540px) and (min-width: 701px) {
+  .robot-controls {
+    padding: 16px;
+  }
+  .action-button {
+    min-height: 48px;
+  }
+  .action-header .badge {
+    margin-top: 4px;
+  }
+  .drive-layout button {
+    padding: 8px;
+    font-size: 13px;
+  }
+  .manual-controls {
+    margin-top: 8px;
+  }
+  .drive-options {
+    margin-top: 8px;
+  }
+}

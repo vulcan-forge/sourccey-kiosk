@@ -11,7 +11,7 @@ local IPC and the hardware lock. It starts independently of the UI. Full setup e
 background job after a short delay; this opens cameras and sensors without
 constructing motor devices. It does not gate local touchscreen startup. Local mode initializes
 no cameras or cloud connection. The observation host starts the optional relay independently of motor readiness.
-Explicit workstation enable initializes the motor controller in that same host;
+Explicit action enable initializes the motor controller in that same host;
 viewing works without motor power or calibration. Cloud authentication and retries run outside the motor
 thread and do not delay touchscreen startup. Pairing credentials and calibration
 remain under the existing robot account; the UI only exposes pairing controls.
@@ -25,11 +25,12 @@ Session shutdown stops motion before closing telemetry, relay and devices.
 A systemd restart can resume observation-only viewing, with actions disabled.
 It never restarts motor control. Set `enabled: false` in the trusted
 `/etc/sourccey-kiosk/observations.json` profile to disable automatic viewing.
-**Stop session** closes the entire job and suspends automatic viewing until the
-next service start; **Disable workstation actions** keeps observations running.
+**Stop robot host** under Advanced robot settings closes the entire job and
+suspends automatic viewing until the next service start; the primary
+**Stop actions** button keeps observations running.
 
-In remote mode, the first valid command claims either the existing LAN transport
-or one particular cloud connection. Commands from the other source are ignored
+In the supervised host, the first valid command claims touchscreen control,
+the existing LAN transport, or one particular cloud connection. Commands from the other source are ignored
 and cannot renew its lease. LAN keeps its existing trusted-network LeRobot
 protocol; it does not authenticate individual clients sharing that transport.
 Run one authorized workstation on an isolated robot LAN.
@@ -98,14 +99,18 @@ credentials are retained separately and are not reused by this protocol.
 
 Choose **Connect** on that robot in the app to view observations. No action
 commands or ownership claim are sent by connecting. Explicitly enable
-**Start workstation control** on the kiosk to accept fresh commands through
-that existing connection. Earlier commands are discarded. The runtime polls HTTPS `/api/v1/robot/session/active` outside
+**Start accepting actions** on the kiosk to accept fresh commands through
+that existing connection. Earlier commands are discarded. Touchscreen arrows and lift controls are available
+in the same action session. The first kiosk/LAN/cloud source owns control until
+an explicit stop and start; touchscreen release does not hand control to queued
+workstation commands. Arrow keys/WASD drive the base and Page Up/Page Down or Q/E
+move the lift. The runtime polls HTTPS `/api/v1/robot/session/active` outside
 the motor thread. Device WebSockets authenticate with a Bearer header; browser
 WebSockets use the owning workspace's HttpOnly cookie. URLs contain a session ID
 and role, never a token. All three channels must connect before browser control
 becomes ready. The app sends short-lived manual targets only after a deliberate hold with
 actions enabled; releasing a direction sends zero. Enabling alone sends nothing.
-**Stop robot** disarms actions while retaining observations. A dropped connection or stale telemetry during driving stops control and
+**Stop actions** disarms actions while retaining observations. A dropped connection or stale telemetry during driving stops control and
 requires an explicit new start. Missing passive observations are marked stale.
 
 Observations carry real `robot.status.v1` JSON and the existing binary

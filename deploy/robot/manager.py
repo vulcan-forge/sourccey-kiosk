@@ -61,6 +61,7 @@ class Supervisor:
         self.guard = threading.RLock()
         self.observation_host = False
         self.transition = 0.0
+        self.control_request = None
         self.next_observe = time.monotonic() + 3
         try:
             self.auto_observe = json.loads(Path("/etc/sourccey-kiosk/observations.json").read_text()).get("enabled") is True
@@ -98,8 +99,11 @@ class Supervisor:
                     and 0 <= time.monotonic() - value["at"] < 2
                 ):
                     sample = value
-                    if self.observation_host and value["at"] > self.transition:
-                        enabled = value.get("control", {}).get("actions_enabled", False)
+                    control = value.get("control", {})
+                    if self.observation_host and (
+                        not self.transition or control.get("request_id") == self.control_request
+                    ):
+                        enabled = control.get("actions_enabled", False)
                         actual = "remote" if enabled else "observe"
                         if self.mode != actual:
                             self.mode = actual
@@ -117,6 +121,12 @@ class Supervisor:
             message=self.message,
             sample=sample,
         )
+
+    def request_actions(self, enabled):
+        request_id = secrets.token_hex(16)
+        self.channel.send(json.dumps({"actions": enabled, "request_id": request_id}).encode())
+        self.control_request = request_id
+        self.transition = time.monotonic()
 
     def start(self, mode):
         if self.process:
@@ -165,9 +175,10 @@ class Supervisor:
         self.idle_battery = None
         self.mode = mode
         self.observation_host = mode in ("observe", "remote")
+        self.transition = 0.0
+        self.control_request = None
         if mode == "remote":
-            self.channel.send(json.dumps({"actions": True}).encode())
-            self.transition = time.monotonic()
+            self.request_actions(True)
         self.sequence = -1
         self.session = secrets.token_hex(16)
         self.message = (
@@ -193,8 +204,8 @@ class Supervisor:
             if op == "status":
                 return state
             if op == "disarm" and self.observation_host and self.process:
-                self.channel.send(b'{"actions":false}')
-                self.transition = time.monotonic()
+                self.session = None
+                self.request_actions(False)
                 self.mode = "disarming"
                 self.epoch = secrets.token_hex(16)
                 return {}
@@ -217,20 +228,29 @@ class Supervisor:
                 if request.get("confirmed") is not True:
                     raise ValueError("Confirm this operation.")
                 if op == "remote" and self.mode == "observe" and self.process and not self.transition:
-                    self.channel.send(b'{"actions":true}')
-                    self.transition = time.monotonic()
+                    self.session = secrets.token_hex(16)
+                    self.sequence = -1
+                    self.request_actions(True)
                     self.mode = "remote"
                     self.epoch = secrets.token_hex(16)
                     return {"session": self.session}
                 return {"session": self.start(op)}
             if (
                 op != "drive"
-                or self.mode != "local"
+                or self.mode not in ("local", "remote")
+                or self.stopping
+                or self.transition
                 or not self.session
                 or request.get("session") != self.session
                 or not state["sample"]
             ):
-                raise ValueError("Start local drive again.")
+                raise ValueError("Stop and start actions again to use touchscreen control.")
+            if self.mode == "remote":
+                control = state["sample"].get("control", {})
+                if not control.get("actions_enabled"):
+                    raise ValueError("Actions are not enabled.")
+                if control.get("owner") not in (None, "kiosk"):
+                    raise ValueError("Workstation owns control. Stop and start actions to switch.")
             seq = request["seq"]
             key = request["key"]
             stamp = request["time"]

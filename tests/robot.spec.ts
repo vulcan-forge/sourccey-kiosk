@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
-    let mode = "idle",
+    let mode = sessionStorage.getItem("fixtureMode") ?? "idle",
       hotspot = false,
       savedSSID = "Sourccey",
       savedPassword = "",
@@ -38,6 +38,9 @@ test.beforeEach(async ({ page }) => {
     Object.assign(window, {
       isTauri: true,
       actions,
+      controlOwner: null,
+      liftReady: true,
+      actionsReady: true,
       __TAURI_INTERNALS__: {
         invoke: async (
           _command: string,
@@ -55,10 +58,15 @@ test.beforeEach(async ({ page }) => {
                   mode !== "idle"
                     ? {
                         pid: 42,
-                        control: { actions_enabled: mode === "remote" },
+                        control: {
+                          actions_enabled:
+                            mode === "remote" &&
+                            Reflect.get(window, "actionsReady"),
+                          owner: Reflect.get(window, "controlOwner"),
+                        },
                         capabilities: {
                           base_ready: true,
-                          lift_ready: false,
+                          lift_ready: Reflect.get(window, "liftReady"),
                           arms: {},
                         },
                       }
@@ -66,18 +74,26 @@ test.beforeEach(async ({ page }) => {
               };
             case "observe":
               mode = "observe";
+              sessionStorage.setItem("fixtureMode", mode);
+              Object.assign(window, { controlOwner: null });
               return {};
             case "remote":
               mode = "remote";
-              return {};
+              sessionStorage.setItem("fixtureMode", mode);
+              Object.assign(window, { controlOwner: null });
+              return { session: "fresh" };
             case "disarm":
               mode = "observe";
+              sessionStorage.setItem("fixtureMode", mode);
+              Object.assign(window, { controlOwner: null });
               return {};
             case "local":
               mode = "local";
               return { session: "fresh" };
             case "stop":
               mode = "idle";
+              sessionStorage.setItem("fixtureMode", mode);
+              Object.assign(window, { controlOwner: null });
               return {};
             case "system":
               return {
@@ -141,15 +157,17 @@ test.beforeEach(async ({ page }) => {
     });
   });
 });
-test("local drive needs confirmation, sends release on blur and cannot resume on reload", async ({
+test("one action button enables drive, sends release on blur and keeps observations on stop", async ({
   page,
 }) => {
   await page.goto("/robot/");
-  await page.getByText("Start local drive").click();
-  await page.getByText("Confirm", { exact: true }).click();
+  await page
+    .getByRole("button", { name: "Start accepting actions", exact: true })
+    .click();
   const forward = page.getByRole("button", { name: /Forward/ });
   await expect(forward).toBeEnabled();
-  await expect(page.getByText("Lift up")).toBeDisabled();
+  await expect(page.getByText("Lift up")).toBeEnabled();
+  await page.getByText("Advanced robot settings", { exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Full calibration" }),
   ).toBeDisabled();
@@ -165,10 +183,12 @@ test("local drive needs confirmation, sends release on blur and cannot resume on
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   await expect.poll(async () => (await keys()).at(-1)).toBe("");
   await page.mouse.up();
-  await page.getByText("Stop session").click();
+  await page.getByRole("button", { name: "Stop actions", exact: true }).click();
   await expect(forward).toHaveCount(0);
   await page.reload();
-  await expect(page.getByText("Start local drive")).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Start accepting actions", exact: true }),
+  ).toBeEnabled();
   await expect(forward).toHaveCount(0);
 });
 test("touch keyboard edits a network password without persisting it", async ({
@@ -191,7 +211,10 @@ test("touch keyboard edits a network password without persisting it", async ({
 test("offline controls stay disabled", async ({ page }) => {
   await page.addInitScript(() => Object.assign(window, { isTauri: false }));
   await page.goto("/robot/");
-  await expect(page.getByText("Start local drive")).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Start accepting actions", exact: true }),
+  ).toBeDisabled();
+  await page.getByText("Advanced robot settings", { exact: true }).click();
   await expect(page.getByText("Full calibration")).toBeDisabled();
 });
 
@@ -216,41 +239,102 @@ test("Vulcan pairing submits the app code only through native IPC and clears the
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
 });
 
-test("observation viewing and workstation action enable are separate kiosk operations", async ({
+test("one button enables actions and stops without shutting down observations", async ({
+  page,
+}) => {
+  await page.goto("/robot/");
+  await page.getByText("Advanced robot settings", { exact: true }).click();
+  await page
+    .getByRole("button", { name: "Start observations only", exact: true })
+    .click();
+  await expect(
+    page.getByText("Observations are available.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /Forward/ })).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Start accepting actions", exact: true })
+    .click();
+  await expect(page.getByRole("button", { name: /Forward/ })).toBeEnabled();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "Stop actions", exact: true }).click();
+  await expect(
+    page.getByText("Observations are available.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /Forward/ })).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      (Reflect.get(window, "actions") as { op: string }[]).some(
+        (a) => a.op === "stop" || a.op === "local" || a.op === "drive",
+      ),
+    ),
+  ).toBe(false);
+});
+
+test("arrow keys and lift keys stop on release, and unavailable axes stay disabled", async ({
   page,
 }) => {
   await page.goto("/robot/");
   await page
-    .getByRole("button", { name: "Start observations", exact: true })
+    .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
-  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Forward/ })).toBeEnabled();
+  const latest = () =>
+    page.evaluate(
+      () =>
+        (Reflect.get(window, "actions") as { op: string; key: string }[])
+          .filter((a) => a.op === "drive")
+          .at(-1)?.key,
+    );
+  await page.keyboard.down("ArrowUp");
+  await expect.poll(latest).toBe("w");
+  await page.keyboard.down("ArrowLeft");
+  await expect.poll(latest).toBe("wa");
+  await page.keyboard.up("ArrowLeft");
+  await page.keyboard.up("ArrowUp");
+  await expect.poll(latest).toBe("");
+  for (const [key, command] of [
+    ["PageUp", "q"],
+    ["PageDown", "e"],
+  ]) {
+    await page.keyboard.down(key);
+    await expect.poll(latest).toBe(command);
+    await page.keyboard.up(key);
+    await expect.poll(latest).toBe("");
+  }
+  await page.evaluate(() => Object.assign(window, { liftReady: false }));
   await expect(
-    page.getByText("Observations are available. Motor actions are disabled."),
+    page.getByRole("button", { name: "Lift up", exact: true }),
+  ).toBeDisabled();
+  await page.keyboard.press("PageUp");
+  await expect.poll(latest).toBe("");
+});
+
+test("workstation ownership hides manual input until an explicit stop and start", async ({
+  page,
+}) => {
+  await page.goto("/robot/");
+  await page
+    .getByRole("button", { name: "Start accepting actions", exact: true })
+    .click();
+  await expect(page.getByRole("button", { name: /Forward/ })).toBeEnabled();
+  await page.evaluate(() => Object.assign(window, { controlOwner: "cloud" }));
+  await expect(
+    page.getByText("The workstation owns this session.", { exact: false }),
   ).toBeVisible();
+  await expect(page.getByRole("button", { name: /Forward/ })).toHaveCount(0);
+  await page.keyboard.press("ArrowUp");
   expect(
     await page.evaluate(() =>
       (Reflect.get(window, "actions") as { op: string }[]).some(
-        (a) => a.op === "remote" || a.op === "drive",
+        (a) => a.op === "drive",
       ),
     ),
   ).toBe(false);
+  await page.getByRole("button", { name: "Stop actions", exact: true }).click();
   await page
-    .getByRole("button", { name: "Start workstation control", exact: true })
+    .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
-  await page.getByRole("button", { name: "Confirm", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Disable workstation actions", exact: true })
-    .click();
-  await expect(
-    page.getByText("Observations are available. Motor actions are disabled."),
-  ).toBeVisible();
-  expect(
-    await page.evaluate(() =>
-      (Reflect.get(window, "actions") as { op: string }[]).some(
-        (a) => a.op === "stop" || a.op === "drive",
-      ),
-    ),
-  ).toBe(false);
+  await expect(page.getByRole("button", { name: /Forward/ })).toBeEnabled();
 });
 
 test("tap and diagonal manual controls stop on focus loss and never resume after a reload", async ({
@@ -258,9 +342,11 @@ test("tap and diagonal manual controls stop on focus loss and never resume after
 }) => {
   await page.goto("/robot/");
   await page
-    .getByRole("button", { name: "Start local drive", exact: true })
+    .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
-  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await page
+    .getByText("Drive options · Slow · Hold to drive", { exact: true })
+    .click();
   await page.getByRole("button", { name: "Tap to latch", exact: true }).click();
   await page.getByRole("button", { name: "↖ NW", exact: true }).click();
   const latest = () =>
@@ -300,7 +386,7 @@ test("tap and diagonal manual controls stop on focus loss and never resume after
   await expect.poll(latest).toBe("");
   await page.reload();
   await expect(
-    page.getByRole("button", { name: "Start local drive", exact: true }),
+    page.getByRole("button", { name: "Stop actions", exact: true }),
   ).toBeEnabled();
   await expect(
     page.getByRole("button", { name: "↖ NW", exact: true }),
@@ -431,4 +517,53 @@ test("the touch keyboard works inside the header network dialog", async ({
   );
   expect(join).toMatchObject({ name: "Workshop", password: "ac" });
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
+});
+
+test("enabling actions keeps Stop available and waits for actual hardware readiness", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, { actionsReady: false }),
+  );
+  await page.goto("/robot/");
+  await page
+    .getByRole("button", { name: "Start accepting actions", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Stop actions", exact: true }),
+  ).toBeEnabled();
+  await expect(page.getByRole("button", { name: /Forward/ })).toHaveCount(0);
+  await page.keyboard.press("ArrowUp");
+  expect(
+    await page.evaluate(() =>
+      (Reflect.get(window, "actions") as { op: string }[]).some(
+        (a) => a.op === "drive",
+      ),
+    ),
+  ).toBe(false);
+  await page.getByRole("button", { name: "Stop actions", exact: true }).click();
+  await expect(
+    page.getByText("Observations are available.", { exact: true }),
+  ).toBeVisible();
+});
+
+test("base and lift controls fit the Pi touchscreen without scrolling", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 480 });
+  await page.goto("/robot/");
+  await page
+    .getByRole("button", { name: "Start accepting actions", exact: true })
+    .click();
+  for (const name of [
+    "Stop actions",
+    "↑ Forward",
+    "↓ Back",
+    "Lift up",
+    "Lift down",
+  ]) {
+    await expect(
+      page.getByRole("button", { name, exact: true }),
+    ).toBeInViewport();
+  }
 });

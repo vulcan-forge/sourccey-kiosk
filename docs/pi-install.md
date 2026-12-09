@@ -110,8 +110,8 @@ log is also available at `/var/log/sourccey-host/runtime.log`.
    applies packaged ranges. Full calibration physically moves the arms and lift.
    Support the arms before releasing torque.
 3. In a controlled test area, verify local direction, release, loss of focus,
-   UI termination, command timeout and stop. A new UI must explicitly restart
-   a local session. Verify that a stopped session stays stopped after reboot.
+   UI termination, command timeout and stop. A new UI must explicitly stop and
+   start actions before touchscreen driving. Verify that a stopped session stays stopped after reboot.
 4. Test LAN discovery, workstation control, all five cameras and required
    sensors. Workstation mode exposes the upstream network protocol on the LAN.
    Use a trusted isolated robot network. Test the actual workstation client's
@@ -123,12 +123,13 @@ log is also available at `/var/log/sourccey-host/runtime.log`.
 
 The system service starts observations in the background after a short delay;
 motor devices remain closed until control is explicitly enabled. Stop the
-observation session before maintenance, local driving or calibration. It serializes hardware jobs and samples battery
+observation host under Advanced robot settings before maintenance or calibration. It serializes hardware jobs and samples battery
 while idle. Hardware sessions run the pinned package's shared `sourccey-host` entry point.
-The kiosk contains no device/control loop or WebSocket implementation. Local drive skips camera
-initialization. Viewing opens cameras without motor initialization. Enabling workstation
-actions keeps the same observation connections.
-Both modes disable the added robot-side startup ramp. Local drive reuses the
+The kiosk contains no device/control loop or WebSocket implementation. Viewing
+opens cameras without motor initialization. Enabling actions adds motor control
+and touchscreen driving to that same observation host. Standalone local mode
+remains available for diagnostics without cameras. Both paths disable the added
+robot-side startup ramp. Touchscreen drive reuses the
 desktop's keyboard mapper: it starts at the requested speed from rest and keeps
 the existing forward/backward and strafe slew while moving. Direction changes
 preserve both axes' smoothing state. Release and command expiry still stop the
@@ -179,7 +180,10 @@ not record audio or guess a microphone when several capture devices exist.
 A non-USB microphone may require a device-specific overlay. The audited
 computer-setup repo does not specify one.
 
-Local drive intentionally leaves cameras unopened. Start workstation mode to
+The Robot page uses one **Start accepting actions / Stop actions** button.
+Touchscreen arrows and lift controls share the observation host with workstation
+control. Stopping actions keeps observations running. Standalone local mode
+leaves cameras unopened; use the supervised observation host to
 verify frames from all five cameras and fresh LiDAR telemetry. The setup does
 not run the old repo's development environment installers or recreate its
 6 GB swap file. Use `--ui-only` for an ordinary kiosk reinstall that should
