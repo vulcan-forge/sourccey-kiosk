@@ -48,6 +48,29 @@ Local release and expired presses still stop immediately. A delayed renewal
 cannot reactivate an expired press. The desktop X/Y slew, speed levels, mixer
 and motor driver remain unchanged; no additional startup ramp is enabled.
 
+## Observation workers
+
+The pinned Sourccey runtime processes JPEG encoding and Protobuf/JSON observation
+serialization in separate bounded workers. The hardware thread hands off snapshots
+and keeps sole ownership of motor access, slew, command arbitration and stops.
+Each worker keeps one in-flight job and one replaceable pending snapshot. ZMQ
+sockets stay on the host thread; LAN and cloud receive the same encoded packet.
+
+Slow JPEG encoding does not prevent fresh joint/control observations. Video can
+be omitted while an encoder is busy, fails, or produces an oversized frame.
+`telemetry.video` reports per-camera encoded-frame health, age and
+`frame_received_at_host_ms` (raw-frame receipt at the host, not exposure time).
+Frames and completed state packets older than 500 ms are dropped. The original
+host sample timestamp is preserved, and old action-generation results are ignored
+after disarming or changing control ownership. Encoder and serialization errors
+appear in service logs and `telemetry.observations`.
+
+This change retains the 30 Hz control cadence, wheel mapper, transport formats and
+watchdogs. Serial reads and camera snapshot retrieval still run on the hardware
+thread. Actual Pi latency and boot times need hardware measurement. Full setup
+or the bundled runtime repair installs the pinned package; a UI-only update
+does not replace the Python runtime.
+
 ## Cloud command contract
 
 The WebSocket adapter runs in the Sourccey package and forwards only to the

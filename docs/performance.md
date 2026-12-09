@@ -69,3 +69,18 @@ display configuration, cooling, and power supply so comparisons are meaningful.
 Any budget increase should explain the user-facing feature, raw/gzip cost, and
 measured effect on the Pi. Asset budgets cannot detect every CPU, GPU, or memory
 regression, so test the native release on the target hardware too.
+
+## Encoding isolation regression
+
+The shared Sourccey host now performs JPEG encoding and observation serialization
+in two independent workers with bounded, replaceable pending snapshots. A stalled
+JPEG encoder can leave video unavailable while fresh motor/control state continues
+to publish. Tests deliberately block each worker while checking host steering,
+release, expired-press rejection and remote watchdog stops. Frame ages remain tied
+to raw-frame receipt time, and stale/oversized video is omitted.
+
+These are concurrency regression checks on simulated hardware, not Pi latency
+measurements. The control cadence stays at 30 Hz and serial reads/camera snapshot
+retrieval remain on the hardware thread. On the Pi, compare command-to-motor-write
+and release-to-stop distributions with all five cameras active before claiming a
+latency improvement. Keep CPU, memory and video freshness in that comparison.
