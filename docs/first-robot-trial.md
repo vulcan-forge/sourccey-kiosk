@@ -1,7 +1,7 @@
 # First robot trial
 
 Prepare a signed ARM64 prerelease before switching the robot from Sourccey
-Desktop. The first candidate is `v0.0.1-rc.1`, containing the three-minute idle
+Desktop. The first candidate is `v0.0.1-rc.2`, containing the three-minute idle
 screen and Sourccey runtime 0.2.16 (`024837be6780a8723e368f04b9afba2407dfd86d`).
 The LeRobot Vulcan pin remains `56d1c5b1829bb3f06e719f1bd80441bb117de77d`.
 The local amd64 Debian package is for workstation validation; do not install it
@@ -37,15 +37,15 @@ From a trusted development checkout with GitHub CLI repository access:
 
 ```sh
 bun run release:preflight
-git tag v0.0.1-rc.1
-git push origin v0.0.1-rc.1
+git tag v0.0.1-rc.2
+git push origin v0.0.1-rc.2
 ```
 
 These are preparation instructions, not confirmation that the tag was pushed.
 The release workflow is tag-only. It validates, builds on native ARM64 using the
 Debian 12 library baseline, tests the native code, signs and uploads to:
 
-`updater/sourccey-kiosk/v0.0.1-rc.1/`
+`updater/sourccey-kiosk/v0.0.1-rc.2/`
 
 It also publishes the GitHub prerelease. A prerelease does not advance the
 stable `latest.json` feed. Check the completed workflow, signature, manifest
@@ -75,7 +75,7 @@ a trusted kiosk checkout on the Pi:
 
 ```sh
 python3 setup/setup.py --preflight
-python3 setup/setup.py --tag v0.0.1-rc.1 --public-key ~/sourccey-kiosk-update-public.pem
+python3 setup/setup.py --tag v0.0.1-rc.2 --public-key ~/sourccey-kiosk-update-public.pem
 ```
 
 Use full setup for this migration. `--update` and `--ui-only` leave the Python

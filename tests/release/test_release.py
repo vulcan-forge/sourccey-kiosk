@@ -36,7 +36,7 @@ class ReleaseTests(ReleaseFixture):
             self.private,
             self.key,
         )
-        verified = updater.read_manifest(output, self.key)
+        verified = updater.read_manifest(output, self.key, stable=False)
         self.assertTrue(updater.verify_package(output, verified).exists())
 
     def test_mismatched_public_key_stops_publication(self):
