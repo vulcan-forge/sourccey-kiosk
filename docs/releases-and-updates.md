@@ -218,6 +218,11 @@ old discovery therefore selects its matching old signature; installed-version
 checks still prevent automatic downgrades. Interrupted promotion can be retried
 without trusting a mismatched mutable signature.
 
+A newly created GitHub draft can take a moment to appear in the release listing.
+The publisher retries that metadata read with up to 15 seconds of total backoff,
+without creating another draft or relaxing asset verification. If it remains
+invisible, retry only the failed publish job using the existing signed artifact.
+
 A failed upload/readback or GitHub mirror leaves stable discovery unchanged.
 Rerun failed jobs while the same signed artifact is retained (14 days). Matching
 published bytes are reused; different bytes require a new tag. If the final

@@ -6,6 +6,7 @@ import hashlib
 import json
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import release
@@ -60,7 +61,7 @@ def same_file(left, right):
         )
 
 
-def mirror(bundle, key, tag, *, runner=run):
+def mirror(bundle, key, tag, *, runner=run, pause=time.sleep):
     manifest = release.verify_bundle(bundle, key, tag=tag)
     names = release.asset_names(manifest)
     expected = set(names)
@@ -83,9 +84,19 @@ def mirror(bundle, key, tag, *, runner=run):
                 *(["--prerelease"] if prerelease else []),
             ],
         )
-        current = view(runner, tag)
+        # Creation can succeed before GitHub's release listing exposes the
+        # draft. Retry only this read; never create a second draft or overwrite
+        # published assets while waiting for metadata to become visible.
+        for delay in (0, 1, 2, 4, 8):
+            if delay:
+                pause(delay)
+            current = view(runner, tag)
+            if current is not None:
+                break
         if current is None:
-            raise ValueError("Draft release was not created.")
+            raise ValueError(
+                "Draft was created but is not visible yet. Retry the publish job; no rebuild is needed."
+            )
     assets = {asset["name"] for asset in current["assets"]}
     if current["tag_name"] != tag or current["prerelease"] != prerelease:
         raise ValueError("GitHub release metadata differs from the requested tag.")

@@ -352,6 +352,48 @@ class Publication(ReleaseFixture):
             github.mirror(folder, self.key, "v0.1.1", runner=client)
         self.assertFalse(any("upload" in call for call in client.calls))
 
+    def test_new_draft_visibility_delay_does_not_create_another_release(self):
+        folder, client, pauses = self.public_bundle(), GitHub(), []
+        hidden_reads = 0
+
+        def delayed(args):
+            nonlocal hidden_reads
+            result = client(args)
+            if "--slurp" in args and client.exists and hidden_reads < 2:
+                hidden_reads += 1
+                result.stdout = "[[]]"
+            return result
+
+        result = github.mirror(
+            folder, self.key, "v0.1.1", runner=delayed, pause=pauses.append
+        )
+        self.assertEqual(result["state"], "published")
+        self.assertEqual(len(pauses), 2)
+        self.assertEqual(sum("create" in call for call in client.calls), 1)
+        self.assertFalse(client.draft)
+
+    def test_missing_new_draft_is_bounded_and_keeps_assets_unpublished(self):
+        folder, client, pauses = self.public_bundle(), GitHub(), []
+
+        def invisible(args):
+            result = client(args)
+            if "--slurp" in args:
+                result.stdout = "[[]]"
+            return result
+
+        with self.assertRaisesRegex(ValueError, "created but is not visible"):
+            github.mirror(
+                folder, self.key, "v0.1.1", runner=invisible, pause=pauses.append
+            )
+        self.assertLessEqual(sum(pauses), 15)
+        self.assertTrue(pauses)
+        self.assertEqual(sum("create" in call for call in client.calls), 1)
+        self.assertFalse(
+            any("upload" in call or "edit" in call for call in client.calls)
+        )
+        self.assertTrue(client.draft)
+        self.assertEqual(client.assets, {})
+
     def test_existing_draft_is_found_on_a_later_release_page_without_recreation(self):
         folder, client = self.public_bundle(), GitHub()
         client.exists, client.tag = True, "v0.1.1"
