@@ -18,6 +18,10 @@ def archive(bundle, folder, key, latest=False):
     updater.verify_package(bundle, manifest)
     tag = "v" + manifest["version"]
     files = ["update.json", "update.sig", manifest["package"]["file"]]
+    # Preserve complete modern bundles while retaining legacy archive support.
+    for name in ("update-public.pem", "SHA256SUMS"):
+        if (bundle / name).is_file():
+            files.append(name)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / tag
     if target.exists():

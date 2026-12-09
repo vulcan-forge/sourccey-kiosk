@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -77,8 +78,82 @@ def validate(tag: str, root: Path = ROOT) -> str:
     return version
 
 
+def asset_names(manifest):
+    return [
+        manifest["package"]["file"],
+        "update-public.pem",
+        "SHA256SUMS",
+        "update.sig",
+        "update.json",
+    ]
+
+
+def checksums(folder, manifest):
+    names = [
+        manifest["package"]["file"],
+        "update-public.pem",
+        "update.sig",
+        "update.json",
+    ]
+    lines = []
+    for name in sorted(names):
+        with (folder / name).open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        lines.append(f"{digest}  {name}\n")
+    return "".join(lines)
+
+
+def public_key_der(path):
+    return subprocess.run(
+        ["openssl", "pkey", "-pubin", "-in", str(path), "-outform", "DER"],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    ).stdout
+
+
+def verify_bundle(folder, key, *, tag=None):
+    entries = list(folder.iterdir())
+    if any(path.is_symlink() or not path.is_file() for path in entries):
+        raise ValueError("Release assets must be regular files.")
+    manifest = updater.read_manifest(folder, key, stable=False)
+    updater.verify_package(folder, manifest)
+    if tag is not None and tag != "v" + manifest["version"]:
+        raise ValueError("Signed version differs from the publishing tag.")
+    expected = set(asset_names(manifest))
+    if {path.name for path in folder.iterdir()} != expected:
+        raise ValueError(
+            "Release directory must contain exactly the five public assets."
+        )
+    public_file = folder / "update-public.pem"
+    canonical_public = subprocess.run(
+        ["openssl", "pkey", "-pubin", "-in", str(public_file), "-pubout"],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    ).stdout
+    if (
+        public_file.read_bytes().replace(b"\r\n", b"\n").strip()
+        != canonical_public.strip()
+    ):
+        raise ValueError(
+            "Bundled key must contain only the public PEM, without extra material."
+        )
+    if public_key_der(folder / "update-public.pem") != public_key_der(key):
+        raise ValueError("Bundled public key does not match the trusted release key.")
+    if (folder / "SHA256SUMS").read_text() != checksums(folder, manifest):
+        raise ValueError("Release checksums differ from the verified assets.")
+    return manifest
+
+
 def bundle(
-    tag: str, package: Path, output: Path, private_key: Path, public_key: Path
+    tag: str,
+    package: Path,
+    output: Path,
+    private_key: Path,
+    public_key: Path,
+    *,
+    source_commit: str | None = None,
 ) -> Path:
     version = validate(tag)
     if output.exists() and any(output.iterdir()):
@@ -90,8 +165,23 @@ def bundle(
     deb_version = updater.run(
         ["dpkg-deb", "--field", str(destination), "Version"]
     ).stdout.strip()
+    source_commit = (
+        source_commit
+        or subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+    )
+    if not re.fullmatch(r"[a-f0-9]{40}", source_commit):
+        raise ValueError("Invalid source commit.")
+    runtime = json.loads((ROOT / "deploy/robot/runtime.json").read_text())
+    if set(runtime) != {"lerobot-vulcan", "lerobot-robot-sourccey"} or any(
+        not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{40}", value)
+        for value in runtime.values()
+    ):
+        raise ValueError("Invalid bundled runtime pins.")
     manifest = {
         "schema": 1,
+        "source": {"commit": source_commit, "runtime": runtime},
         "repository": updater.REPOSITORY,
         "version": version,
         "platform": "linux-arm64",
@@ -124,6 +214,8 @@ def bundle(
     updater.verify_package(output, verified)
     verify_payload(destination)
     shutil.copyfile(public_key, output / "update-public.pem")
+    (output / "SHA256SUMS").write_text(checksums(output, verified))
+    verify_bundle(output, public_key, tag=tag)
     return output
 
 
@@ -166,15 +258,31 @@ def main() -> None:
     prepare.add_argument("--output", type=Path, required=True)
     prepare.add_argument("--private-key", type=Path, required=True)
     prepare.add_argument("--public-key", type=Path, required=True)
+    prepare.add_argument("--source-commit")
+    verify = sub.add_parser("verify")
+    verify.add_argument("--bundle", type=Path, required=True)
+    verify.add_argument("--public-key", type=Path, required=True)
+    verify.add_argument("--tag")
     args = parser.parse_args()
     if args.operation == "validate":
         print(validate(args.tag))
     elif args.operation == "keygen":
         keygen(args.directory)
+    elif args.operation == "verify":
+        print(
+            json.dumps(
+                verify_bundle(args.bundle, args.public_key, tag=args.tag), indent=2
+            )
+        )
     else:
         print(
             bundle(
-                args.tag, args.package, args.output, args.private_key, args.public_key
+                args.tag,
+                args.package,
+                args.output,
+                args.private_key,
+                args.public_key,
+                source_commit=args.source_commit,
             )
         )
 

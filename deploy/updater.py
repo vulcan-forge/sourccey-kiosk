@@ -147,6 +147,32 @@ def manifest_urls(tag=None, base=None):
     return root + "update.json", root + "update.sig"
 
 
+def discovery_version(data: bytes) -> str:
+    """Use untrusted discovery metadata only to locate an immutable signature."""
+    if len(data) > 65536:
+        raise UpdateError("Discovery manifest exceeds the size limit.")
+    try:
+        value = json.loads(data)
+        version = value["version"]
+        if not isinstance(version, str):
+            raise ValueError("Invalid version")
+        version_tuple(version)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise UpdateError("Invalid stable discovery manifest.") from exc
+    return version
+
+
+def resolved_signature_url(folder: Path, tag, base) -> str:
+    # latest.json is the commit point. Its signature is fetched from the already
+    # verified immutable tag folder, so a two-object latest.sig/json switch or
+    # mixed caches cannot select an unrelated signature. No package URL is used
+    # until read_manifest has authenticated and validated the entire manifest.
+    if base and tag is None:
+        version = discovery_version((folder / "update.json").read_bytes())
+        return release_prefix("v" + version, base) + "update.sig"
+    return manifest_urls(tag, base)[1]
+
+
 def run(args: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(
         args,
@@ -376,6 +402,8 @@ class Updater:
                             "The requested release was not found."
                         ) from exc
                     return None
+                if bundle is None:
+                    signature_url = resolved_signature_url(folder, tag, base)
                 fetch(signature_url, folder / "update.sig", 64)
                 manifest = read_manifest(folder, self.key, stable=stable)
                 if tag and manifest["version"] != tag[1:]:

@@ -23,7 +23,8 @@ An Ed25519 signature authenticates the manifest. All assets are uploaded to a
 draft GitHub Release before publication. Retrying can replace draft assets but
 cannot overwrite an already published version. Never move/reuse published tags.
 
-Stable tags become normal/latest releases. Prerelease tags, such as
+Stable tags become normal releases; the newest stable version becomes latest.
+Prerelease tags, such as
 `v0.1.1-rc.1`, never become the automatic update feed. Actual Raspberry Pi OS
 Bookworm/Trixie hardware validation is required before customer rollout; an
 x86-64 workstation build cannot establish ARM64 or Pi compatibility.
@@ -62,25 +63,137 @@ explicit trust migration.
 
 ## Make a release
 
-Start with a prerelease for a test Pi:
+After reviewing and pushing `main`, run `bun run release:preflight` with GitHub
+CLI repository access. Do not regenerate complete existing credentials. Tag the
+reviewed commit and push the tag; CI stamps the four application version files
+from it. No local version bump or local application build is required.
+
+Start the first Pi trial with an explicit prerelease:
 
 ```sh
-bun run release:version 0.1.1-rc.1
-bun run format
-bun run check
-git add .
-git commit -m "Prepare kiosk 0.1.1-rc.1"
-git tag v0.1.1-rc.1
-git push origin main v0.1.1-rc.1
+git tag v0.0.1-rc.1
+git push origin v0.0.1-rc.1
 ```
 
-After testing, repeat with `0.1.1` and `v0.1.1`. The foundation is currently
-0.1.0 and may alternatively be released as v0.1.0 once signing and Pi validation
-are ready. Commits alone never distribute customer updates.
+After Pi validation, a new stable tag advances the stable feed automatically:
 
-Each release contains `sourccey-kiosk_<version>_arm64.deb`, `update.json`,
-`update.sig`, and `update-public.pem`. The public key is included for comparison
-by administrators who already have a trusted copy.
+```sh
+git tag v0.0.1
+git push origin v0.0.1
+```
+
+These examples are instructions, not confirmation that either tag has been
+created. Tags must select a commit already on `main`. Branch pushes do not run
+this workflow. Never move or reuse a published tag; fix a failed candidate with
+a new version when its published bytes would change.
+
+## Publication architecture
+
+```mermaid
+flowchart LR
+  Tag[Push v* tag] --> Validate[Validate source, stamp version, test frontend]
+  Validate --> ARM[Reuse static export; build and test native ARM64]
+  ARM --> Sign[Sign manifest and seal five public assets]
+  Sign --> Stage[Upload immutable DigitalOcean tag folder; verify readback]
+  Stage --> Mirror[Publish or verify identical GitHub release]
+  Mirror --> Stable{Stable tag?}
+  Stable -->|yes| Latest[Verify again; promote latest.json last]
+  Stable -->|no| Keep[Keep stable feed unchanged]
+  Latest --> Label[Align GitHub latest label]
+```
+
+The ARM job uses the frontend export already built and browser-tested by the
+validation job. It compiles Tauri natively on ARM64 with the Debian 12 library
+baseline, Rust/Bun lockfiles and compiler caches. Headless native tests verify
+display brightness recovery before signing. Private signing material exists only
+in temporary files during signing and is removed afterward.
+
+The signed `update.json` records the version, platform, package SHA-256/size,
+source commit and exact LeRobot/Sourccey runtime pins. The publisher verifies those
+against the tag checkout and the independently configured public-key variable.
+Every version folder and GitHub mirror contains exactly five public files:
+
+- `sourccey-kiosk_<version>_arm64.deb`
+- `update.json`
+- `update.sig`
+- `update-public.pem`
+- `SHA256SUMS`
+
+The checksum list is a manual verification aid; the signed manifest and an
+independently trusted public key remain the installation authority. Extra files,
+including accidental private keys, stop publication. The uploaded public key is
+for comparison, not automatic trust bootstrap.
+
+All DigitalOcean writes are restricted to the kiosk prefix:
+
+```text
+sourccey/
+└── updater/sourccey-kiosk/
+    ├── layout.json
+    ├── latest.json
+    ├── latest.sig
+    ├── v0.0.1/
+    │   ├── sourccey-kiosk_0.0.1_arm64.deb
+    │   ├── update.json
+    │   ├── update.sig
+    │   ├── update-public.pem
+    │   └── SHA256SUMS
+    └── v0.0.1-rc.1/
+        └── same five version-specific files
+```
+
+Older versions are retained. The desktop updater and its own latest files remain
+outside this prefix. `layout.json` is descriptive metadata, not a trusted update
+manifest. It is refreshed automatically from `deploy/release-storage.json`.
+
+## Latest promotion, failures and retries
+
+The publisher compares every existing version object by size/SHA-256 before any
+upload, refuses conflicting bytes, uploads the version manifest last and reads
+all objects back. It publishes/verifies the GitHub mirror before advancing stable
+discovery. Published GitHub assets are downloaded and compared on retries; they
+are never clobbered. Only draft assets may be replaced with the verified bundle.
+
+One queued publisher runs at a time. `queue: max` prevents rapid tag pushes from
+replacing a pending publisher. Builds can finish out of order, so stable promotion
+also compares signed semantic versions. An older build cannot move DigitalOcean
+or the GitHub latest label backward. Prereleases retain their tag folder and
+GitHub prerelease without changing stable discovery.
+
+Two independent object writes cannot switch `latest.sig` and `latest.json`
+atomically. The publisher writes/verifies the compatibility signature first and
+**commits discovery by writing `latest.json` last**. Setup and the updater read
+its version solely to select the fixed immutable `v<version>/update.sig` URL,
+then authenticate the entire manifest before using package metadata. They do
+not depend on the mutable `latest.sig` being from the same generation. Cached
+old discovery therefore selects its matching old signature; installed-version
+checks still prevent automatic downgrades. Interrupted promotion can be retried
+without trusting a mismatched mutable signature.
+
+A failed upload/readback or GitHub mirror leaves stable discovery unchanged.
+Rerun failed jobs while the same signed artifact is retained (14 days). Matching
+published bytes are reused; different bytes require a new tag. If the final
+GitHub label update fails after a successful promotion, retry verifies both
+stores and repairs the label. Never run independent manual publishers
+concurrently: DigitalOcean documents partial S3 compatibility and does not list
+conditional `PutObject` headers. Production serialization is enforced by this
+workflow, not an assumed S3 conditional-write guarantee. See
+[Spaces API support](https://docs.digitalocean.com/reference/api/spaces/) and
+[GitHub concurrency queues](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
+
+To inspect a downloaded signed ARM64 bundle without publishing or credentials:
+
+```sh
+python3 scripts/release/release.py verify --bundle dist/release \
+  --public-key .local/release-signing/update-public.pem --tag v0.0.1
+python3 scripts/release/publish-spaces.py --bundle dist/release \
+  --public-key .local/release-signing/update-public.pem --tag v0.0.1 --latest --dry-run
+```
+
+The dry run verifies all files and prints the possible object writes. It neither
+loads boto3 nor contacts GitHub/DigitalOcean. Actual tag/ARM64/Spaces publication
+still needs its first end-to-end CI run; simulated storage tests and an amd64
+workstation build cannot establish Pi compatibility.
 
 ## Provision a Pi once
 
@@ -183,7 +296,8 @@ stage the current latest again after a rollback, but installation is explicit.
 
 Kiosk release discovery uses
 `https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk/latest.json`
-and its `latest.sig`. These are separate from the desktop updater. The first
+and the matching immutable version signature. `latest.sig` is retained for
+compatibility. These are separate from the desktop updater. The first
 signed release creates them. Until then checks report no published release.
 
 Configure GitHub secrets `SPACES_ACCESS_KEY_ID` and `SPACES_SECRET_ACCESS_KEY`
@@ -214,8 +328,8 @@ git push origin v0.0.1
 
 The workflow validates the application, builds natively on the GitHub ARM64
 runner using Debian 12 libraries and compiler caches, signs the release,
-verifies the uploaded version folder in Spaces, advances the kiosk latest
-manifest for stable tags, and publishes the GitHub Release mirror. Prereleases
+verifies the uploaded version folder in Spaces, publishes the GitHub Release
+mirror, then advances the kiosk latest manifest for newer stable tags. Prereleases
 retain their version folder without changing the stable latest manifest.
 No local application build is necessary when pushing a tag.
 

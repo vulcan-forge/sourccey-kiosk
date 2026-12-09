@@ -17,6 +17,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a main-branch source commit
+        shell: bash
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - name: Require release signing configuration
         env:
           HAS_PRIVATE_KEY: ${{ secrets.KIOSK_UPDATE_PRIVATE_KEY != '' }}
@@ -43,6 +49,13 @@ jobs:
       - run: bun run check
       - run: bunx playwright install --with-deps chromium
       - run: bun run test:browser
+      - name: Keep the tested static frontend for native ARM64 packaging
+        uses: actions/upload-artifact@v4
+        with:
+          name: validated-static-export
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
 
   arm64:
     needs: validate
@@ -57,6 +70,8 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git python3 openssl build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev patchelf
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Stamp application versions from the pushed tag
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -73,7 +88,11 @@ jobs:
           shared-key: bookworm-arm64-release
       - run: bun install --frozen-lockfile
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-      - run: bun run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-static-export
+          path: out
+      - run: bun run check:performance
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Test native display brightness and recovery without a GUI
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
@@ -101,7 +120,7 @@ jobs:
           printf '%s\n' "$SIGNING_PUBLIC_KEY" > "$signing_dir/public.pem"
           packages=(src-tauri/target/release/bundle/deb/*_arm64.deb)
           test "${#packages[@]}" -eq 1 && test -f "${packages[0]}"
-          python3 scripts/release/release.py bundle --tag "$RELEASE_TAG" --package "${packages[0]}" --output dist/release --private-key "$signing_dir/private.pem" --public-key "$signing_dir/public.pem"
+          python3 scripts/release/release.py bundle --tag "$RELEASE_TAG" --package "${packages[0]}" --output dist/release --private-key "$signing_dir/private.pem" --public-key "$signing_dir/public.pem" --source-commit "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: signed-arm64-release
@@ -113,17 +132,39 @@ jobs:
     concurrency:
       group: sourccey-kiosk-storage-publish
       cancel-in-progress: false
+      queue: max
     needs: arm64
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: signed-arm64-release
           path: release
-      - name: Publish the kiosk Spaces prefix
+      - name: Verify all public assets against the configured signing key
+        env:
+          SIGNING_PUBLIC_KEY: ${{ vars.KIOSK_UPDATE_PUBLIC_KEY }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SIGNING_PUBLIC_KEY"
+          printf '%s\n' "$SIGNING_PUBLIC_KEY" > "$RUNNER_TEMP/kiosk-update-public.pem"
+          python3 scripts/release/release.py verify --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          manifest = json.loads(Path("release/update.json").read_text())
+          assert manifest["source"]["commit"] == os.environ["GITHUB_SHA"], "Artifact source differs from tag"
+          assert manifest["source"]["runtime"] == json.loads(Path("deploy/robot/runtime.json").read_text()), "Runtime pins differ"
+          PY
+      - name: Install the isolated Spaces publishing tool
+        run: python3 -m pip install --user uv==0.8.4
+      - name: Stage and verify the immutable DigitalOcean version folder
         env:
           SPACES_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
           SPACES_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
@@ -131,28 +172,37 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install --user uv==0.8.4
-          options=()
-          if [[ "$RELEASE_TAG" != *-* ]]; then options+=(--latest); fi
-          "$HOME/.local/bin/uv" run scripts/release/publish-spaces.py --bundle release --public-key release/update-public.pem "${options[@]}"
-      - name: Publish the completed release
+          "$HOME/.local/bin/uv" run scripts/release/publish-spaces.py --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG"
+      - name: Publish or verify the identical GitHub mirror
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 scripts/release/publish-github.py --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG"
+      - name: Promote verified stable discovery last
+        id: promote
+        env:
+          SPACES_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
+          SPACES_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
           RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
           options=()
-          if [[ "$RELEASE_TAG" == *-* ]]; then
-            options+=(--prerelease --latest=false)
-          else
-            options+=(--latest=true)
-          fi
-          if gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' > existing-draft.txt 2>/dev/null; then
-            test "$(cat existing-draft.txt)" = true || { echo 'Published releases are immutable; create a new version tag.'; exit 1; }
-            gh release upload "$RELEASE_TAG" release/* --clobber
-          else
-            gh release create "$RELEASE_TAG" release/* --draft --verify-tag --generate-notes "${options[@]}"
-          fi
-          gh release edit "$RELEASE_TAG" --draft=false "${options[@]}"
+          if [[ "$RELEASE_TAG" != *-* ]]; then options+=(--latest); fi
+          "$HOME/.local/bin/uv" run scripts/release/publish-spaces.py --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG" --result-json "$RUNNER_TEMP/kiosk-publish.json" "${options[@]}"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = json.loads((Path(os.environ["RUNNER_TEMP"]) / "kiosk-publish.json").read_text())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+              stream.write("is_latest=" + str(result["is_latest"]).lower() + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+              stream.write(f"### {result['tag']}\n\nDigitalOcean: {result['release_url']}\n\nStable discovery: {result['latest_status']}\n")
+          PY
+      - name: Align the GitHub latest label with DigitalOcean
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          IS_LATEST: ${{ steps.promote.outputs.is_latest }}
+        run: gh release edit "$RELEASE_TAG" --latest="$IS_LATEST"

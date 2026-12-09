@@ -245,11 +245,11 @@ python3 scripts/release/archive.py --bundle dist/release \
   --folder /srv/releases/updater/sourccey-kiosk --public-key /secure/update-public.pem --latest
 ```
 
-If using object storage instead of a server filesystem, upload the three files
-into each `vTAG/` prefix and copy the stable manifest/signature to `latest.json` and `latest.sig`
-after the package upload completes. Preserve older prefixes. The updater
-verifies signatures and checksums even when files are downloaded from a mirror.
-A mismatch during a latest-pointer change fails safely and can be retried.
+For production Spaces publishing, use the tag workflow described in the
+[release guide](releases-and-updates.md#publication-architecture). It uploads
+and verifies all five public assets, publishes the matching GitHub mirror, then
+promotes stable discovery. Setup verifies discovery against the immutable
+version signature, so an interrupted latest-pointer update can be retried.
 
 For initial installation from the server, supply the HTTPS folder and trusted
 public key. The folder address is saved for future background checks.
@@ -277,7 +277,8 @@ first signed ARM64 release.
 The production kiosk source is
 `https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk/`.
 Desktop's existing `updater/latest.json` is independent. Kiosk checks read
-`updater/sourccey-kiosk/latest.json` and `latest.sig`. Version folders live
+`updater/sourccey-kiosk/latest.json` and its matching immutable version signature.
+`latest.sig` is retained for compatibility. Version folders live
 under `updater/sourccey-kiosk/vTAG/`. Publication never writes the desktop
 manifest or its artifact directories.
 
@@ -288,13 +289,14 @@ need only the public HTTPS source and trusted signing public key.
 
 ```sh
 uv run scripts/release/publish-spaces.py --bundle dist/release \
-  --public-key /secure/update-public.pem --latest
+  --public-key /secure/update-public.pem --tag v0.0.1 --dry-run
 ```
 
-Omit `--latest` for prereleases. The publisher verifies the signed package,
-checks existing version objects, uploads immutable versioned files, reads them
-back, and only then updates the latest signature and manifest. It retains old
-versions. Latest changes are checked at the origin with cache revalidation.
+This command verifies the bundle and prints its write plan without contacting
+Spaces. The automated workflow stages immutable versioned files, verifies
+readback and the GitHub mirror, then uses `--latest` only for stable tags.
+It retains old versions and prevents older builds from regressing discovery.
+Do not run a separate publisher concurrently with the Actions publisher.
 The supplied DigitalOcean account token was used only for account setup, and
 the temporary Spaces initialization key was revoked after use. It is not a CI
 publishing credential. Configure dedicated publishing secrets before tagging.

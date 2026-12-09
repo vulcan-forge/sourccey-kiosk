@@ -133,13 +133,22 @@ class ReleaseTests(ReleaseFixture):
 
             def put_object(self, **args):
                 self.writes.append(args)
-                self.objects[args["Key"]] = args["Body"]
+                body = args["Body"]
+                self.objects[args["Key"]] = (
+                    body.read() if hasattr(body, "read") else body
+                )
 
         client = Storage()
         first = self.root / "first"
         self.bundle(first, "0.1.0")
         second = self.root / "second"
         self.bundle(second, "0.1.1")
+        import shutil
+
+        for folder in (first, second):
+            shutil.copyfile(self.key, folder / "update-public.pem")
+            manifest = updater.read_manifest(folder, self.key)
+            (folder / "SHA256SUMS").write_text(release.checksums(folder, manifest))
         tools.publish(client, first, self.key, True)
         tools.publish(client, second, self.key, True)
         self.assertEqual(client.objects["updater/latest.json"], b"desktop manifest")

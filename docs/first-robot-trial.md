@@ -45,7 +45,7 @@ These are preparation instructions, not confirmation that the tag was pushed.
 The release workflow is tag-only. It validates, builds on native ARM64 using the
 Debian 12 library baseline, tests the native code, signs and uploads to:
 
-`updater/sourccey-kiosk/releases/v0.0.1-rc.1/`
+`updater/sourccey-kiosk/v0.0.1-rc.1/`
 
 It also publishes the GitHub prerelease. A prerelease does not advance the
 stable `latest.json` feed. Check the completed workflow, signature, manifest
