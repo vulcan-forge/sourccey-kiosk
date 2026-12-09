@@ -388,6 +388,29 @@ class Kiosk(ReleaseFixture):
         self.assertIn("--development", command)
         self.assertIn(ROOT / "deploy/provision.py", command)
 
+    def test_build_and_tag_setup_provision_runtime_unless_ui_only(self):
+        device = self.device()
+        for source in (["--build"], ["--tag", "v0.1.1"]):
+            for ui_only in (False, True):
+                with self.subTest(source=source, ui_only=ui_only):
+                    argv = ["setup/setup.py", *source, "--public-key", str(self.key)]
+                    if ui_only:
+                        argv.append("--ui-only")
+                    with (
+                        patch.object(sys, "argv", argv),
+                        patch.object(setup.updater, "Updater", return_value=device),
+                        patch.object(device, "platform_check"),
+                        patch.object(setup, "build", return_value=self.key) as build,
+                        patch.object(setup, "fetch") as fetch,
+                        patch.object(setup.subprocess, "run") as run,
+                    ):
+                        setup.main()
+                    command = run.call_args.args[0]
+                    self.assertIn(ROOT / "deploy/provision.py", command)
+                    self.assertEqual("--runtime" in command, not ui_only)
+                    self.assertEqual(build.called, "--build" in source)
+                    self.assertEqual(fetch.called, "--tag" in source)
+
     def test_offline_restore_does_not_accept_a_network_tag(self):
         with (
             patch.object(

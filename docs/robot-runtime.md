@@ -37,10 +37,11 @@ Run one authorized workstation on an isolated robot LAN.
 
 The default watchdog is 500 ms. Malformed commands, heartbeats and rejected
 sources cannot keep motion alive. Arm-only patches do not renew a previous
-wheel/lift lease. A timeout, explicit remote stop, failed action or loss/change
-of the owning cloud connection disables actions. The observation host keeps
-publishing cameras and sensors; standalone remote-only hosts still exit. Reconnection alone cannot
-resume motion: start a new workstation session explicitly from the kiosk.
+wheel/lift lease. A timeout or loss/change of the owning cloud connection stops
+motion while action acceptance stays enabled. Fresh authorized input is required;
+old movement is never replayed. Explicit remote Stop or a hardware failure disables
+actions while the observation host keeps publishing cameras and sensors.
+After explicit Stop, start accepting actions again from the kiosk.
 Before the first control command, an idle relay may reconnect without claiming
 hardware control. LAN and cloud status messages are not movement authorization.
 
@@ -257,3 +258,29 @@ with actions disabled, and never replays movement.
 Zero wheel velocity is an ordinary motor action, not a special release message.
 Stopping a lift jog targets its measured position. The action/observation cadence
 remains approximately 30 Hz; port 5557 carries separate supported one-time events.
+
+## Which runtime setup installs
+
+The kiosk and robot runtime have independent release tags. The kiosk installs
+exact Git commits listed in `deploy/robot/runtime.json`, rather than whichever
+runtime tag or PyPI version happens to be newest.
+
+- `python3 setup/setup.py --build` builds this kiosk checkout, bundles its runtime
+  pins, and provisions those revisions by default.
+- `python3 setup/setup.py --tag vX.Y.Z` installs a signed kiosk release. Its
+  packaged runtime pins select the Python revisions, even if the checkout from
+  which setup was launched is newer. An older kiosk release retains older pins.
+- `--ui-only`, normal UI updates, rollback, and offline restore preserve the
+  installed Python runtime. Runtime repair installs the pins bundled with the
+  installed kiosk release.
+
+The package embeds `runtime_setup.py`, the pins and ARM64 dependency constraints.
+Full provisioning runs that installed copy. It uses uv to create a separate
+Python environment identified by a hash of the pins and constraints, installs
+both repositories at their exact commits, checks dependencies, and points the
+systemd host service at that interpreter. Re-running the same setup can reuse the
+matching environment. Existing calibration, pairing and event profiles are kept;
+startup returns to observations with motor actions disabled.
+
+Tagging the runtime does not rewrite old kiosk releases. Update the kiosk pin and
+build/publish a new kiosk release to include a new runtime in prebuilt installs.
