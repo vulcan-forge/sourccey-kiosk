@@ -108,7 +108,7 @@ The ARM job uses the frontend export already built and validated by the
 validation job. It compiles Tauri natively on ARM64 with the Debian 12 library
 baseline, Rust/Bun lockfiles and compiler caches. Rust formatting and Clippy
 remain release checks. Browser tests and native runtime tests run separately
-on a schedule or on demand; a tag does not run them or wait for them.
+on demand; a tag does not run them or wait for them.
 Private signing material exists only in temporary files during signing and is
 removed afterward.
 
@@ -150,11 +150,11 @@ Older versions are retained. The desktop updater and its own latest files remain
 outside this prefix. `layout.json` is descriptive metadata, not a trusted update
 manifest. It is refreshed automatically from `deploy/release-storage.json`.
 
-## Periodic browser and native tests
+## Manual browser and native tests
 
-`.github/workflows/periodic-tests.yml` runs every Monday at **06:17 UTC** and
-offers **Actions → Periodic kiosk tests → Run workflow**. Scheduled runs test
-`main`. For a manual run, the optional `revision` field selects a commit, branch
+`.github/workflows/manual-tests.yml` runs only through
+**Actions → Manual kiosk tests → Run workflow**, or an explicit CLI invocation.
+There is no schedule. The optional `revision` field selects a commit, branch
 or tag; both jobs test the same resolved commit. Ordinary branch pushes and pull
 requests trigger neither workflow.
 When a version tag is selected, its application version is stamped exactly as
@@ -163,25 +163,36 @@ in the release workflow before either test job runs.
 The browser job runs the full local checks and Playwright suite. The ARM64 job
 runs formatting, Clippy, native display/recovery tests, and an optimized compile.
 It uses the same Debian 12 baseline as release builds. Browser failure traces and
-screenshots are retained for seven days. The periodic workflow has read-only
+screenshots are retained for seven days. The manual workflow has read-only
 repository permissions and does not sign, publish or install anything.
 
 To test the published first candidate manually:
 
 ```sh
-gh workflow run periodic-tests.yml --ref main --field revision=v0.0.1-rc.4 \
+gh workflow run manual-tests.yml --ref main --field revision=v0.0.1-rc.4 \
   --repo vulcan-forge/sourccey-kiosk
 ```
 
 Runs launched on `main` also seed the ARM64 compiler cache there, including
 optimized dependencies that future tags can restore. Tag-scoped caches cannot
-be shared with sibling tags, so the first periodic run is needed to warm this
-cache. Both native environments install zstd for fast cache compression.
+be shared with sibling tags. Run this workflow on demand when dependencies
+change and the main cache needs warming. Both native environments install zstd
+for fast cache compression.
 Release optimization settings remain the same.
 
-The periodic suite is independent of release publication: a failing or missing
-periodic run does not block a new tag. Run it against a candidate when test
+The manual suite is independent of release publication: a failing or missing
+test run does not block a new tag. Run it against a candidate when test
 coverage for that exact commit is needed before a Pi trial or customer rollout.
+
+During development, coding agents run the local checks below and use manual
+ARM64 CI when needed. Commit and push the revision before dispatching it:
+
+```sh
+bun run check
+bun run test:browser
+gh workflow run manual-tests.yml --ref main --field revision="$(git rev-parse HEAD)" \
+  --repo vulcan-forge/sourccey-kiosk
+```
 
 ## Latest promotion, failures and retries
 

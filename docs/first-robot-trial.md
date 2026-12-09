@@ -55,8 +55,8 @@ version/architecture and package checksum before installation. Confirm the Debia
 prerelease version sorts below `0.0.1` before planning stable promotion. Never reuse or
 move a published tag; use a new version if the candidate needs a change.
 
-Browser and native runtime tests run weekly and on demand, independently of
-tag publication. Before a Pi trial, run the [periodic suite](releases-and-updates.md#periodic-browser-and-native-tests)
+Browser and native runtime tests run manually, independently of tag publication.
+Before a Pi trial, run the [manual suite](releases-and-updates.md#manual-browser-and-native-tests)
 against the exact candidate tag and inspect its result.
 
 The existing trusted public key is `.local/release-signing/update-public.pem`.

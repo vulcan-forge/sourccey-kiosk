@@ -93,11 +93,11 @@ Browser checks cover local-only startup, CSP errors, disabled robot controls,
 responses. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an existing compatible
 Chromium executable. GitHub Actions releases run only for version tags and keep
 lint/type checks, updater/release tests, Rust formatting/Clippy and startup
-budgets. Browser and native runtime tests run separately every Monday at 06:17
-UTC, or on demand through **Actions → Periodic kiosk tests → Run workflow**.
+budgets. Browser and native runtime tests run on demand through
+**Actions → Manual kiosk tests → Run workflow**. There are no scheduled test runs.
 Its optional `revision` field can select an exact release tag. Ordinary pushes
 and pull requests trigger neither workflow. See the
-[periodic test guide](docs/releases-and-updates.md#periodic-browser-and-native-tests).
+[manual test guide](docs/releases-and-updates.md#manual-browser-and-native-tests).
 
 ## Releases and updates
 

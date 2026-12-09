@@ -18,5 +18,8 @@ from the workstation desktop application.
   `cargo fmt` and `cargo clippy --locked --manifest-path src-tauri/Cargo.toml
 --all-targets -- -D warnings` too. Add tests for actual behavior or regressions,
   not copies of implementation details.
+- GitHub browser/native tests are manual-only in
+  `.github/workflows/manual-tests.yml`. Run them on demand when needed for ARM64
+  validation. Do not add scheduled or push-triggered test runs.
 - Preserve startup budgets in `scripts/check-performance.ts`. Distinguish
   desktop browser timings, native app timings, and physical Pi boot timings.

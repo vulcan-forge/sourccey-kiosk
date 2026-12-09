@@ -1,9 +1,6 @@
-name: Periodic kiosk tests
+name: Manual kiosk tests
 
 on:
-  schedule:
-    # Mondays at 06:17 UTC, away from the top-of-hour scheduling peak.
-    - cron: "17 6 * * 1"
   workflow_dispatch:
     inputs:
       revision:
@@ -13,7 +10,7 @@ on:
         type: string
 
 concurrency:
-  group: periodic-kiosk-tests-${{ github.ref }}
+  group: manual-kiosk-tests-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -121,7 +118,7 @@ jobs:
       - name: Test native display brightness and recovery without a GUI
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
       - name: Check optimized native compilation and warm release dependencies
-        # Scheduled main runs seed a cache that future tags can restore. No
+        # Manual runs on main seed a cache that future tags can restore. No
         # package, signature, release, or update feed is published by this job.
         run: >-
           bun run tauri build --no-bundle --config src-tauri/tauri.kiosk.conf.json
