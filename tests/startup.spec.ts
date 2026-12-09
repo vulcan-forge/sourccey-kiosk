@@ -89,6 +89,28 @@ test("the static server returns a proper missing-page response", async ({
   expect((await request.get("/missing-page/")).status()).toBe(404);
 });
 
+test("Settings stays selected throughout its sections and kiosk updates", async ({
+  page,
+}) => {
+  const nav = page.getByRole("navigation", { name: "Main" });
+  const settings = nav.getByRole("link", { name: "Settings", exact: true });
+  for (const path of [
+    "/settings/",
+    "/settings/developer/",
+    "/settings/logs/",
+    "/setup/",
+  ]) {
+    await page.goto(path);
+    await expect(settings).toHaveAttribute("aria-current", "page");
+    await expect(nav.locator("[aria-current]")).toHaveCount(1);
+  }
+  await nav.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(settings).not.toHaveAttribute("aria-current");
+  await expect(
+    nav.getByRole("link", { name: "Home", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+});
+
 test("update panel handles a browser preview without calling a robot service", async ({
   page,
 }) => {

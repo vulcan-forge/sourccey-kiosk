@@ -133,7 +133,11 @@ const hardwareNames: Record<string, string> = {
   microphone: "Microphone",
 };
 export function Nav() {
-  const path = usePathname();
+  const pathname = usePathname();
+  const path =
+    pathname === "/setup" || pathname.startsWith("/setup/")
+      ? "/settings/"
+      : pathname;
   return (
     <nav className="side-nav" aria-label="Main">
       {(
@@ -151,7 +155,7 @@ export function Nav() {
             (
               href === "/"
                 ? path === "/"
-                : path.startsWith(href.replace(/\/$/, ""))
+                : path === href.replace(/\/$/, "") || path.startsWith(href)
             )
               ? "page"
               : undefined

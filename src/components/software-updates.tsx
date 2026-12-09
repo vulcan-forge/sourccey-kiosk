@@ -213,7 +213,7 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
   }
   const working = pending || !!waiting || busyStates.has(status.state);
   const body = (
-    <>
+    <div className="update-content">
       <UpdateProgress status={status} />
       {waiting && (
         <p className="notice">Your update request has been queued.</p>
@@ -348,7 +348,7 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
           </Link>
         </footer>
       )}
-    </>
+    </div>
   );
   return expanded ? (
     <section className="update-center" aria-label="Software updates">

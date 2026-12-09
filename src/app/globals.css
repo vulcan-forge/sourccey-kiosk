@@ -950,9 +950,12 @@ details[open] > .hardware-summary > span:before {
 }
 
 /* Software update center */
-.update-center {
+.update-content {
   display: grid;
   gap: 20px;
+}
+.box > .update-content {
+  margin-top: 20px;
 }
 .update-progress {
   padding: clamp(20px, 3vw, 32px);
@@ -1092,12 +1095,25 @@ details[open] > .hardware-summary > span:before {
   gap: 20px;
 }
 .update-packages .control-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
   margin: 0;
   padding: 24px;
   border: 1px solid #475569;
   background: #233247;
   border-radius: 18px;
   min-width: 0;
+}
+.update-packages .control-section > p {
+  margin: 0;
+}
+.update-packages .control-section > button {
+  align-self: flex-start;
+  margin: 0;
+}
+.update-packages .versions p {
+  margin: 4px 0 0;
 }
 .update-card-heading {
   display: flex;
@@ -1118,7 +1134,7 @@ details[open] > .hardware-summary > span:before {
   margin: 0;
 }
 .update-revisions {
-  margin: 20px 0;
+  margin: 0;
 }
 .update-revisions > div {
   padding: 12px 0;
@@ -1139,7 +1155,8 @@ details[open] > .hardware-summary > span:before {
   color: #dbeafe;
 }
 .update-advanced {
-  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid #ffffff0d;
 }
 .update-advanced summary {
   font-size: 12px;
@@ -1155,6 +1172,7 @@ details[open] > .hardware-summary > span:before {
   flex-wrap: wrap;
   color: #94a3b8;
   font-size: 12px;
+  line-height: 1.6;
 }
 .update-help a {
   color: #fbbf24;
@@ -1164,6 +1182,9 @@ details[open] > .hardware-summary > span:before {
   align-items: center;
   gap: 10px;
   margin: 0;
+}
+.update-center .notice > svg {
+  flex-shrink: 0;
 }
 .update-activity {
   position: fixed;
