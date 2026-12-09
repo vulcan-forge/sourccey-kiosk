@@ -65,8 +65,14 @@ For an SSH shell, select the existing display and its authorization file first
 ```sh
 export DISPLAY=:0
 export XAUTHORITY="$HOME/.Xauthority"
+export PATH="$PWD/.local/dev-tools/bin:$HOME/.cargo/bin:$PATH"
 bun run robot:dev:start
 ```
+
+The aliases call the same standalone Python entry point. If Bun is not on the
+SSH shell's PATH, `python3 scripts/robot_dev.py start` (or `stop` / `status`)
+still locates the tools in `.local/dev-tools/bin` and the standard user Rust
+installation.
 
 Rebooting returns to the installed release. The runtime service mask and dev
 unit are temporary. If systemd cannot restore the installed UI, inspect the
