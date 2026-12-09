@@ -582,10 +582,11 @@ test("base and lift controls fit the Pi touchscreen without scrolling", async ({
   }
 });
 
-test("five idle minutes dim the screen and the first tap only wakes it", async ({
+test("three idle minutes dim the screen and the first tap only wakes it", async ({
   page,
 }) => {
   await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
   await page.goto("/robot/");
   const start = page.getByRole("button", {
     name: "Start accepting actions",
@@ -593,7 +594,11 @@ test("five idle minutes dim the screen and the first tap only wakes it", async (
   });
   await expect(start).toBeEnabled();
   const box = (await start.boundingBox())!;
-  await page.clock.fastForward(5 * 60_000 + 1);
+  await page.clock.fastForward(3 * 60_000 - 1);
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toHaveCount(0);
+  await page.clock.fastForward(2);
   await expect(
     page.getByRole("dialog", { name: "Screen resting" }),
   ).toBeVisible();
@@ -631,6 +636,7 @@ test("five idle minutes dim the screen and the first tap only wakes it", async (
     )
     .toEqual([true, false]);
   await start.click();
+  await page.clock.fastForward(501);
   await expect(
     page.getByRole("button", { name: "↑ Forward", exact: true }),
   ).toBeEnabled();
@@ -657,7 +663,7 @@ test("idle stops latched movement and a held wake key cannot restart it", async 
           .at(-1)?.key,
     );
   await expect.poll(latest).toBe("w");
-  await page.clock.fastForward(5 * 60_000 + 1);
+  await page.clock.fastForward(3 * 60_000 + 1);
   await expect(
     page.getByRole("dialog", { name: "Screen resting" }),
   ).toBeVisible();
@@ -687,12 +693,12 @@ test("physically held controls count as activity and release restarts the idle t
     page.getByRole("button", { name: "↑ Forward", exact: true }),
   ).toBeEnabled();
   await page.keyboard.down("ArrowUp");
-  await page.clock.fastForward(5 * 60_000 + 1);
+  await page.clock.fastForward(3 * 60_000 + 1);
   await expect(
     page.getByRole("dialog", { name: "Screen resting" }),
   ).toHaveCount(0);
   await page.keyboard.up("ArrowUp");
-  await page.clock.fastForward(5 * 60_000 + 1);
+  await page.clock.fastForward(3 * 60_000 + 1);
   await expect(
     page.getByRole("dialog", { name: "Screen resting" }),
   ).toBeVisible();
@@ -712,7 +718,7 @@ test("idle cover sits above existing dialogs and reports unsupported backlight c
   await expect(
     page.getByRole("dialog", { name: "Battery Information", exact: true }),
   ).toBeVisible();
-  await page.clock.fastForward(5 * 60_000 + 1);
+  await page.clock.fastForward(3 * 60_000 + 1);
   await expect(
     page.getByRole("dialog", { name: "Screen resting" }),
   ).toBeVisible();
@@ -744,7 +750,7 @@ test.describe("touchscreen wake gesture", () => {
     });
     await expect(start).toBeEnabled();
     const box = (await start.boundingBox())!;
-    await page.clock.fastForward(5 * 60_000 + 1);
+    await page.clock.fastForward(3 * 60_000 + 1);
     await expect(
       page.getByRole("dialog", { name: "Screen resting" }),
     ).toBeVisible();
@@ -772,7 +778,7 @@ test("a slow dim request is restored in order before exposing robot controls", a
   await page.clock.install();
   await page.goto("/robot/");
   await page.evaluate(() => Object.assign(window, { delayScreenDim: true }));
-  await page.clock.fastForward(5 * 60_000 + 1);
+  await page.clock.fastForward(3 * 60_000 + 1);
   await expect(
     page.getByRole("dialog", { name: "Screen resting" }),
   ).toBeVisible();

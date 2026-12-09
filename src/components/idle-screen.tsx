@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-const IDLE_AFTER_MS = 5 * 60_000;
+const IDLE_AFTER_MS = 3 * 60_000;
 type PowerReply = {
   hardware_dimmed?: boolean;
   restored?: boolean;

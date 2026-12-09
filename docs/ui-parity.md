@@ -67,7 +67,7 @@ runtime regressions. Startup asset budgets remain 200 KiB gzip JavaScript,
 12 KiB gzip CSS and 32 KiB raw initial HTML. Browser timings do not establish
 physical Pi boot timings.
 
-After five minutes without touchscreen, mouse or keyboard activity, a top-layer
+After three minutes without touchscreen, mouse or keyboard activity, a top-layer
 **Touch to wake** cover dims writable Linux display backlights to approximately
 5% of their hardware range. A physically held control counts as activity; an
 unattended tap-latched drive is released before the cover appears. The complete

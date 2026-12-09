@@ -314,7 +314,7 @@ The [UI parity guide](ui-parity.md) maps the original kiosk screens to this app,
 
 ## Idle display power
 
-The kiosk dims supported Linux backlights to approximately 5% after five idle
+The kiosk dims supported Linux backlights to approximately 5% after three idle
 minutes and shows **Touch to wake**. Wake restores the brightness from before
 dimming; the first touch/key only wakes the display. A latched touchscreen
 movement is released on idle, while physically held controls count as active use.
