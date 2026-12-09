@@ -4,6 +4,7 @@ The dedicated touchscreen interface for Sourccey robots on Raspberry Pi 5.
 Built with **Tauri 2, Next.js, React, Tailwind CSS, and TypeScript**.
 
 **Start with the [Pi installation and commissioning guide](docs/pi-install.md).**
+For the initial desktop replacement, follow the [first robot trial](docs/first-robot-trial.md).
 This is a hardware trial build. Home, Robot and Settings run locally. The Pi
 service provides local drive, workstation sessions, calibration, torque release,
 telemetry and discovery. The kiosk includes pairing, network setup, a touch

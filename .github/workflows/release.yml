@@ -75,6 +75,8 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - run: bun run build
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Test native display brightness and recovery without a GUI
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
       - name: Remove old package output while retaining compiler caches
         run: rm -f src-tauri/target/release/bundle/deb/*.deb
       - name: Build the native package without repeating the static frontend build
