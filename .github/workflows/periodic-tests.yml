@@ -1,0 +1,129 @@
+name: Periodic kiosk tests
+
+on:
+  schedule:
+    # Mondays at 06:17 UTC, away from the top-of-hour scheduling peak.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: "Commit, branch, or tag to test (blank uses the workflow commit)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: periodic-kiosk-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.revision.outputs.sha }}
+      tag: ${{ steps.revision.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.revision || github.sha }}
+      - name: Resolve one commit for both test jobs
+        id: revision
+        env:
+          REQUESTED_REVISION: ${{ inputs.revision || github.ref }}
+        shell: bash
+        run: |
+          revision="$(git rev-parse HEAD)"
+          requested="${REQUESTED_REVISION#refs/tags/}"
+          release_tag=""
+          if [[ "$requested" == v* ]] && [[ "$(git rev-parse --verify "refs/tags/$requested^{commit}" 2>/dev/null || true)" == "$revision" ]]; then
+            python3 -c 'import sys; sys.path.insert(0, "deploy"); from updater import version_tuple; version_tuple(sys.argv[1][1:], stable=False)' "$requested"
+            release_tag="$requested"
+          fi
+          echo "sha=$revision" >> "$GITHUB_OUTPUT"
+          echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "Testing commit: $revision" >> "$GITHUB_STEP_SUMMARY"
+
+  browser:
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ needs.source.outputs.sha }}
+      - name: Stamp a selected release tag exactly as the release workflow does
+        if: needs.source.outputs.tag != ''
+        env:
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+        run: python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bunx playwright install --with-deps chromium
+      - run: bun run test:browser
+      - name: Keep browser failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure-diagnostics
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  native:
+    needs: source
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    container: node:24-bookworm
+    steps:
+      - name: Install native build and cache compression dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git python3 openssl build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev patchelf zstd
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ needs.source.outputs.sha }}
+      - name: Stamp a selected release tag exactly as the release workflow does
+        if: needs.source.outputs.tag != ''
+        env:
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+        run: python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.0"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: bookworm-arm64-release
+      - run: bun install --frozen-lockfile
+      - name: Build the local static frontend used by the native app
+        run: |
+          bun run build
+          bun run check:performance
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Test native display brightness and recovery without a GUI
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+      - name: Check optimized native compilation and warm release dependencies
+        # Scheduled main runs seed a cache that future tags can restore. No
+        # package, signature, release, or update feed is published by this job.
+        run: >-
+          bun run tauri build --no-bundle --config src-tauri/tauri.kiosk.conf.json
+          --config '{"build":{"beforeBuildCommand":"bun run check:performance"}}'
+          -- --locked

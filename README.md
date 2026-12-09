@@ -91,8 +91,13 @@ cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D w
 Browser checks cover local-only startup, CSP errors, disabled robot controls,
 1280×800 / 800×480 / 390×844 layouts, the JavaScript-disabled screen, and 404
 responses. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an existing compatible
-Chromium executable. GitHub Actions runs validation and ARM64 packaging only for
-version tags, not ordinary pushes or pull requests.
+Chromium executable. GitHub Actions releases run only for version tags and keep
+lint/type checks, updater/release tests, Rust formatting/Clippy and startup
+budgets. Browser and native runtime tests run separately every Monday at 06:17
+UTC, or on demand through **Actions → Periodic kiosk tests → Run workflow**.
+Its optional `revision` field can select an exact release tag. Ordinary pushes
+and pull requests trigger neither workflow. See the
+[periodic test guide](docs/releases-and-updates.md#periodic-browser-and-native-tests).
 
 ## Releases and updates
 

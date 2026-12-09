@@ -7,13 +7,13 @@ have independent lifecycles.
 ## Tag-only builds
 
 Only pushes of `v*` tags run `.github/workflows/release.yml`. Branch pushes and
-pull requests do not start Actions. Run `bun run check` locally. A tag must be a
+pull requests do not start release builds. Run `bun run check` locally. A tag must be a
 valid `vMAJOR.MINOR.PATCH` version, optionally with a prerelease suffix, and must
 supply the application version. CI stamps package.json, Tauri config, Cargo.toml
 and the app entry in Cargo.lock from that tag before validating and building.
 
-The workflow validates signing configuration and versions, runs frontend,
-browser and updater tests, and compiles on a native `ubuntu-24.04-arm` runner
+The workflow validates signing configuration and versions, runs lint, TypeScript,
+updater/release tests and startup budgets, and compiles on a native `ubuntu-24.04-arm` runner
 inside `node:24-bookworm`. That gives us Debian 12's library baseline rather than
 the newer Ubuntu host libraries. Rust 1.100.0 and dependency lockfiles are used;
 compiler caches are retained. No ARM emulation is needed.
@@ -93,8 +93,8 @@ a new version when its published bytes would change.
 
 ```mermaid
 flowchart LR
-  Tag[Push v* tag] --> Validate[Validate source, stamp version, test frontend]
-  Validate --> ARM[Reuse static export; build and test native ARM64]
+  Tag[Push v* tag] --> Validate[Validate source and build static frontend]
+  Validate --> ARM[Reuse static export; compile and package native ARM64]
   ARM --> Sign[Sign manifest and seal five public assets]
   Sign --> Stage[Upload immutable DigitalOcean tag folder; verify readback]
   Stage --> Mirror[Publish or verify identical GitHub release]
@@ -104,11 +104,13 @@ flowchart LR
   Latest --> Label[Align GitHub latest label]
 ```
 
-The ARM job uses the frontend export already built and browser-tested by the
+The ARM job uses the frontend export already built and validated by the
 validation job. It compiles Tauri natively on ARM64 with the Debian 12 library
-baseline, Rust/Bun lockfiles and compiler caches. Headless native tests verify
-display brightness recovery before signing. Private signing material exists only
-in temporary files during signing and is removed afterward.
+baseline, Rust/Bun lockfiles and compiler caches. Rust formatting and Clippy
+remain release checks. Browser tests and native runtime tests run separately
+on a schedule or on demand; a tag does not run them or wait for them.
+Private signing material exists only in temporary files during signing and is
+removed afterward.
 
 The signed `update.json` records the version, platform, package SHA-256/size,
 source commit and exact LeRobot/Sourccey runtime pins. The publisher verifies those
@@ -147,6 +149,39 @@ sourccey/
 Older versions are retained. The desktop updater and its own latest files remain
 outside this prefix. `layout.json` is descriptive metadata, not a trusted update
 manifest. It is refreshed automatically from `deploy/release-storage.json`.
+
+## Periodic browser and native tests
+
+`.github/workflows/periodic-tests.yml` runs every Monday at **06:17 UTC** and
+offers **Actions → Periodic kiosk tests → Run workflow**. Scheduled runs test
+`main`. For a manual run, the optional `revision` field selects a commit, branch
+or tag; both jobs test the same resolved commit. Ordinary branch pushes and pull
+requests trigger neither workflow.
+When a version tag is selected, its application version is stamped exactly as
+in the release workflow before either test job runs.
+
+The browser job runs the full local checks and Playwright suite. The ARM64 job
+runs formatting, Clippy, native display/recovery tests, and an optimized compile.
+It uses the same Debian 12 baseline as release builds. Browser failure traces and
+screenshots are retained for seven days. The periodic workflow has read-only
+repository permissions and does not sign, publish or install anything.
+
+To test the published first candidate manually:
+
+```sh
+gh workflow run periodic-tests.yml --ref main --field revision=v0.0.1-rc.4 \
+  --repo vulcan-forge/sourccey-kiosk
+```
+
+Runs launched on `main` also seed the ARM64 compiler cache there, including
+optimized dependencies that future tags can restore. Tag-scoped caches cannot
+be shared with sibling tags, so the first periodic run is needed to warm this
+cache. Both native environments install zstd for fast cache compression.
+Release optimization settings remain the same.
+
+The periodic suite is independent of release publication: a failing or missing
+periodic run does not block a new tag. Run it against a candidate when test
+coverage for that exact commit is needed before a Pi trial or customer rollout.
 
 ## Latest promotion, failures and retries
 

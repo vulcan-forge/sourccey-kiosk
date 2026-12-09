@@ -33,17 +33,19 @@ Python host; setup's competing-process preflight remains required.
 
 ## Build the candidate
 
-From a trusted development checkout with GitHub CLI repository access:
+The published trial candidate is `v0.0.1-rc.4`. For a subsequent candidate, use
+a new tag from a trusted development checkout with GitHub CLI repository access:
 
 ```sh
 bun run release:preflight
-git tag v0.0.1-rc.4
-git push origin v0.0.1-rc.4
+git tag v0.0.1-rc.5
+git push origin v0.0.1-rc.5
 ```
 
-These are preparation instructions, not confirmation that the tag was pushed.
+These are instructions for a future candidate, not confirmation that a new tag was pushed.
 The release workflow is tag-only. It validates, builds on native ARM64 using the
-Debian 12 library baseline, tests the native code, signs and uploads to:
+Debian 12 library baseline, checks Rust formatting/Clippy, signs and uploads to
+its own version folder. The published candidate is in:
 
 `updater/sourccey-kiosk/v0.0.1-rc.4/`
 
@@ -51,7 +53,11 @@ It also publishes the GitHub prerelease. A prerelease does not advance the
 stable `latest.json` feed. Check the completed workflow, signature, manifest
 version/architecture and package checksum before installation. Confirm the Debian
 prerelease version sorts below `0.0.1` before planning stable promotion. Never reuse or
-move a published tag; use `v0.0.1-rc.4` if the candidate needs a change.
+move a published tag; use a new version if the candidate needs a change.
+
+Browser and native runtime tests run weekly and on demand, independently of
+tag publication. Before a Pi trial, run the [periodic suite](releases-and-updates.md#periodic-browser-and-native-tests)
+against the exact candidate tag and inspect its result.
 
 The existing trusted public key is `.local/release-signing/update-public.pem`.
 Transfer that public key independently to the Pi and verify its fingerprint.
