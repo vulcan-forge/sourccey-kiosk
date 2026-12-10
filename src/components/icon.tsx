@@ -10,6 +10,7 @@ const paths = {
     "M3 8a14 14 0 0 1 18 0M6 12a9 9 0 0 1 12 0M9 16a4 4 0 0 1 6 0M12 20h.01",
   ethernet: "M3 3h18v12H3ZM7 15v3h10v-3M12 18v4M6 7v4m4-4v4m4-4v4m4-4v4",
   chip: "M6 6h12v12H6ZM9 1v5m6-5v5M9 18v5m6-5v5M1 9h5m-5 6h5M18 9h5m-5 6h5",
+  lidar: "M12 12h.01M8 8a6 6 0 0 1 8 0M4 4a12 12 0 0 1 16 0M12 12v9M6 21h12",
   camera: "M3 6h12v12H3ZM15 10l6-3v10l-6-3",
   cloud: "M6 18a5 5 0 0 1-1-10 7 7 0 0 1 13-1 5.5 5.5 0 0 1 0 11Z",
   check: "m5 12 4 4L19 6",

@@ -223,11 +223,12 @@ def system_info():
             "lidarFront",
         )
     }
-    devices["audio"] = any(Path("/proc/asound").glob("card[0-9]*"))
     try:
         pcm = Path("/proc/asound/pcm").read_text()
+        devices["audio"] = bool(re.search(r"playback\s+[1-9]", pcm))
         devices["microphone"] = bool(re.search(r"capture\s+[1-9]", pcm))
     except OSError:
+        devices["audio"] = False
         devices["microphone"] = False
     return dict(thermal=thermal, devices=devices)
 

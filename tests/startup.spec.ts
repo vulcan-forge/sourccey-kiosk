@@ -41,9 +41,7 @@ for (const viewport of [
       .locator("summary")
       .filter({ hasText: "Hardware connections" })
       .click();
-    await expect(
-      page.getByText("Detected devices have a system path.", { exact: false }),
-    ).toBeVisible();
+    await expect(page.getByLabel("Hardware connection status")).toBeVisible();
     expect(failures).toEqual([]);
     const paint = await page.evaluate(() =>
       performance.getEntriesByType("paint").map(({ name, startTime }) => ({
@@ -80,9 +78,7 @@ test("home and disclosure work with JavaScript disabled", async ({
     .locator("summary")
     .filter({ hasText: "Hardware connections" })
     .click();
-  await expect(
-    page.getByText("Detected devices have a system path.", { exact: false }),
-  ).toBeVisible();
+  await expect(page.getByLabel("Hardware connection status")).toBeVisible();
   await context.close();
 });
 

@@ -12,6 +12,21 @@ import station
 
 
 class Settings(ReleaseFixture):
+    def test_speakers_require_a_playback_device(self):
+        for pcm, playback, capture in (
+            ("00-00: USB Audio : capture 1", False, True),
+            ("00-00: USB Audio : playback 1 : capture 1", True, True),
+            ("00-00: USB Audio : playback 0", False, False),
+        ):
+            with self.subTest(pcm=pcm), patch.object(Path, "read_text", return_value=pcm):
+                devices = station.system_info()["devices"]
+                self.assertEqual(devices["audio"], playback)
+                self.assertEqual(devices["microphone"], capture)
+        with patch.object(Path, "read_text", side_effect=OSError):
+            devices = station.system_info()["devices"]
+            self.assertFalse(devices["audio"])
+            self.assertFalse(devices["microphone"])
+
     def runtime_device(self):
         device = self.device()
 

@@ -360,16 +360,92 @@ button[aria-pressed="true"] {
 .hardware-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  padding: 16px;
+  gap: 8px;
+  padding: 12px;
   border-top: 1px solid #334155;
 }
-.hardware-grid .row {
-  padding: 8px;
-  border: 1px solid #334155;
-  border-radius: 8px;
-  font-size: 13px;
+.hardware-connection {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #47556980;
+  border-radius: 10px;
+  background: #1e293bb3;
+  box-shadow: 0 1px 3px #0206171a;
 }
+.hardware-device-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: #94a3b8;
+}
+.hardware-device-name {
+  min-width: 0;
+  flex: 1;
+  color: #f1f5f9;
+  font-size: 12px;
+  font-weight: 500;
+}
+.hardware-connection strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: #94a3b8;
+}
+.connection-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #64748b;
+}
+.hardware-connection strong[data-connected="true"] {
+  color: #6ee7b7;
+}
+.hardware-connection strong[data-connected="true"] .connection-dot {
+  background: #34d399;
+  box-shadow: 0 0 0 3px #34d39912;
+}
+.hardware-connection strong[data-connected="false"] {
+  color: #fca5a5;
+}
+.hardware-connection strong[data-connected="false"] .connection-dot {
+  background: #f87171;
+  box-shadow: 0 0 0 3px #f8717112;
+}
+
+.hardware-connection[data-connected="true"] .hardware-device-icon {
+  color: #6ee7b7;
+}
+.hardware-connection[data-connected="false"] .hardware-device-icon {
+  color: #fca5a5;
+}
+@media (min-width: 701px) {
+  .hardware-grid {
+    gap: 6px;
+    padding: 10px;
+  }
+  .hardware-connection {
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+  }
+  .connection-status-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 .row {
   padding: 14px 16px;
   margin-top: 12px;
@@ -819,9 +895,6 @@ input {
   .app-header {
     padding-inline: 24px;
   }
-  .hardware-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .settings-links .box:last-child {
     grid-column: 1/-1;
   }
@@ -953,6 +1026,10 @@ input {
 }
 .hardware-summary > span:before {
   content: "▸";
+  display: inline-block;
+  font-size: 28px;
+  line-height: 1;
+  vertical-align: -3px;
   margin-right: 8px;
   color: #cbd5e1;
 }

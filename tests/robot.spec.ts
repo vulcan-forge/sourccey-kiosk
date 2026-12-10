@@ -63,6 +63,15 @@ test.beforeEach(async ({ page }) => {
           actions.push(input);
           switch (input.op) {
             case "status":
+              if (Reflect.get(window, "statusFailure")) throw Error("offline");
+              if (Reflect.get(window, "hardwareSample"))
+                return {
+                  protocol: 1,
+                  mode,
+                  epoch: "fixture",
+                  message: "",
+                  sample: Reflect.get(window, "hardwareSample"),
+                };
               return {
                 protocol: 1,
                 mode,
@@ -114,7 +123,7 @@ test.beforeEach(async ({ page }) => {
                 ip: "",
                 username: "testrobot",
                 thermal: { temperature_celsius: null, fan_speed_rpm: null },
-                devices: {},
+                devices: Reflect.get(window, "hardwareDevices") ?? {},
                 passwordChanged: false,
               };
             case "calibration":
@@ -932,6 +941,109 @@ test("a slow dim request is restored in order before exposing robot controls", a
     await page.evaluate(() =>
       (Reflect.get(window, "actions") as { op: string }[]).some(
         (a) => a.op === "remote" || a.op === "drive",
+      ),
+    ),
+  ).toBe(false);
+});
+
+test("hardware uses live readings, refreshes both sources and clears stale connections", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      hardwareSample: {
+        imu: true,
+        lidar: false,
+        battery: { voltage: 25, state_of_charge: 72 },
+        cameras: { front_left: true, front_right: false },
+        capabilities: {
+          arms: { left: { ready: true }, right: { ready: false } },
+        },
+      },
+      hardwareDevices: {
+        audio: true,
+        microphone: false,
+        lidarFront: true,
+        robotRightArm: true,
+      },
+    }),
+  );
+  await page.goto("/");
+  await page.locator(".hardware-summary").click();
+  await expect(page.locator(".hardware-connection")).toHaveCount(16);
+  await expect(
+    page.locator('.hardware-connection strong[data-connected="unknown"]'),
+  ).toHaveCount(12);
+  const row = (name: string) =>
+    page
+      .locator(".hardware-connection")
+      .filter({ has: page.getByText(name, { exact: true }) });
+  for (const name of ["IMU", "Battery", "Speakers"])
+    await expect(row(name)).toContainText("Connected");
+  for (const name of ["LiDAR"])
+    await expect(row(name)).toContainText("Not connected");
+  await expect(row("IMU").locator(".connection-dot")).toHaveCSS(
+    "background-color",
+    "rgb(52, 211, 153)",
+  );
+  await expect(row("LiDAR").locator(".connection-dot")).toHaveCSS(
+    "background-color",
+    "rgb(248, 113, 113)",
+  );
+  await expect(row("Left shoulder pan").locator(".connection-dot")).toHaveCSS(
+    "background-color",
+    "rgb(100, 116, 139)",
+  );
+  await expect(row("Right shoulder pan")).toContainText("Not checked");
+  for (const width of [1280, 800, 390]) {
+    await page.setViewportSize({ width, height: width === 800 ? 480 : 844 });
+    const columns = await page
+      .locator(".hardware-grid")
+      .evaluate(
+        (grid) => getComputedStyle(grid).gridTemplateColumns.split(" ").length,
+      );
+    expect(columns).toBe(width > 700 ? 3 : 1);
+    await expect(row("IMU").locator(".connection-status-text")).toHaveCSS(
+      "position",
+      width > 700 ? "absolute" : "static",
+    );
+    expect(
+      await page
+        .locator(".hardware-grid")
+        .evaluate((grid) =>
+          [...grid.children].every(
+            (card) => card.scrollWidth <= card.clientWidth,
+          ),
+        ),
+    ).toBe(true);
+  }
+
+  await expect(
+    page.getByRole("button", { name: "Open battery details" }),
+  ).toContainText("72%");
+  await page.evaluate(() =>
+    Object.assign(window, {
+      hardwareSample: { imu: false, lidar: true, battery: null },
+      hardwareDevices: { audio: false },
+    }),
+  );
+  await page
+    .getByRole("button", { name: "Refresh hardware connections" })
+    .click();
+  await expect(row("IMU")).toContainText("Not connected");
+  await expect(row("LiDAR")).toContainText("Connected");
+  await expect(row("Battery")).toContainText("Not connected");
+  await expect(row("Speakers")).toContainText("Not connected");
+  await page.evaluate(() => Object.assign(window, { statusFailure: true }));
+  await page
+    .getByRole("button", { name: "Refresh hardware connections" })
+    .click();
+  await expect(row("LiDAR")).toContainText("Not checked");
+  await expect(row("Left shoulder pan")).toContainText("Not checked");
+  expect(
+    await page.evaluate(() =>
+      (Reflect.get(window, "actions") as { op: string }[]).some((a) =>
+        ["remote", "local", "observe", "drive"].includes(a.op),
       ),
     ),
   ).toBe(false);

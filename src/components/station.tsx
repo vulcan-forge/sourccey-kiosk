@@ -32,12 +32,14 @@ export type State = {
       arms: Record<string, { ready: boolean }>;
     };
     battery?: {
+      healthy?: boolean;
+      error?: string;
       voltage: number;
       current_a: number;
       state_of_charge: number;
       remaining_capacity_ah: number;
       max_capacity_ah: number;
-    };
+    } | null;
     imu?: boolean;
     lidar?: boolean;
     cameras?: Record<string, boolean>;
@@ -120,18 +122,48 @@ export function label(s?: State) {
                   : "Workstation ready"
                 : s.mode + " · " + s.message;
 }
-const hardwareNames: Record<string, string> = {
-  robotLeftArm: "Left arm",
-  robotRightArm: "Right arm",
-  cameraFrontLeft: "Front left camera",
-  cameraFrontRight: "Front right camera",
-  cameraWristLeft: "Left wrist camera",
-  cameraWristRight: "Right wrist camera",
-  cameraFrontBottom: "Front bottom camera",
-  lidarFront: "LiDAR",
-  audio: "Speaker",
-  microphone: "Microphone",
-};
+const armMotors = [
+  "Shoulder pan",
+  "Shoulder lift",
+  "Elbow flex",
+  "Wrist flex",
+  "Wrist roll",
+  "Gripper",
+] as const;
+function hardwareConnections(state?: State, sys?: System) {
+  const sample = state?.protocol === 1 ? state.sample : undefined;
+  const battery = sample?.battery;
+  return [
+    // The current host reports arm readiness, not individual motor health.
+    // Keep each motor unverified until the host supplies individual readings.
+    ...(["Left", "Right"] as const).flatMap((side) =>
+      armMotors.map((motor) => ({
+        name: `${side} ${motor.toLowerCase()}`,
+        connected: undefined,
+        icon: "robot" as const,
+      })),
+    ),
+    {
+      name: "Speakers",
+      connected: sys?.devices.audio,
+      icon: "speaker" as const,
+    },
+    { name: "IMU", connected: sample?.imu, icon: "chip" as const },
+    { name: "LiDAR", connected: sample?.lidar, icon: "lidar" as const },
+    {
+      name: "Battery",
+      icon: "battery" as const,
+      connected:
+        battery === undefined
+          ? undefined
+          : !!battery &&
+            battery.healthy !== false &&
+            !battery.error &&
+            Number.isFinite(battery.voltage) &&
+            battery.voltage > 0,
+    },
+  ];
+}
 export function Nav() {
   const pathname = usePathname();
   const path =
@@ -170,7 +202,14 @@ export function Nav() {
 }
 type Detail = "battery" | "temperature" | "network";
 function batteryPercent(state?: State) {
-  const value = state?.sample.battery?.state_of_charge;
+  const battery = state?.protocol === 1 ? state.sample.battery : undefined;
+  const value =
+    battery &&
+    battery.healthy !== false &&
+    !battery.error &&
+    battery.voltage > 0
+      ? battery.state_of_charge
+      : undefined;
   return typeof value === "number" &&
     Number.isFinite(value) &&
     value >= 0 &&
@@ -293,8 +332,8 @@ export function Overview() {
   const state = usePoll<State>("status", 1000),
     sys = usePoll<System>("system", 10000),
     [detail, open] = useState<Detail>();
-  const devices = Object.entries(sys?.devices ?? {}),
-    detected = devices.filter(([, v]) => v).length;
+  const devices = hardwareConnections(state, sys),
+    connected = devices.filter((device) => device.connected === true).length;
   return (
     <>
       <section className="box welcome-panel">
@@ -361,53 +400,50 @@ export function Overview() {
             <span>
               Hardware connections{" "}
               <small>
-                {devices.length
-                  ? detected + "/" + devices.length + " detected"
-                  : "Status unavailable"}
+                {connected}/{devices.length} connected
               </small>
             </span>
             <button
               type="button"
               className="icon-button"
               aria-label="Refresh hardware connections"
-              disabled={!sys}
+              disabled={!sys && !state}
               onClick={(event) => {
                 event.preventDefault();
                 void polls.get("system")?.refresh?.();
+                void polls.get("status")?.refresh?.();
               }}
             >
               <Icon name="refresh" />
             </button>
           </summary>
-          <p style={{ paddingInline: 16 }} className="hint">
-            Detected devices have a system path. Live health comes from the
-            robot service.
-          </p>
-          <div className="hardware-grid">
-            {devices.map(([name, value]) => (
-              <div className="row" key={name}>
-                <span>{hardwareNames[name] || name}</span>
-                <strong>{value ? "Detected" : "Missing"}</strong>
-              </div>
-            ))}
-            {Object.entries({
-              ...state?.sample.cameras,
-              IMU: state?.sample.imu,
-              LiDAR: state?.sample.lidar,
-              ...Object.fromEntries(
-                Object.entries(state?.sample.capabilities?.arms ?? {}).map(
-                  ([name, value]) => [name + " arm", value.ready],
-                ),
-              ),
-            }).map(([name, value]) => (
-              <div className="row" key={name}>
-                <span>{name}</span>
-                <strong>
-                  {value === undefined
-                    ? "Awaiting service"
-                    : value
-                      ? "Ready"
-                      : "Unavailable"}
+          <div
+            className="hardware-grid"
+            aria-label="Hardware connection status"
+          >
+            {devices.map(({ name, connected, icon }) => (
+              <div
+                className="hardware-connection"
+                key={name}
+                data-connected={
+                  connected === undefined ? "unknown" : String(connected)
+                }
+              >
+                <Icon className="hardware-device-icon" name={icon} />
+                <span className="hardware-device-name">{name}</span>
+                <strong
+                  data-connected={
+                    connected === undefined ? "unknown" : String(connected)
+                  }
+                >
+                  <span className="connection-dot" aria-hidden="true" />
+                  <span className="connection-status-text">
+                    {connected === undefined
+                      ? "Not checked"
+                      : connected
+                        ? "Connected"
+                        : "Not connected"}
+                  </span>
                 </strong>
               </div>
             ))}
