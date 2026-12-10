@@ -40,6 +40,10 @@ export type State = {
       remaining_capacity_ah: number;
       max_capacity_ah: number;
     } | null;
+    motors?: Record<
+      string,
+      { connected: boolean | null; age_s: number | null }
+    >;
     imu?: boolean;
     lidar?: boolean;
     cameras?: Record<string, boolean>;
@@ -134,14 +138,25 @@ function hardwareConnections(state?: State, sys?: System) {
   const sample = state?.protocol === 1 ? state.sample : undefined;
   const battery = sample?.battery;
   return [
-    // The current host reports arm readiness, not individual motor health.
-    // Keep each motor unverified until the host supplies individual readings.
     ...(["Left", "Right"] as const).flatMap((side) =>
-      armMotors.map((motor) => ({
-        name: `${side} ${motor.toLowerCase()}`,
-        connected: undefined,
-        icon: "robot" as const,
-      })),
+      armMotors.map((motor) => {
+        const reading =
+          sample?.motors?.[
+            `${side.toLowerCase()}_${motor.toLowerCase().replaceAll(" ", "_")}`
+          ];
+        return {
+          name: `${side} ${motor.toLowerCase()}`,
+          connected:
+            typeof reading?.connected === "boolean" &&
+            typeof reading.age_s === "number" &&
+            Number.isFinite(reading.age_s) &&
+            reading.age_s >= 0 &&
+            reading.age_s < 10
+              ? reading.connected
+              : undefined,
+          icon: "robot" as const,
+        };
+      }),
     ),
     {
       name: "Speakers",

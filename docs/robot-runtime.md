@@ -9,12 +9,35 @@ maintain a second robot loop.
 The kiosk's lightweight systemd supervisor owns session selection, confirmation,
 local IPC and the hardware lock. It starts independently of the UI. Full setup enables an observation-only
 background job after a short delay; this opens cameras and sensors without
-constructing motor devices. It does not gate local touchscreen startup. Local mode initializes
+constructing a motor controller. A read-only servo probe checks the 12 configured
+servo IDs while actions are disabled. It does not gate local touchscreen startup. Local mode initializes
 no cameras or cloud connection. The observation host starts the optional relay independently of motor readiness.
 Explicit action enable initializes the motor controller in that same host;
 viewing works without motor power or calibration. Cloud authentication and retries run outside the motor
 thread and do not delay touchscreen startup. Pairing credentials and calibration
 remain under the existing robot account; the UI only exposes pairing controls.
+
+## Hardware connection verification
+
+The host's observation session owns a read-only servo worker. It opens each arm
+bus without a handshake and reads the model register for IDs 1–6 (left) and 7–12
+(right), every three seconds. It never calibrates, writes a position, changes
+configuration or torque, or creates the follower/controller. Port closure
+explicitly uses `disable_torque=False`. The existing host hardware lock covers
+this worker; no separate diagnostic process opens the devices.
+
+Enabling actions first stops and joins the worker. If a port cannot be released,
+actions remain disabled. During actions, connection status reuses actual motor
+observations and adds no serial reads to the control loop. Disarming closes the
+controller before restarting discovery. A missing reply marks only that servo
+not connected; unavailable or stale readings remain unknown (10 seconds for
+probes, 2 seconds for controller observations). A fresh host sample exposes the
+12 individual results in `sample.motors`; the UI also rejects stale motor ages.
+Older runtimes without that field continue to show motors as not checked.
+
+IMU and LiDAR require healthy host telemetry; battery detection requires valid
+battery data. Speaker detection means the OS exposes an audio playback device;
+it does not measure sound at the speaker. No connection check enables actions.
 
 ## Control ownership and stopping
 

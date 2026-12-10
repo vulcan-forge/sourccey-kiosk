@@ -952,6 +952,12 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
   await page.addInitScript(() =>
     Object.assign(window, {
       hardwareSample: {
+        motors: {
+          left_shoulder_pan: { connected: true, age_s: 0.2 },
+          left_shoulder_lift: { connected: false, age_s: 0.2 },
+          left_elbow_flex: { connected: true, age_s: 12 },
+          right_gripper: { connected: false, age_s: 1 },
+        },
         imu: true,
         lidar: false,
         battery: { voltage: 25, state_of_charge: 72 },
@@ -973,7 +979,7 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
   await expect(page.locator(".hardware-connection")).toHaveCount(16);
   await expect(
     page.locator('.hardware-connection strong[data-connected="unknown"]'),
-  ).toHaveCount(12);
+  ).toHaveCount(9);
   const row = (name: string) =>
     page
       .locator(".hardware-connection")
@@ -990,7 +996,11 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
     "background-color",
     "rgb(248, 113, 113)",
   );
-  await expect(row("Left shoulder pan").locator(".connection-dot")).toHaveCSS(
+  await expect(row("Left shoulder pan")).toContainText("Connected");
+  await expect(row("Left shoulder lift")).toContainText("Not connected");
+  await expect(row("Right gripper")).toContainText("Not connected");
+  await expect(row("Left elbow flex")).toContainText("Not checked");
+  await expect(row("Right shoulder pan").locator(".connection-dot")).toHaveCSS(
     "background-color",
     "rgb(116, 128, 147)",
   );
