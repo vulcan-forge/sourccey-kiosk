@@ -1,6 +1,7 @@
 import Link from "next/link";
 import Settings from "@/components/settings";
 import { Icon } from "@/components/icon";
+import { Pairing } from "@/components/station";
 export default function Page() {
   return (
     <>
@@ -9,6 +10,7 @@ export default function Page() {
         <p>Manage your robot&apos;s configuration and credentials</p>
       </div>
       <Settings />
+      <Pairing />
       <div className="settings-links">
         {(
           [

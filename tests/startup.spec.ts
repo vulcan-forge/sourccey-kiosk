@@ -39,10 +39,10 @@ for (const viewport of [
     ).toBe(true);
     await page
       .locator("summary")
-      .filter({ hasText: "About this kiosk" })
+      .filter({ hasText: "Hardware connections" })
       .click();
     await expect(
-      page.getByText("The local interface is available.", { exact: false }),
+      page.getByText("Detected devices have a system path.", { exact: false }),
     ).toBeVisible();
     expect(failures).toEqual([]);
     const paint = await page.evaluate(() =>
@@ -76,9 +76,12 @@ test("home and disclosure work with JavaScript disabled", async ({
   await expect(
     page.getByRole("heading", { name: "Welcome back!" }),
   ).toBeVisible();
-  await page.locator("summary").filter({ hasText: "About this kiosk" }).click();
+  await page
+    .locator("summary")
+    .filter({ hasText: "Hardware connections" })
+    .click();
   await expect(
-    page.getByText("The local interface is available.", { exact: false }),
+    page.getByText("Detected devices have a system path.", { exact: false }),
   ).toBeVisible();
   await context.close();
 });
@@ -114,8 +117,7 @@ test("Settings stays selected throughout its sections and kiosk updates", async 
 test("update panel handles a browser preview without calling a robot service", async ({
   page,
 }) => {
-  await page.goto("/");
-  await page.locator("summary").filter({ hasText: "Software updates" }).click();
+  await page.goto("/setup/");
   await expect(page.getByRole("status")).toHaveText(
     "Update checks are available on your robot.",
   );
@@ -146,8 +148,7 @@ test("update installation requires maintenance authorization", async ({
       },
     });
   });
-  await page.goto("/");
-  await page.locator("summary").filter({ hasText: "Software updates" }).click();
+  await page.goto("/setup/");
   await expect(
     page.getByRole("button", { name: "Install and restart kiosk" }),
   ).toBeDisabled();
@@ -226,8 +227,7 @@ test("an authorized update requests the fixed install job", async ({
       },
     });
   });
-  await page.goto("/");
-  await page.locator("summary").filter({ hasText: "Software updates" }).click();
+  await page.goto("/setup/");
   await page.getByRole("button", { name: "Install and restart kiosk" }).click();
   await expect(
     page.getByText("Your update request has been queued.", { exact: true }),

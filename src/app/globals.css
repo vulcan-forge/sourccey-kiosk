@@ -547,6 +547,75 @@ input:not([type="checkbox"]) {
 .settings-links .box p {
   min-height: 44px;
 }
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+  padding-block: 4px 12px;
+}
+.settings-page .page-heading p {
+  margin-top: 6px;
+  font-size: 14px;
+}
+.settings-page .box > h2 {
+  font-size: 18px;
+}
+.settings-page .box > p {
+  margin: 8px 0 16px;
+}
+.settings-page dl {
+  margin: 16px 0;
+}
+.settings-page .row {
+  margin-top: 8px;
+  padding: 12px 14px;
+}
+.settings-page fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.settings-page label {
+  margin: 12px 0;
+}
+.settings-page .form-grid > label {
+  margin-bottom: 0;
+}
+.settings-page .settings-links > .box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.settings-page .settings-links {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+.page-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.page-actions .action {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+}
+.settings-page .settings-links h2 {
+  font-size: 16px;
+}
+.settings-page .settings-links .box p {
+  margin: 0;
+  min-height: 0;
+  flex: 1;
+  font-size: 13px;
+}
+.settings-page .settings-links .action {
+  margin: 0;
+}
 .badge {
   display: inline-flex;
   align-items: center;
@@ -901,6 +970,49 @@ details[open] > .hardware-summary > span:before {
   margin: 0;
   font-size: 1rem;
   font-weight: 600;
+}
+.robot-action-bar {
+  display: flex;
+}
+.robot-action-bar .action-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+}
+.robot-action-bar .green:hover:enabled {
+  background: #15803d;
+  border-color: #22c55e;
+}
+.robot-action-bar .stop {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: white;
+}
+.robot-action-bar .stop:hover:enabled {
+  background: #b91c1c;
+  border-color: #ef4444;
+}
+.robot-logs {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid #334155;
+}
+.robot-logs h2 {
+  margin-bottom: 12px;
+  font-size: 16px;
+}
+.robot-logs pre {
+  margin: 0;
+  min-height: 160px;
+  max-height: 48dvh;
+}
+.calibration-status {
+  margin-block: 16px;
+}
+.settings-page .robot-action-bar {
+  margin-top: 16px;
 }
 .action-header {
   display: flex;

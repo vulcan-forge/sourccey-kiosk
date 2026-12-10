@@ -532,15 +532,20 @@ export function Pairing({ developer = false }: { developer?: boolean }) {
   );
 }
 export function Logs() {
-  const [open, set] = useState(false);
   return (
-    <details className="box" onToggle={(e) => set(e.currentTarget.open)}>
-      <summary>Service logs</summary>
-      {open && <Tail />}
-    </details>
+    <section className="robot-logs" aria-label="Robot logs">
+      <h2>Logs</h2>
+      <Tail />
+    </section>
   );
 }
 function Tail() {
   const lines = usePoll<string>("logs", 2500);
-  return <pre>{lines || "No logs available."}</pre>;
+  return (
+    <pre aria-label="Robot service log output" tabIndex={0}>
+      {lines === undefined
+        ? "Logs unavailable."
+        : lines || "No logs available."}
+    </pre>
+  );
 }

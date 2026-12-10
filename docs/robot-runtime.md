@@ -29,7 +29,7 @@ Session shutdown stops motion before closing telemetry, relay and devices.
 A systemd restart can resume observation-only viewing, with actions disabled.
 It never restarts motor control. Set `enabled: false` in the trusted
 `/etc/sourccey-kiosk/observations.json` profile to disable automatic viewing.
-**Stop robot host** under Advanced robot settings closes the entire job and
+**Stop robot host** under Settings → Developer Settings → Robot maintenance closes the entire job and
 suspends automatic viewing until the next service start; the primary
 **Stop actions** button keeps observations running.
 
@@ -144,7 +144,7 @@ credentials are retained separately and are not reused by this protocol.
 Choose **Connect** on that robot in the app to view observations. No action
 commands or ownership claim are sent by connecting. Explicitly enable
 **Start accepting actions** on the kiosk to accept fresh commands through
-that existing connection. Earlier commands are discarded. Touchscreen arrows and lift controls are available
+that existing connection. Earlier commands are discarded. Touchscreen arrows and lift controls in Developer Settings are available
 in the same action session. The first kiosk/LAN/cloud source owns control until
 an explicit stop and start; touchscreen release does not hand control to queued
 workstation commands. Arrow keys/WASD drive the base and Page Up/Page Down or Q/E

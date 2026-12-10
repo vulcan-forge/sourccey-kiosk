@@ -2,32 +2,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, label, usePoll, type State } from "./station";
 import { Icon } from "./icon";
-import { Modal } from "./modal";
-const jobs = {
-  calibrate: [
-    "Auto calibrate",
-    "Apply the packaged arm ranges. Clear the workspace first.",
-  ],
-  full: [
-    "Full calibration",
-    "Both arms and the lift will move to their limits and replace the saved ranges. Clear the entire workspace.",
-  ],
-  untorque: [
-    "Release arm torque",
-    "Support both arms before releasing torque. They may drop.",
-  ],
-};
-type Job = keyof typeof jobs;
-type Operation = Job | "remote" | "observe" | "stop" | "disarm";
-export default function Controls() {
+
+export default function Controls({ manual = false }: { manual?: boolean }) {
   const state = usePoll<State>("status", 500),
     [session, set] = useState(""),
     [error, fail] = useState(""),
-    [busy, wait] = useState(false),
-    [job, choose] = useState<Job>();
-  const idle = state?.protocol === 1 && state.mode === "idle";
-  async function run(op: Operation) {
-    choose(undefined);
+    [busy, wait] = useState(false);
+  async function run(op: "remote" | "disarm") {
     wait(true);
     fail("");
     set("");
@@ -37,162 +18,63 @@ export default function Controls() {
         epoch: state?.epoch,
       });
       if (op === "remote") set(reply.session ?? "");
-    } catch (e) {
-      fail(String(e));
+    } catch (error) {
+      fail(String(error));
     } finally {
       wait(false);
     }
   }
-  const viewing =
-    !!state?.sample.pid && ["observe", "remote"].includes(state.mode);
   const actions =
     state?.mode === "remote" && state.sample.control?.actions_enabled === true;
   const accepting = state?.mode === "remote";
   const canEnable =
-    !!state && state.protocol === 1 && (idle || state.mode === "observe");
+    state?.protocol === 1 && ["idle", "observe"].includes(state.mode);
   const owner = state?.sample.control?.owner;
   const workstation = owner === "lan" || owner === "cloud";
   return (
     <>
-      <section className="box robot-controls">
-        <div className="action-header">
-          <div>
-            <h2 className="icon-heading">
-              <Icon name="robot" />
-              sourccey
-            </h2>
-
-            <span className={"badge" + (actions ? " enabled" : "")}>
-              {actions
-                ? workstation
-                  ? "Workstation control"
-                  : owner === "kiosk"
-                    ? "Touchscreen control"
-                    : "Waiting for commands"
-                : label(state)}
-            </span>
-          </div>
-          <button
-            className={
-              accepting ? "stop action-button" : "primary action-button"
-            }
-            disabled={busy || (!canEnable && !accepting) || state?.stopping}
-            onClick={() => run(accepting ? "disarm" : "remote")}
-          >
-            {accepting
-              ? "Stop actions"
-              : state?.mode === "disarming"
-                ? "Stopping actions…"
-                : "Start accepting actions"}
-          </button>
-        </div>
-        {!actions && (
-          <p className="hint">
-            {accepting
-              ? "Enabling actions. Movement controls become available when the hardware is ready."
-              : "Keep the area clear, then start to enable touchscreen and workstation control."}
-          </p>
-        )}
-        <p className="hint">
-          {viewing
-            ? "Observations are available."
-            : "Observations start with the robot host and remain available after stopping actions."}
-        </p>
-        {actions &&
-          (workstation ? (
-            <p role="status">
-              The workstation owns this session. Stop and start actions to
-              switch to touchscreen control.
-            </p>
-          ) : session && state.sample.capabilities ? (
-            <Pad
-              key={session}
-              session={session}
-              caps={state.sample.capabilities}
-            />
-          ) : (
-            <p>
-              Stop and start actions to use touchscreen controls after reopening
-              this screen.
-            </p>
-          ))}
-        {actions && owner === "kiosk" && (
-          <p className="hint">
-            The touchscreen owns this session. Stop and start actions to switch
-            to workstation control.
-          </p>
-        )}
-        {state?.message && <p role="status">{state.message}</p>}
-        {error && <p role="alert">{error}</p>}
-      </section>
-      <details className="box">
-        <summary>Advanced robot settings</summary>
-        <div className="control-section">
-          <h2>Observation host</h2>
-          <p>
-            View cameras and sensors with actions disabled. Stop the host before
-            calibration or maintenance.
-          </p>
-          <button disabled={!idle || busy} onClick={() => run("observe")}>
-            Start observations only
-          </button>
-          <button
-            disabled={!state || idle || state.stopping || busy}
-            onClick={() => run("stop")}
-          >
-            Stop robot host
-          </button>
-        </div>
-        <div className="control-section">
-          <h2 className="icon-heading">
-            <Icon name="tools" /> Calibration & Arm Torque
-          </h2>
-          <CalibrationStatus />
-          {(["calibrate", "full", "untorque"] as const).map((op) => (
-            <button
-              key={op}
-              disabled={!idle || busy}
-              onClick={() => choose(op)}
-            >
-              {jobs[op][0]}
-            </button>
-          ))}
-        </div>
-      </details>
-      {job && (
-        <Confirm
-          title={jobs[job][0]}
-          message={jobs[job][1]}
-          cancel={() => choose(undefined)}
-          accept={() => run(job)}
-          disabled={!idle || busy}
-        />
+      <div className="robot-action-bar">
+        <button
+          className={(accepting ? "stop" : "green") + " action-button"}
+          disabled={busy || (!canEnable && !accepting) || state?.stopping}
+          aria-pressed={actions}
+          aria-busy={busy || (accepting && !actions)}
+          onClick={() => void run(accepting ? "disarm" : "remote")}
+        >
+          <Icon name={accepting ? "stop" : "play"} />
+          {accepting
+            ? "Stop actions"
+            : state?.mode === "disarming"
+              ? "Stopping actions…"
+              : "Start accepting actions"}
+        </button>
+      </div>
+      {manual && (
+        <>
+          <p className="hint">{label(state)}</p>
+          {actions &&
+            (workstation ? (
+              <p role="status">
+                The workstation owns this session. Stop and start actions to
+                switch to touchscreen control.
+              </p>
+            ) : session && state.sample.capabilities ? (
+              <Pad
+                key={session}
+                session={session}
+                caps={state.sample.capabilities}
+              />
+            ) : (
+              <p className="hint">
+                Stop and start actions to use touchscreen controls after
+                reopening this screen.
+              </p>
+            ))}
+        </>
       )}
+      {state?.message && <p role="status">{state.message}</p>}
+      {error && <p role="alert">{error}</p>}
     </>
-  );
-}
-
-function Confirm({
-  title,
-  message,
-  cancel,
-  accept,
-  disabled,
-}: {
-  title: string;
-  message: string;
-  cancel: () => void;
-  accept: () => void;
-  disabled: boolean;
-}) {
-  return (
-    <Modal title={title} close={cancel}>
-      <p>{message}</p>
-      <button onClick={cancel}>Cancel</button>
-      <button className="primary" disabled={disabled} onClick={accept}>
-        Confirm
-      </button>
-    </Modal>
   );
 }
 
@@ -476,33 +358,5 @@ function Pad({
       </details>
       {error && <p role="alert">{error}</p>}
     </div>
-  );
-}
-
-function CalibrationStatus() {
-  const saved = usePoll<Record<string, { saved: boolean }>>(
-    "calibration",
-    15000,
-  );
-  return (
-    <details style={{ marginBlock: 16 }}>
-      <summary>Calibration Configuration</summary>
-      <p className="hint">
-        Saved files are checked here. Motor readiness is verified when enabling
-        actions.
-      </p>
-      {["left", "right"].map((side) => (
-        <div className="row" key={side}>
-          <span>{side === "left" ? "Left arm" : "Right arm"}</span>
-          <strong>
-            {!saved
-              ? "Unavailable"
-              : saved[side]?.saved
-                ? "Calibration saved"
-                : "No calibration file found"}
-          </strong>
-        </div>
-      ))}
-    </details>
   );
 }

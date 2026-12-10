@@ -3,11 +3,11 @@ import { Logs } from "@/components/station";
 export default function Robot() {
   return (
     <>
-      <div className="page-heading">
-        <h1>Robot Control</h1>
-      </div>
-      <Controls />
-      <Logs />
+      <h1 className="sr-only">Robot control</h1>
+      <section className="box robot-controls">
+        <Controls />
+        <Logs />
+      </section>
     </>
   );
 }

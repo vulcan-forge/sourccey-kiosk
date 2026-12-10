@@ -27,7 +27,9 @@ Observation viewing creates no motor controller. Actions require local kiosk
 enable; earlier input is discarded. Release, expiry, focus loss, navigation and
 UI restart do not resume movement. Hold-to-drive is the default. Tap latch is an
 explicit choice and still requires short-lived renewals; losing focus stops it.
-The Robot page has one primary Start accepting actions / Stop actions button.
+Home contains only the overview. Pairing and updates are available in Settings.
+The Robot page has one green Start accepting actions / red Stop actions button
+with live logs below. Manual controls and robot maintenance live in Developer Settings.
 Stopping actions keeps observations running; observation-host and calibration
 controls are under Advanced robot settings. While actions are enabled, arrow
 keys/WASD and touchscreen arrows drive the base; Page Up/Page Down or Q/E and

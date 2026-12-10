@@ -185,8 +185,9 @@ not record audio or guess a microphone when several capture devices exist.
 A non-USB microphone may require a device-specific overlay. The audited
 computer-setup repo does not specify one.
 
-The Robot page uses one **Start accepting actions / Stop actions** button.
-Touchscreen arrows and lift controls share the observation host with workstation
+The Robot page uses one green **Start accepting actions** / red **Stop actions**
+button with live logs below. Touchscreen arrows and lift controls in Developer
+Settings share the observation host with workstation
 control. Stopping actions keeps observations running. Standalone local mode
 leaves cameras unopened; use the supervised observation host to
 verify frames from all five cameras and fresh LiDAR telemetry. The setup does

@@ -70,9 +70,9 @@ hardware or requests motion.
 
 ## Startup design
 
-- Home content is rendered at build time. The small software-update panel is
-  interactive, but makes no calls until opened. The home screen and its native
-  disclosures work with JavaScript disabled. Next.js ships its framework bootstrap.
+- Home contains the build-time rendered overview and native hardware disclosure.
+  Pairing and software updates live in Settings. The overview and hardware
+  disclosure work with JavaScript disabled. Next.js ships its framework bootstrap.
 - Fonts, styles, icons, and scripts are local. There are no font downloads,
   external image requests, analytics, database initialization or model imports
   on the UI boot path. Local status refreshes after rendering.

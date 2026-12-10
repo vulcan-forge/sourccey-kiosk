@@ -174,17 +174,13 @@ test.beforeEach(async ({ page }) => {
 test("one action button enables drive, sends release on blur and keeps observations on stop", async ({
   page,
 }) => {
-  await page.goto("/robot/");
+  await page.goto("/settings/developer/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
   const forward = page.getByRole("button", { name: /Forward/ });
   await expect(forward).toBeEnabled();
   await expect(page.getByText("Lift up")).toBeEnabled();
-  await page.getByText("Advanced robot settings", { exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Full calibration" }),
-  ).toBeDisabled();
   await forward.hover();
   await page.mouse.down();
   const keys = () =>
@@ -228,14 +224,35 @@ test("offline controls stay disabled", async ({ page }) => {
   await expect(
     page.getByRole("button", { name: "Start accepting actions", exact: true }),
   ).toBeDisabled();
-  await page.getByText("Advanced robot settings", { exact: true }).click();
-  await expect(page.getByText("Full calibration")).toBeDisabled();
+  await expect(page.getByText("Advanced robot settings")).toHaveCount(0);
+});
+
+test("maintenance stays in Developer Settings and requires the host to be stopped", async ({
+  page,
+}) => {
+  await page.goto("/settings/developer/");
+  await page.evaluate(() => sessionStorage.setItem("fixtureMode", "observe"));
+  await page.reload();
+  await page.getByText("Robot maintenance", { exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Full calibration", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Stop robot host", exact: true }),
+  ).toBeEnabled();
+  expect(
+    await page.evaluate(() =>
+      (Reflect.get(window, "actions") as { op: string }[]).some((action) =>
+        ["remote", "stop", "calibrate", "full", "untorque"].includes(action.op),
+      ),
+    ),
+  ).toBe(false);
 });
 
 test("Vulcan pairing submits the app code only through native IPC and clears the input", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/settings/");
   const code = page.getByLabel("Vulcan pairing code");
   await code.fill("a".repeat(32));
   await page.getByRole("button", { name: "Pair robot", exact: true }).click();
@@ -253,32 +270,36 @@ test("Vulcan pairing submits the app code only through native IPC and clears the
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
 });
 
-test("one button enables actions and stops without shutting down observations", async ({
+test("Robot has one action toggle and live logs, and stopping preserves observations", async ({
   page,
 }) => {
   await page.goto("/robot/");
-  await page.getByText("Advanced robot settings", { exact: true }).click();
-  await page
-    .getByRole("button", { name: "Start observations only", exact: true })
-    .click();
-  await expect(
-    page.getByText("Observations are available.", { exact: true }),
-  ).toBeVisible();
+  await page.evaluate(() => sessionStorage.setItem("fixtureMode", "observe"));
+  await page.reload();
+  const start = page.getByRole("button", {
+    name: "Start accepting actions",
+    exact: true,
+  });
+  await expect(start).toBeEnabled();
+  await expect(page.getByLabel("Robot service log output")).toContainText(
+    "Fixture:",
+  );
   await expect(page.getByRole("button", { name: /Forward/ })).toHaveCount(0);
-  await page
-    .getByRole("button", { name: "Start accepting actions", exact: true })
-    .click();
-  await expect(page.getByRole("button", { name: /Forward/ })).toBeEnabled();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.getByRole("button", { name: "Stop actions", exact: true }).click();
-  await expect(
-    page.getByText("Observations are available.", { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: /Forward/ })).toHaveCount(0);
+  await start.click();
+  const stop = page.getByRole("button", { name: "Stop actions", exact: true });
+  await expect(stop).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("ArrowUp");
+  await stop.click();
+  await expect(start).toBeEnabled();
+  await page.reload();
+  await expect(start).toBeEnabled();
+  await expect(page.getByLabel("Robot service log output")).toContainText(
+    "Fixture:",
+  );
   expect(
     await page.evaluate(() =>
-      (Reflect.get(window, "actions") as { op: string }[]).some(
-        (a) => a.op === "stop" || a.op === "local" || a.op === "drive",
+      (Reflect.get(window, "actions") as { op: string }[]).some((a) =>
+        ["stop", "local", "drive", "observe"].includes(a.op),
       ),
     ),
   ).toBe(false);
@@ -287,7 +308,7 @@ test("one button enables actions and stops without shutting down observations", 
 test("arrow keys and lift keys stop on release, and unavailable axes stay disabled", async ({
   page,
 }) => {
-  await page.goto("/robot/");
+  await page.goto("/settings/developer/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
@@ -326,7 +347,7 @@ test("arrow keys and lift keys stop on release, and unavailable axes stay disabl
 test("workstation ownership hides manual input until an explicit stop and start", async ({
   page,
 }) => {
-  await page.goto("/robot/");
+  await page.goto("/settings/developer/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
@@ -354,7 +375,7 @@ test("workstation ownership hides manual input until an explicit stop and start"
 test("tap and diagonal manual controls stop on focus loss and never resume after a reload", async ({
   page,
 }) => {
-  await page.goto("/robot/");
+  await page.goto("/settings/developer/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
@@ -422,6 +443,15 @@ test("compact Home keeps its overview visible and removes redundant actions", as
     page.getByRole("link", { name: /Review the robot account password/ }),
   ).toHaveCount(0);
   await expect(page.locator("main > .strip")).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Register Robot", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByText("About this kiosk", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByText("Software updates", { exact: true })).toHaveCount(
+    0,
+  );
   const overview = await page.locator(".welcome-panel").boundingBox();
   expect(overview!.y + overview!.height).toBeLessThan(400);
   const sidebar = await page
@@ -643,12 +673,12 @@ test("enabling actions keeps Stop available and waits for actual hardware readin
     ),
   ).toBe(false);
   await page.getByRole("button", { name: "Stop actions", exact: true }).click();
-  await expect(
-    page.getByText("Observations are available.", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByLabel("Robot service log output")).toContainText(
+    "Fixture:",
+  );
 });
 
-test("base and lift controls fit the Pi touchscreen without scrolling", async ({
+test("Robot toggle and logs fit the Pi touchscreen without scrolling", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 800, height: 480 });
@@ -656,17 +686,11 @@ test("base and lift controls fit the Pi touchscreen without scrolling", async ({
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
-  for (const name of [
-    "Stop actions",
-    "↑ Forward",
-    "↓ Back",
-    "Lift up",
-    "Lift down",
-  ]) {
-    await expect(
-      page.getByRole("button", { name, exact: true }),
-    ).toBeInViewport();
-  }
+  await expect(
+    page.getByRole("button", { name: "Stop actions", exact: true }),
+  ).toBeInViewport();
+  await expect(page.getByLabel("Robot service log output")).toBeInViewport();
+  await expect(page.getByText("Advanced robot settings")).toHaveCount(0);
 });
 
 test("three idle minutes dim the screen and the first tap only wakes it", async ({
@@ -725,7 +749,7 @@ test("three idle minutes dim the screen and the first tap only wakes it", async 
   await start.click();
   await page.clock.fastForward(501);
   await expect(
-    page.getByRole("button", { name: "↑ Forward", exact: true }),
+    page.getByRole("button", { name: "Stop actions", exact: true }),
   ).toBeEnabled();
 });
 
@@ -733,7 +757,7 @@ test("idle stops latched movement and a held wake key cannot restart it", async 
   page,
 }) => {
   await page.clock.install();
-  await page.goto("/robot/");
+  await page.goto("/settings/developer/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
@@ -772,7 +796,7 @@ test("physically held controls count as activity and release restarts the idle t
   page,
 }) => {
   await page.clock.install();
-  await page.goto("/robot/");
+  await page.goto("/settings/developer/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
