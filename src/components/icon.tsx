@@ -22,6 +22,8 @@ const paths = {
   tools: "m14 6 4-4a6 6 0 0 1-7 8L3 19l2 2 9-8a6 6 0 0 1 8-7l-4 4Z",
   logs: "M5 2h10l4 4v16H5ZM9 10h6m-6 4h6m-6 4h4",
   lock: "M5 10h14v12H5ZM8 10V6a4 4 0 0 1 8 0v4",
+  microphone:
+    "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8",
   speaker: "M3 9h4l5-5v16l-5-5H3ZM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14",
 } as const;
 export function Icon({

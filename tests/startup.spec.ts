@@ -88,25 +88,36 @@ test("the static server returns a proper missing-page response", async ({
   expect((await request.get("/missing-page/")).status()).toBe(404);
 });
 
-test("Settings stays selected throughout its sections and kiosk updates", async ({
+test("Settings categories fill the screen and preserve navigation", async ({
   page,
 }) => {
-  const nav = page.getByRole("navigation", { name: "Main" });
-  const settings = nav.getByRole("link", { name: "Settings", exact: true });
   for (const path of [
     "/settings/",
+    "/settings/network/",
+    "/settings/audio/",
+    "/settings/system/",
     "/settings/developer/",
     "/settings/logs/",
-    "/setup/",
   ]) {
     await page.goto(path);
-    await expect(settings).toHaveAttribute("aria-current", "page");
-    await expect(nav.locator("[aria-current]")).toHaveCount(1);
+    const nav = page.getByRole("navigation", { name: "Settings categories" });
+    await expect(nav).toBeVisible();
+    await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
+    await expect(
+      page.getByRole("link", { name: "Back to Home" }),
+    ).toBeVisible();
   }
-  await nav.getByRole("link", { name: "Home", exact: true }).click();
-  await expect(settings).not.toHaveAttribute("aria-current");
+  await page.getByRole("link", { name: "Back to Home" }).click();
   await expect(
-    nav.getByRole("link", { name: "Home", exact: true }),
+    page
+      .getByRole("navigation", { name: "Main" })
+      .getByRole("link", { name: "Home", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await page.goto("/setup/");
+  await expect(
+    page
+      .getByRole("navigation", { name: "Main" })
+      .getByRole("link", { name: "Settings", exact: true }),
   ).toHaveAttribute("aria-current", "page");
 });
 

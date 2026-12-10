@@ -12,8 +12,8 @@ export default function Page() {
         </p>
       </div>
       <div className="page-actions">
-        <Link className="action" href="/settings/" prefetch={false}>
-          ← Back to Settings
+        <Link className="action" href="/settings/system/" prefetch={false}>
+          ← Back to System
         </Link>
       </div>
       <DeveloperSettings />

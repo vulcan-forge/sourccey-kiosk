@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { Icon } from "./icon";
 import { Modal } from "./modal";
+import type { AudioState } from "./audio-state";
 const NetworkPanel = lazy(() => import("./network-settings"));
 import { usePathname } from "next/navigation";
 export async function call<T>(
@@ -162,6 +163,11 @@ function hardwareConnections(state?: State, sys?: System) {
       name: "Speakers",
       connected: sys?.devices.audio,
       icon: "speaker" as const,
+    },
+    {
+      name: "Microphone",
+      connected: sys?.devices.microphone,
+      icon: "microphone" as const,
     },
     { name: "IMU", connected: sample?.imu, icon: "chip" as const },
     { name: "LiDAR", connected: sample?.lidar, icon: "lidar" as const },
@@ -344,6 +350,7 @@ export function SystemDialog({
   );
 }
 export function Overview() {
+  const audio = usePoll<AudioState>("audioStatus", 1500);
   const state = usePoll<State>("status", 1000),
     sys = usePoll<System>("system", 10000),
     [detail, open] = useState<Detail>();
@@ -427,6 +434,7 @@ export function Overview() {
                 event.preventDefault();
                 void polls.get("system")?.refresh?.();
                 void polls.get("status")?.refresh?.();
+                void polls.get("audioStatus")?.refresh?.();
               }}
             >
               <Icon name="refresh" />
@@ -436,32 +444,57 @@ export function Overview() {
             className="hardware-grid"
             aria-label="Hardware connection status"
           >
-            {devices.map(({ name, connected, icon }) => (
-              <div
-                className="hardware-connection"
-                key={name}
-                data-connected={
-                  connected === undefined ? "unknown" : String(connected)
-                }
-              >
-                <Icon className="hardware-device-icon" name={icon} />
-                <span className="hardware-device-name">{name}</span>
+            {devices.map(({ name, connected, icon }) => {
+              const isAudio = name === "Microphone" || name === "Speakers";
+              const disabled =
+                connected === true &&
+                (name === "Microphone"
+                  ? audio?.microphone_enabled === false
+                  : name === "Speakers" && audio?.playback_enabled === false);
+              const indicator = (
                 <strong
                   data-connected={
                     connected === undefined ? "unknown" : String(connected)
                   }
+                  data-disabled={disabled}
                 >
                   <span className="connection-dot" aria-hidden="true" />
                   <span className="connection-status-text">
                     {connected === undefined
                       ? "Not checked"
                       : connected
-                        ? "Connected"
+                        ? disabled
+                          ? "Connected · Off"
+                          : "Connected"
                         : "Not connected"}
                   </span>
                 </strong>
-              </div>
-            ))}
+              );
+              return (
+                <div
+                  className="hardware-connection"
+                  key={name}
+                  data-connected={
+                    connected === undefined ? "unknown" : String(connected)
+                  }
+                >
+                  <Icon className="hardware-device-icon" name={icon} />
+                  <span className="hardware-device-name">{name}</span>
+                  {isAudio ? (
+                    <Link
+                      className="hardware-audio-setting"
+                      href="/settings/audio/"
+                      prefetch={false}
+                      aria-label={`${name}${disabled ? " connected but disabled" : ""}. Open Audio settings`}
+                    >
+                      {indicator}
+                    </Link>
+                  ) : (
+                    indicator
+                  )}
+                </div>
+              );
+            })}
           </div>
         </details>
       </section>

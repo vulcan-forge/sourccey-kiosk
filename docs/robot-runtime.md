@@ -206,8 +206,11 @@ existing event service; the WebSocket bridge never opens motor devices.
 
 Full setup creates `/etc/sourccey-kiosk/events.json` only if absent. It maps the
 default ALSA speaker/microphone, recording directory and persistent request
-ledger. Playback and microphone software switches start disabled; enable them
-explicitly in the app. Events are independent of motor ownership in viewing mode. Tune the trusted profile for production audio devices.
+ledger. Fresh playback and microphone software switches start disabled; enable them
+explicitly in Settings → Audio. Runtime 0.2.18 adds persisted independent
+preferences, actual speaker volume and continuous microphone capture; see
+[audio and listening integration](audio-and-listening.md) for its rollout instructions,
+wire contract and commissioning requirements. Existing trusted profiles are preserved. Events are independent of motor ownership in viewing mode. Tune the trusted profile for production audio devices.
 The event service binds loopback by default. Exposing TCP 5557 to a trusted LAN
 requires an explicit `bind_host` and `allowed_peer_addresses` profile; the cloud
 bridge continues to use loopback. LAN telemetry includes the event identity.

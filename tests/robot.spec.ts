@@ -34,6 +34,22 @@ test.beforeEach(async ({ page }) => {
       customApi,
       customPortal,
     });
+    let audio = {
+      session_id: "audio-session",
+      playback_allowed: true,
+      microphone_allowed: true,
+      playback_enabled: false,
+      microphone_enabled: false,
+      executor_available: true,
+      execution_fenced: false,
+      microphone_connected: true,
+      speaker_connected: true,
+      capturing: false,
+      playing: false,
+      volume_supported: true,
+      volume_percent: 50,
+      capabilities: { independent_switches: true, continuous_listening: true },
+    };
     const actions: Record<string, unknown>[] = [];
     Object.assign(window, {
       isTauri: true,
@@ -62,6 +78,31 @@ test.beforeEach(async ({ page }) => {
           if (!input) return {};
           actions.push(input);
           switch (input.op) {
+            case "audioStatus":
+              if (Reflect.get(window, "audioFailure"))
+                throw Error("Audio service disconnected");
+              return Reflect.get(window, "audioState") ?? audio;
+            case "audioDirection":
+              if (Reflect.get(window, "audioChangeFailure"))
+                throw Error("Audio request failed");
+              audio = {
+                ...audio,
+                [input.direction + "_enabled"]: input.enabled,
+                capturing:
+                  input.direction === "microphone" && !input.enabled
+                    ? false
+                    : audio.capturing,
+              };
+              return audio;
+            case "audioVolume":
+              if (Reflect.get(window, "audioChangeFailure"))
+                throw Error("Mixer readback failed");
+              audio = {
+                ...audio,
+                volume_percent:
+                  Math.floor(Number(input.volume_percent) / 2) * 2,
+              };
+              return audio;
             case "status":
               if (Reflect.get(window, "statusFailure")) throw Error("offline");
               if (Reflect.get(window, "hardwareSample"))
@@ -211,7 +252,7 @@ test("one action button enables drive, sends release on blur and keeps observati
 test("touch keyboard edits a network password without persisting it", async ({
   page,
 }) => {
-  await page.goto("/settings/");
+  await page.goto("/settings/network/");
   await page.getByRole("button", { name: /Workshop/ }).click();
   const input = page
     .locator("#network")
@@ -564,15 +605,23 @@ test("Home detail dialogs and preserved settings pages work in the local preview
   await expect(page.getByRole("button", { name: /Workshop/ })).toBeVisible();
   await page.keyboard.press("Escape");
   await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Settings categories" })
+    .getByRole("link", { name: /Network/ })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Robot Wi-Fi Router", exact: true }),
   ).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Settings categories" })
+    .getByRole("link", { name: /System/ })
+    .click();
   await page.getByRole("link", { name: "Open Logs", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Clear Logs", exact: true }),
   ).toBeVisible();
   await page
-    .getByRole("link", { name: "Back to Settings", exact: false })
+    .getByRole("link", { name: "Back to System", exact: false })
     .click();
   await page
     .getByRole("link", { name: "Open Developer Settings", exact: true })
@@ -585,7 +634,7 @@ test("Home detail dialogs and preserved settings pages work in the local preview
 test("saved robot Wi-Fi credentials support broadcast, explicit reveal and returning to Wi-Fi", async ({
   page,
 }) => {
-  await page.goto("/settings/");
+  await page.goto("/settings/network/");
   await page
     .getByLabel("Robot Network Name (SSID)", { exact: true })
     .fill("Robot trial network");
@@ -976,7 +1025,7 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
   );
   await page.goto("/");
   await page.locator(".hardware-summary").click();
-  await expect(page.locator(".hardware-connection")).toHaveCount(16);
+  await expect(page.locator(".hardware-connection")).toHaveCount(17);
   await expect(
     page.locator('.hardware-connection strong[data-connected="unknown"]'),
   ).toHaveCount(9);
@@ -1057,4 +1106,173 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
       ),
     ),
   ).toBe(false);
+});
+
+test("audio switches stay independent, never start capture and use actual volume readback", async ({
+  page,
+}) => {
+  await page.goto("/settings/audio/");
+  const mic = page.getByRole("switch", {
+    name: "Microphone enabled",
+    exact: true,
+  });
+  const speakers = page.getByRole("switch", {
+    name: "Speakers enabled",
+    exact: true,
+  });
+  await expect(mic).toBeEnabled();
+  await expect(mic).not.toBeChecked();
+  await expect(page.getByText("Not recording", { exact: true })).toBeVisible();
+  await mic.click();
+  await expect(mic).toBeChecked();
+  await expect(speakers).not.toBeChecked();
+  await speakers.click();
+  await expect(speakers).toBeChecked();
+  await expect(mic).toBeChecked();
+  await mic.click();
+  await expect(mic).not.toBeChecked();
+  await expect(speakers).toBeChecked();
+  await page.getByLabel("Speaker volume", { exact: true }).fill("75");
+  await page.getByRole("button", { name: "Apply volume", exact: true }).click();
+  await expect(page.locator("output[for='speaker-volume']")).toHaveText("74%");
+  await expect(page.getByLabel("Speaker volume", { exact: true })).toHaveValue(
+    "74",
+  );
+  const changes = await page.evaluate(() =>
+    (Reflect.get(window, "actions") as { op: string }[]).filter(
+      (action) =>
+        !["status", "system", "audioStatus", "screenIdle"].includes(action.op),
+    ),
+  );
+  expect(changes.map((change) => change.op)).toEqual([
+    "audioDirection",
+    "audioDirection",
+    "audioDirection",
+    "audioVolume",
+  ]);
+});
+
+test("home shows independent yellow disabled audio indicators that open Audio", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      hardwareDevices: { audio: true, microphone: true },
+    }),
+  );
+  await page.goto("/");
+  await page.locator(".hardware-summary").click();
+  for (const name of ["Microphone", "Speakers"]) {
+    const link = page.getByRole("link", {
+      name: `${name} connected but disabled. Open Audio settings`,
+    });
+    await expect(link).toBeVisible();
+    await expect(link.locator(".connection-dot")).toHaveCSS(
+      "background-color",
+      "rgb(250, 204, 21)",
+    );
+  }
+  await page
+    .getByRole("link", {
+      name: "Microphone connected but disabled. Open Audio settings",
+    })
+    .click();
+  await expect(page).toHaveURL(/\/settings\/audio\//);
+  await expect(
+    page.getByRole("switch", { name: "Microphone enabled" }),
+  ).toBeVisible();
+});
+
+test("audio reports unavailable mixers, policy restrictions and connection loss", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      audioState: {
+        session_id: "sample",
+        playback_allowed: false,
+        microphone_allowed: true,
+        playback_enabled: false,
+        microphone_enabled: true,
+        capturing: true,
+        microphone_connected: true,
+        speaker_connected: false,
+        executor_available: true,
+        volume_supported: false,
+        volume_percent: null,
+        volume_error: "No playback mixer available",
+        capabilities: { independent_switches: true },
+      },
+    }),
+  );
+  await page.goto("/settings/audio/");
+  await expect(
+    page.getByText("Listening / recording", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("switch", { name: "Microphone enabled" }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("switch", { name: "Speakers enabled" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByLabel("Speaker volume", { exact: true }),
+  ).toBeDisabled();
+  await expect(
+    page.getByText("No playback mixer available", { exact: true }),
+  ).toBeVisible();
+  await page.evaluate(() => Object.assign(window, { audioFailure: true }));
+  await page.getByRole("button", { name: "Refresh audio status" }).click();
+  await expect(page.locator(".feedback[role=alert]")).toContainText(
+    "Audio service disconnected",
+  );
+  await expect(
+    page.getByRole("switch", { name: "Microphone enabled" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByText("Listening / recording", { exact: true }),
+  ).toHaveCount(0);
+});
+
+test("audio request failures are visible and do not display optimistic state", async ({
+  page,
+}) => {
+  await page.goto("/settings/audio/");
+  const mic = page.getByRole("switch", { name: "Microphone enabled" });
+  await expect(mic).toBeEnabled();
+  await page.evaluate(() =>
+    Object.assign(window, { audioChangeFailure: true }),
+  );
+  await mic.click();
+  await expect(page.locator(".feedback[role=alert]")).toContainText(
+    "Audio request failed",
+  );
+  await expect(mic).not.toBeChecked();
+});
+
+test("settings split layout fits the Pi touchscreen and smaller screens", async ({
+  page,
+}) => {
+  for (const width of [1280, 800, 390]) {
+    await page.setViewportSize({ width, height: width === 800 ? 480 : 844 });
+    await page.goto("/settings/audio/");
+    await expect(
+      page.getByRole("switch", { name: "Microphone enabled" }),
+    ).toBeVisible();
+    expect(
+      await page
+        .locator(".settings-workspace")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    const sidebar = await page.locator(".settings-sidebar").boundingBox();
+    const content = await page.locator(".settings-content").boundingBox();
+    expect(sidebar && content).toBeTruthy();
+    if (width > 600) expect(content!.x).toBeGreaterThanOrEqual(sidebar!.width);
+    else
+      expect(content!.y).toBeGreaterThanOrEqual(sidebar!.y + sidebar!.height);
+  }
+  await page.screenshot({ path: "/tmp/kiosk-audio-mobile.png" });
+  await page.setViewportSize({ width: 800, height: 480 });
+  await page.goto("/settings/audio/");
+  await page.screenshot({ path: "/tmp/kiosk-audio-pi.png" });
 });

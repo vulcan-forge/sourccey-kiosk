@@ -1,7 +1,6 @@
 "use client";
 import { useState } from "react";
 import { call, usePoll, type System } from "./station";
-import NetworkSettings from "./network-settings";
 export default function Settings() {
   const sys = usePoll<System & { username?: string }>("system", 10000);
   const [editing, edit] = useState(false),
@@ -134,7 +133,6 @@ export default function Settings() {
           </p>
         )}
       </section>
-      <NetworkSettings />
     </>
   );
 }

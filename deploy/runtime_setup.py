@@ -207,7 +207,7 @@ def install(user):
         check=True,
     )
     subprocess.run(["udevadm", "settle", "--timeout=10"], check=True)
-    for name in ("manager.py", "station.py", "LICENSE"):
+    for name in ("manager.py", "station.py", "audio.py", "LICENSE"):
         install_file("/opt/sourccey-host/" + name, (HERE / "robot" / name).read_text())
     # Full setup retires the old kiosk-specific loop after installing the shared host.
     Path("/opt/sourccey-host/worker.py").unlink(missing_ok=True)

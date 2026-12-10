@@ -30,16 +30,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "deb"
-    ],
+    "targets": ["deb"],
     "category": "Utility",
     "shortDescription": "Sourccey robot touchscreen interface",
-    "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/256x256.png"
-    ],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png"],
     "linux": {
       "deb": {
         "depends": [
@@ -66,6 +60,7 @@
           "/usr/lib/sourccey-kiosk/provision/systemd/sourccey-host.service": "../deploy/systemd/sourccey-host.service",
           "/usr/lib/sourccey-kiosk/provision/robot/99-robot-hardware-ports.rules": "../deploy/robot/99-robot-hardware-ports.rules",
           "/usr/lib/sourccey-kiosk/provision/robot/LICENSE": "../deploy/robot/LICENSE",
+          "/usr/lib/sourccey-kiosk/provision/robot/audio.py": "../deploy/robot/audio.py",
           "/usr/lib/sourccey-kiosk/provision/robot/manager.py": "../deploy/robot/manager.py",
           "/usr/lib/sourccey-kiosk/provision/robot/runtime.json": "../deploy/robot/runtime.json",
           "/usr/lib/sourccey-kiosk/provision/robot/station.py": "../deploy/robot/station.py",

@@ -358,6 +358,8 @@ if __name__ == "__main__":
     path = RUN / "control"
     path.unlink(missing_ok=True)
     threading.Thread(target=discovery, daemon=True).start()
+    from audio import serve as serve_audio
+    threading.Thread(target=serve_audio, args=(manager, RUN / "audio-control"), daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         with socketserver.UnixStreamServer(str(path), Handler) as server:

@@ -9,8 +9,8 @@ export default function Page() {
         <p>Review local log files captured on the robot.</p>
       </div>
       <div className="page-actions">
-        <Link className="action" href="/settings/" prefetch={false}>
-          ← Back to Settings
+        <Link className="action" href="/settings/system/" prefetch={false}>
+          ← Back to System
         </Link>
       </div>
       <ServiceLogs />
