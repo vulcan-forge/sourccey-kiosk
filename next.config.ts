@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
 const config: NextConfig = {
+  allowedDevOrigins: process.env.SOURCCEY_DEV_TUNNEL_HOST
+    ? [process.env.SOURCCEY_DEV_TUNNEL_HOST]
+    : [],
   output: "export",
   trailingSlash: true,
   poweredByHeader: false,

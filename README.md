@@ -47,6 +47,10 @@ The native commands require `cargo` on PATH. Hardware is not needed to build or
 preview the interface. Dependency versions are pinned in `bun.lock` and
 `src-tauri/Cargo.lock`.
 
+For a browser preview through an HTTPS tunnel, set `SOURCCEY_DEV_TUNNEL_HOST`
+to its generated hostname (without `https://`) before running `bun run dev`.
+This allows that specific origin to connect to Next.js hot reload.
+
 ## Production
 
 ```sh
