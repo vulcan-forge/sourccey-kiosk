@@ -175,7 +175,7 @@ test("one action button enables drive, sends release on blur and keeps observati
   page,
 }) => {
   await page.goto("/robot/");
-  await page.getByRole("button", { name: "Start robot", exact: true }).click();
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   const forward = page.getByRole("button", { name: /Forward/ });
   await expect(forward).toBeEnabled();
   await expect(page.getByText("Lift up")).toBeEnabled();
@@ -191,11 +191,11 @@ test("one action button enables drive, sends release on blur and keeps observati
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   await expect.poll(async () => (await keys()).at(-1)).toBe("");
   await page.mouse.up();
-  await page.getByRole("button", { name: "Stop robot", exact: true }).click();
+  await page.getByRole("button", { name: "Stop Robot", exact: true }).click();
   await expect(forward).toHaveCount(0);
   await page.reload();
   await expect(
-    page.getByRole("button", { name: "Start robot", exact: true }),
+    page.getByRole("button", { name: "Start Robot", exact: true }),
   ).toBeEnabled();
   await expect(forward).toHaveCount(0);
 });
@@ -220,9 +220,13 @@ test("offline controls stay disabled", async ({ page }) => {
   await page.addInitScript(() => Object.assign(window, { isTauri: false }));
   await page.goto("/robot/");
   await expect(
-    page.getByRole("button", { name: "Start robot", exact: true }),
+    page.getByRole("button", { name: "Start Robot", exact: true }),
   ).toBeDisabled();
   await expect(page.getByText("Advanced robot settings")).toHaveCount(0);
+  await page.locator(".robot-logs > summary").click();
+  await expect(page.getByLabel("Robot service log output")).toHaveText(
+    "Start Robot for logs",
+  );
 });
 
 test("maintenance stays in Developer Settings and requires the host to be stopped", async ({
@@ -275,7 +279,7 @@ test("Robot has one action toggle and live logs, and stopping preserves observat
   await page.evaluate(() => sessionStorage.setItem("fixtureMode", "observe"));
   await page.reload();
   const start = page.getByRole("button", {
-    name: "Start robot",
+    name: "Start Robot",
     exact: true,
   });
   await expect(start).toBeEnabled();
@@ -294,7 +298,7 @@ test("Robot has one action toggle and live logs, and stopping preserves observat
   );
   await expect(page.getByRole("button", { name: /Forward/ })).toHaveCount(0);
   await start.click();
-  const stop = page.getByRole("button", { name: "Stop robot", exact: true });
+  const stop = page.getByRole("button", { name: "Stop Robot", exact: true });
   await expect(stop).toHaveAttribute("aria-pressed", "true");
   const main = await page.locator(".robot-controls").boundingBox();
   const controls = await page
@@ -326,7 +330,7 @@ test("arrow keys and lift keys stop on release, and unavailable axes stay disabl
   page,
 }) => {
   await page.goto("/robot/");
-  await page.getByRole("button", { name: "Start robot", exact: true }).click();
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await expect(page.getByRole("button", { name: /Forward/ })).toBeEnabled();
   const latest = () =>
     page.evaluate(
@@ -363,7 +367,7 @@ test("workstation ownership hides manual input until an explicit stop and start"
   page,
 }) => {
   await page.goto("/robot/");
-  await page.getByRole("button", { name: "Start robot", exact: true }).click();
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await expect(page.getByRole("button", { name: /Forward/ })).toBeEnabled();
   await page.evaluate(() => Object.assign(window, { controlOwner: "cloud" }));
   await expect(
@@ -378,8 +382,8 @@ test("workstation ownership hides manual input until an explicit stop and start"
       ),
     ),
   ).toBe(false);
-  await page.getByRole("button", { name: "Stop robot", exact: true }).click();
-  await page.getByRole("button", { name: "Start robot", exact: true }).click();
+  await page.getByRole("button", { name: "Stop Robot", exact: true }).click();
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await expect(page.getByRole("button", { name: /Forward/ })).toBeEnabled();
 });
 
@@ -387,7 +391,7 @@ test("tap and diagonal manual controls stop on focus loss and never resume after
   page,
 }) => {
   await page.goto("/robot/");
-  await page.getByRole("button", { name: "Start robot", exact: true }).click();
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await page
     .getByText("Drive options · Slow · Hold to drive", { exact: true })
     .click();
@@ -430,7 +434,7 @@ test("tap and diagonal manual controls stop on focus loss and never resume after
   await expect.poll(latest).toBe("");
   await page.reload();
   await expect(
-    page.getByRole("button", { name: "Stop robot", exact: true }),
+    page.getByRole("button", { name: "Stop Robot", exact: true }),
   ).toBeEnabled();
   await expect(
     page.getByRole("button", { name: "↖ NW", exact: true }),
@@ -666,9 +670,9 @@ test("enabling actions keeps Stop available and waits for actual hardware readin
     Object.assign(window, { actionsReady: false }),
   );
   await page.goto("/robot/");
-  await page.getByRole("button", { name: "Start robot", exact: true }).click();
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "Stop robot", exact: true }),
+    page.getByRole("button", { name: "Stop Robot", exact: true }),
   ).toBeEnabled();
   await expect(page.getByRole("button", { name: /Forward/ })).toHaveCount(0);
   await page.keyboard.press("ArrowUp");
@@ -679,7 +683,7 @@ test("enabling actions keeps Stop available and waits for actual hardware readin
       ),
     ),
   ).toBe(false);
-  await page.getByRole("button", { name: "Stop robot", exact: true }).click();
+  await page.getByRole("button", { name: "Stop Robot", exact: true }).click();
   await page.locator(".robot-logs > summary").click();
   await expect(page.getByLabel("Robot service log output")).toContainText(
     "Fixture:",
@@ -691,9 +695,9 @@ test("Robot toggle and logs fit the Pi touchscreen without scrolling", async ({
 }) => {
   await page.setViewportSize({ width: 800, height: 480 });
   await page.goto("/robot/");
-  await page.getByRole("button", { name: "Start robot", exact: true }).click();
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "Stop robot", exact: true }),
+    page.getByRole("button", { name: "Stop Robot", exact: true }),
   ).toBeInViewport();
   await expect(page.locator(".robot-logs > summary")).toBeInViewport();
   await page.locator(".robot-logs > summary").click();
@@ -708,7 +712,7 @@ test("three idle minutes dim the screen and the first tap only wakes it", async 
   await page.clock.pauseAt(new Date(Date.now() + 1000));
   await page.goto("/robot/");
   const start = page.getByRole("button", {
-    name: "Start robot",
+    name: "Start Robot",
     exact: true,
   });
   await expect(start).toBeEnabled();
@@ -757,7 +761,7 @@ test("three idle minutes dim the screen and the first tap only wakes it", async 
   await start.click();
   await page.clock.fastForward(501);
   await expect(
-    page.getByRole("button", { name: "Stop robot", exact: true }),
+    page.getByRole("button", { name: "Stop Robot", exact: true }),
   ).toBeEnabled();
 });
 
@@ -766,7 +770,7 @@ test("idle stops latched movement and a held wake key cannot restart it", async 
 }) => {
   await page.clock.install();
   await page.goto("/robot/");
-  await page.getByRole("button", { name: "Start robot", exact: true }).click();
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await page
     .getByText("Drive options · Slow · Hold to drive", { exact: true })
     .click();
@@ -803,7 +807,7 @@ test("physically held controls count as activity and release restarts the idle t
 }) => {
   await page.clock.install();
   await page.goto("/robot/");
-  await page.getByRole("button", { name: "Start robot", exact: true }).click();
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "↑ Forward", exact: true }),
   ).toBeEnabled();
@@ -860,7 +864,7 @@ test.describe("touchscreen wake gesture", () => {
     await page.clock.install();
     await page.goto("/robot/");
     const start = page.getByRole("button", {
-      name: "Start robot",
+      name: "Start Robot",
       exact: true,
     });
     await expect(start).toBeEnabled();
@@ -882,7 +886,7 @@ test.describe("touchscreen wake gesture", () => {
     ).toBe(false);
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     await expect(
-      page.getByRole("button", { name: "Stop robot", exact: true }),
+      page.getByRole("button", { name: "Stop Robot", exact: true }),
     ).toBeVisible();
   });
 });

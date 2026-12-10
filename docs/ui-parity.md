@@ -28,7 +28,7 @@ enable; earlier input is discarded. Release, expiry, focus loss, navigation and
 UI restart do not resume movement. Hold-to-drive is the default. Tap latch is an
 explicit choice and still requires short-lived renewals; losing focus stops it.
 Home contains only the overview. Pairing and updates are available in Settings.
-The Robot page has one green Start robot / red Stop robot button
+The Robot page has one green Start Robot / red Stop Robot button
 with a Logs dropdown below, closed by default. Opening it loads live logs.
 Manual controls appear in a separate section below the logs
 when actions are enabled. Robot maintenance lives in Developer Settings.

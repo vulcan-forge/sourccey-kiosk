@@ -31,7 +31,7 @@ It never restarts motor control. Set `enabled: false` in the trusted
 `/etc/sourccey-kiosk/observations.json` profile to disable automatic viewing.
 **Stop robot host** under Settings → Developer Settings → Robot maintenance closes the entire job and
 suspends automatic viewing until the next service start; the primary
-**Stop robot** button keeps observations running.
+**Stop Robot** button keeps observations running.
 
 In the supervised host, the first valid command claims touchscreen control,
 the existing LAN transport, or one particular cloud connection. Commands from the other source are ignored
@@ -143,7 +143,7 @@ credentials are retained separately and are not reused by this protocol.
 
 Choose **Connect** on that robot in the app to view observations. No action
 commands or ownership claim are sent by connecting. Explicitly enable
-**Start robot** on the kiosk to accept fresh commands through
+**Start Robot** on the kiosk to accept fresh commands through
 that existing connection. Earlier commands are discarded. Touchscreen arrows and lift controls below the Robot page logs are available
 in the same action session. The first kiosk/LAN/cloud source owns control until
 an explicit stop and start; touchscreen release does not hand control to queued
@@ -154,7 +154,7 @@ WebSockets use the owning workspace's HttpOnly cookie. URLs contain a session ID
 and role, never a token. All three channels must connect before browser control
 becomes ready. The app sends short-lived manual targets only after a deliberate hold with
 actions enabled; releasing a direction sends zero. Enabling alone sends nothing.
-**Stop robot** disarms actions while retaining observations. A dropped connection or stale telemetry during driving stops control and
+**Stop Robot** disarms actions while retaining observations. A dropped connection or stale telemetry during driving stops control and
 requires an explicit new start. Missing passive observations are marked stale.
 
 The same controls are available in the robot's terminal as the kiosk login

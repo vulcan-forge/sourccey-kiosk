@@ -552,9 +552,7 @@ function Tail() {
   const lines = usePoll<string>("logs", 2500);
   return (
     <pre aria-label="Robot service log output" tabIndex={0}>
-      {lines === undefined
-        ? "Logs unavailable."
-        : lines || "No logs available."}
+      {lines || "Start Robot for logs"}
     </pre>
   );
 }

@@ -185,7 +185,7 @@ not record audio or guess a microphone when several capture devices exist.
 A non-USB microphone may require a device-specific overlay. The audited
 computer-setup repo does not specify one.
 
-The Robot page uses one green **Start robot** / red **Stop robot**
+The Robot page uses one green **Start Robot** / red **Stop Robot**
 button with a Logs dropdown below, closed by default. Touchscreen arrows and lift controls in the separate
 Controls section below the logs share the observation host with workstation
 control. Stopping actions keeps observations running. Standalone local mode
