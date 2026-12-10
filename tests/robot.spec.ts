@@ -992,7 +992,7 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
   );
   await expect(row("Left shoulder pan").locator(".connection-dot")).toHaveCSS(
     "background-color",
-    "rgb(100, 116, 139)",
+    "rgb(116, 128, 147)",
   );
   await expect(row("Right shoulder pan")).toContainText("Not checked");
   for (const width of [1280, 800, 390]) {
