@@ -28,7 +28,9 @@ export default function SettingsNav() {
           const selected =
             pathname === href.replace(/\/$/, "") ||
             (title === "System" &&
-              ["/settings/developer", "/settings/logs"].includes(pathname));
+              ["/settings/developer", "/settings/logs", "/setup"].includes(
+                pathname,
+              ));
           return (
             <Link
               key={href}

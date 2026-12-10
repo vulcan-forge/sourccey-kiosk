@@ -98,10 +98,12 @@ test("Settings categories fill the screen and preserve navigation", async ({
     "/settings/system/",
     "/settings/developer/",
     "/settings/logs/",
+    "/setup/",
   ]) {
     await page.goto(path);
     const nav = page.getByRole("navigation", { name: "Settings categories" });
     await expect(nav).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
     await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
     await expect(
       page.getByRole("link", { name: "Back to Home" }),
@@ -113,12 +115,33 @@ test("Settings categories fill the screen and preserve navigation", async ({
       .getByRole("navigation", { name: "Main" })
       .getByRole("link", { name: "Home", exact: true }),
   ).toHaveAttribute("aria-current", "page");
-  await page.goto("/setup/");
-  await expect(
-    page
-      .getByRole("navigation", { name: "Main" })
-      .getByRole("link", { name: "Settings", exact: true }),
-  ).toHaveAttribute("aria-current", "page");
+});
+
+test("Kiosk Updates retains the Settings sidebar through navigation and reload", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 480 });
+  await page.goto("/settings/system/");
+  await page
+    .getByRole("link", { name: "Open Kiosk Update", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/setup\//);
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    const nav = page.getByRole("navigation", { name: "Settings categories" });
+    await expect(nav).toBeVisible();
+    await expect(nav.getByRole("link", { name: /System/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
+    await expect(
+      page.getByRole("heading", { name: "Kiosk Setup & Updates" }),
+    ).toBeVisible();
+  }
+  await page.screenshot({ path: "/tmp/kiosk-updates-sidebar.png" });
+  await page.getByRole("link", { name: "Back to System" }).click();
+  await expect(page).toHaveURL(/\/settings\/system\//);
 });
 
 test("update panel handles a browser preview without calling a robot service", async ({
