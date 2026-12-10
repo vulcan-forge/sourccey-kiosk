@@ -1,7 +1,6 @@
 import Link from "next/link";
 import DeveloperSettings from "@/components/developer-settings";
 import RobotMaintenance from "@/components/robot-maintenance";
-import Controls from "@/components/controls";
 export default function Page() {
   return (
     <>
@@ -18,10 +17,6 @@ export default function Page() {
         </Link>
       </div>
       <DeveloperSettings />
-      <section className="box">
-        <h2>Touchscreen controls</h2>
-        <Controls manual />
-      </section>
       <RobotMaintenance />
     </>
   );

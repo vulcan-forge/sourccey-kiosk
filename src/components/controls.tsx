@@ -1,9 +1,9 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { call, label, usePoll, type State } from "./station";
+import { call, Logs, usePoll, type State } from "./station";
 import { Icon } from "./icon";
 
-export default function Controls({ manual = false }: { manual?: boolean }) {
+export default function Controls() {
   const state = usePoll<State>("status", 500),
     [session, set] = useState(""),
     [error, fail] = useState(""),
@@ -33,47 +33,52 @@ export default function Controls({ manual = false }: { manual?: boolean }) {
   const workstation = owner === "lan" || owner === "cloud";
   return (
     <>
-      <div className="robot-action-bar">
-        <button
-          className={(accepting ? "stop" : "green") + " action-button"}
-          disabled={busy || (!canEnable && !accepting) || state?.stopping}
-          aria-pressed={actions}
-          aria-busy={busy || (accepting && !actions)}
-          onClick={() => void run(accepting ? "disarm" : "remote")}
+      <section className="box robot-controls">
+        <div className="robot-action-bar">
+          <button
+            className={(accepting ? "stop" : "green") + " action-button"}
+            disabled={busy || (!canEnable && !accepting) || state?.stopping}
+            aria-pressed={actions}
+            aria-busy={busy || (accepting && !actions)}
+            onClick={() => void run(accepting ? "disarm" : "remote")}
+          >
+            <Icon name={accepting ? "stop" : "play"} />
+            {accepting
+              ? "Stop actions"
+              : state?.mode === "disarming"
+                ? "Stopping actions…"
+                : "Start accepting actions"}
+          </button>
+        </div>
+        {state?.message && <p role="status">{state.message}</p>}
+        {error && <p role="alert">{error}</p>}
+        <Logs />
+      </section>
+      {actions && (
+        <section
+          className="box robot-manual-controls"
+          aria-label="Manual robot controls"
         >
-          <Icon name={accepting ? "stop" : "play"} />
-          {accepting
-            ? "Stop actions"
-            : state?.mode === "disarming"
-              ? "Stopping actions…"
-              : "Start accepting actions"}
-        </button>
-      </div>
-      {manual && (
-        <>
-          <p className="hint">{label(state)}</p>
-          {actions &&
-            (workstation ? (
-              <p role="status">
-                The workstation owns this session. Stop and start actions to
-                switch to touchscreen control.
-              </p>
-            ) : session && state.sample.capabilities ? (
-              <Pad
-                key={session}
-                session={session}
-                caps={state.sample.capabilities}
-              />
-            ) : (
-              <p className="hint">
-                Stop and start actions to use touchscreen controls after
-                reopening this screen.
-              </p>
-            ))}
-        </>
+          <h2>Controls</h2>
+          {workstation ? (
+            <p role="status">
+              The workstation owns this session. Stop and start actions to
+              switch to touchscreen control.
+            </p>
+          ) : session && state.sample.capabilities ? (
+            <Pad
+              key={session}
+              session={session}
+              caps={state.sample.capabilities}
+            />
+          ) : (
+            <p className="hint">
+              Stop and start actions to use touchscreen controls after reopening
+              this screen.
+            </p>
+          )}
+        </section>
       )}
-      {state?.message && <p role="status">{state.message}</p>}
-      {error && <p role="alert">{error}</p>}
     </>
   );
 }

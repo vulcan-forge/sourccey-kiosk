@@ -174,7 +174,7 @@ test.beforeEach(async ({ page }) => {
 test("one action button enables drive, sends release on blur and keeps observations on stop", async ({
   page,
 }) => {
-  await page.goto("/settings/developer/");
+  await page.goto("/robot/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
@@ -288,7 +288,14 @@ test("Robot has one action toggle and live logs, and stopping preserves observat
   await start.click();
   const stop = page.getByRole("button", { name: "Stop actions", exact: true });
   await expect(stop).toHaveAttribute("aria-pressed", "true");
-  await page.keyboard.press("ArrowUp");
+  const main = await page.locator(".robot-controls").boundingBox();
+  const controls = await page
+    .getByRole("region", { name: "Manual robot controls" })
+    .boundingBox();
+  expect(controls!.y).toBeGreaterThanOrEqual(main!.y + main!.height);
+  await expect(page.locator(".robot-controls").getByRole("button")).toHaveCount(
+    1,
+  );
   await stop.click();
   await expect(start).toBeEnabled();
   await page.reload();
@@ -308,7 +315,7 @@ test("Robot has one action toggle and live logs, and stopping preserves observat
 test("arrow keys and lift keys stop on release, and unavailable axes stay disabled", async ({
   page,
 }) => {
-  await page.goto("/settings/developer/");
+  await page.goto("/robot/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
@@ -347,7 +354,7 @@ test("arrow keys and lift keys stop on release, and unavailable axes stay disabl
 test("workstation ownership hides manual input until an explicit stop and start", async ({
   page,
 }) => {
-  await page.goto("/settings/developer/");
+  await page.goto("/robot/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
@@ -375,7 +382,7 @@ test("workstation ownership hides manual input until an explicit stop and start"
 test("tap and diagonal manual controls stop on focus loss and never resume after a reload", async ({
   page,
 }) => {
-  await page.goto("/settings/developer/");
+  await page.goto("/robot/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
@@ -757,7 +764,7 @@ test("idle stops latched movement and a held wake key cannot restart it", async 
   page,
 }) => {
   await page.clock.install();
-  await page.goto("/settings/developer/");
+  await page.goto("/robot/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();
@@ -796,7 +803,7 @@ test("physically held controls count as activity and release restarts the idle t
   page,
 }) => {
   await page.clock.install();
-  await page.goto("/settings/developer/");
+  await page.goto("/robot/");
   await page
     .getByRole("button", { name: "Start accepting actions", exact: true })
     .click();

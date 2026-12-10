@@ -1011,8 +1011,9 @@ details[open] > .hardware-summary > span:before {
 .calibration-status {
   margin-block: 16px;
 }
-.settings-page .robot-action-bar {
-  margin-top: 16px;
+.robot-manual-controls > h2 {
+  font-size: 18px;
+  margin-bottom: 12px;
 }
 .action-header {
   display: flex;
