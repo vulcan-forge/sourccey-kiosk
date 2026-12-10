@@ -532,11 +532,20 @@ export function Pairing({ developer = false }: { developer?: boolean }) {
   );
 }
 export function Logs() {
+  const [open, setOpen] = useState(false);
   return (
-    <section className="robot-logs" aria-label="Robot logs">
-      <h2>Logs</h2>
-      <Tail />
-    </section>
+    <details
+      className="robot-logs"
+      aria-label="Robot logs"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        Logs
+        <Icon name="arrow" className="log-chevron" />
+      </summary>
+      {open && <Tail />}
+    </details>
   );
 }
 function Tail() {

@@ -995,13 +995,28 @@ details[open] > .hardware-summary > span:before {
   border-color: #ef4444;
 }
 .robot-logs {
-  margin-top: 20px;
-  padding-top: 20px;
+  margin-top: 16px;
+  padding-top: 12px;
   border-top: 1px solid #334155;
 }
-.robot-logs h2 {
-  margin-bottom: 12px;
+.robot-logs > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  list-style: none;
   font-size: 16px;
+  font-weight: 600;
+}
+.robot-logs > summary::-webkit-details-marker {
+  display: none;
+}
+.robot-logs[open] > summary {
+  margin-bottom: 12px;
+}
+.robot-logs[open] .log-chevron {
+  transform: rotate(90deg);
 }
 .robot-logs pre {
   margin: 0;

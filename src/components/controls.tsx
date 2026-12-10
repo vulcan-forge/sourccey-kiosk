@@ -44,10 +44,10 @@ export default function Controls() {
           >
             <Icon name={accepting ? "stop" : "play"} />
             {accepting
-              ? "Stop actions"
+              ? "Stop robot"
               : state?.mode === "disarming"
-                ? "Stopping actions…"
-                : "Start accepting actions"}
+                ? "Stopping robot…"
+                : "Start robot"}
           </button>
         </div>
         {state?.message && <p role="status">{state.message}</p>}
