@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Pi installation. Build as the login user, elevate only for system configuration."""
+"""Install a signed kiosk release on a Pi. Use --build for a development build."""
 
 import argparse
 import json
@@ -127,6 +127,45 @@ def build(folder, progress=None):
     return key
 
 
+def checkout_tag():
+    """Prefer the exact release, otherwise use the nearest mainline release."""
+    try:
+        tags = subprocess.check_output(
+            ["git", "tag", "--points-at", "HEAD", "--list", "v[0-9]*"],
+            cwd=ROOT,
+            text=True,
+        ).splitlines()
+        if len(tags) > 1:
+            raise ValueError("Multiple tags at HEAD. Select one with --tag.")
+        if tags:
+            return tags[0]
+        tag = subprocess.check_output(
+            [
+                "git",
+                "describe",
+                "--tags",
+                "--first-parent",
+                "--match",
+                "v[0-9]*",
+                "--abbrev=0",
+                "HEAD",
+            ],
+            cwd=ROOT,
+            text=True,
+        ).strip()
+    except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+        raise ValueError(
+            "No release tag available. Fetch Git history and tags, specify --tag vX.Y.Z, "
+            "or run --build as a regular user on a development Pi."
+        ) from exc
+    print(
+        f"Using signed release {tag} with this checkout's setup scripts. "
+        "Unreleased UI changes require a new package.",
+        flush=True,
+    )
+    return tag
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
@@ -135,7 +174,9 @@ def main():
         action="store_true",
         help="Build this checkout on an ARM64 development Pi",
     )
-    source.add_argument("--tag", help="Exact release, defaults to the checked-out tag")
+    source.add_argument(
+        "--tag", help="Exact release, defaults to the nearest mainline release tag"
+    )
     source.add_argument("--latest-stable", action="store_true")
     source.add_argument("--bundle", type=Path, help="Local signed release directory")
     parser.add_argument(
@@ -238,22 +279,11 @@ def main():
         if not args.bundle:
             parser.error("--offline requires --bundle")
         args.ui_only = True
-    updater.Updater().platform_check()
-    updater.Updater().ensure_host_stopped()
+    device = updater.Updater()
+    device.platform_check()
+    device.ensure_host_stopped()
     if not (args.build or args.tag or args.latest_stable or args.bundle):
-        tags = subprocess.check_output(
-            ["git", "tag", "--points-at", "HEAD", "--list", "v*"], cwd=ROOT, text=True
-        ).splitlines()
-        if not tags:
-            print(
-                "Building the current checkout. Use --tag vX.Y.Z for a prebuilt release.",
-                flush=True,
-            )
-            args.build = True
-        elif len(tags) == 1:
-            args.tag = tags[0]
-        else:
-            parser.error("Multiple tags at HEAD. Select one with --tag.")
+        args.tag = checkout_tag()
     if args.tag:
         updater.release_prefix(args.tag, args.release_base_url)
     progress = Progress.user(

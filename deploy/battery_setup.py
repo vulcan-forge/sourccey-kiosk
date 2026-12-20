@@ -49,16 +49,17 @@ def commission():
         subprocess.SubprocessError,
     ) as exc:
         print(f"Battery setup skipped. Could not verify gauge. {exc}", flush=True)
-        return
+        return False
     if state == LEARNED:
         print("GoldenMate gauge already learned. Preserving calibration.")
-        return
+        return True
     # A learning flag alone cannot identify the pack. Never reset a learned
     # gauge, a partially learned 0x05 gauge, or an unfamiliar chemistry.
     if state not in FACTORY:
         print("Battery setup skipped. Review the existing gauge profile before use.")
-        return
+        return False
     reflash(state)
+    return True
 
 
 def reflash(state, *, firmware=False, dry_run=False):
@@ -129,4 +130,5 @@ def diagnose():
 
 # The installer supplies this file on stdin to the pinned, unprivileged runtime.
 if __name__ == "__main__" and sys.argv == ["-", "--commission"]:
-    commission()
+    if not commission():
+        raise SystemExit(20)  # Unverified, no write attempted.

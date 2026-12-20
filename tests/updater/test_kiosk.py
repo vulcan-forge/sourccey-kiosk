@@ -423,26 +423,39 @@ class Kiosk(ReleaseFixture):
         self.assertIn("--previous", result.stdout)
         self.assertIn("--release-base-url", result.stdout)
 
-    def test_plain_setup_builds_an_untagged_checkout_without_system_changes_in_test(
-        self,
-    ):
-        key = self.root / "development-public.pem"
+    def test_plain_setup_uses_signed_release_even_between_tags(self):
         device = self.device()
-        with (
-            patch.object(sys, "argv", ["setup/setup.py"]),
-            # Use the fixture's /proc, independent of workstation desktop apps.
-            patch.object(setup.updater, "Updater", return_value=device),
-            patch.object(device, "platform_check"),
-            patch.object(setup.subprocess, "check_output", return_value=""),
-            patch.object(setup, "build", return_value=key) as build,
-            patch.object(setup.subprocess, "run") as run,
+        for outputs in (["v0.1.1"], ["", "v0.1.1"]):
+            with (
+                self.subTest(outputs=outputs),
+                patch.object(
+                    sys, "argv", ["setup/setup.py", "--public-key", str(self.key)]
+                ),
+                patch.object(setup.updater, "Updater", return_value=device),
+                patch.object(device, "platform_check"),
+                patch.object(setup.subprocess, "check_output", side_effect=outputs),
+                patch.object(setup, "build") as build,
+                patch.object(setup, "fetch") as fetch,
+                patch.object(setup.subprocess, "run") as run,
+            ):
+                setup.main()
+            build.assert_not_called()
+            self.assertEqual(fetch.call_args.args[2], "v0.1.1")
+            command = run.call_args.args[0]
+            self.assertIn("--runtime", command)
+            self.assertNotIn("--development", command)
+            self.assertIn(ROOT / "deploy/provision.py", command)
+
+    def test_ambiguous_or_missing_release_requires_a_selector(self):
+        for outputs in (
+            ["v1.0.0\nv1.0.1"],
+            ["", setup.subprocess.CalledProcessError(128, "git")],
         ):
-            setup.main()
-        build.assert_called_once()
-        command = run.call_args.args[0]
-        self.assertIn("--runtime", command)
-        self.assertIn("--development", command)
-        self.assertIn(ROOT / "deploy/provision.py", command)
+            with (
+                patch.object(setup.subprocess, "check_output", side_effect=outputs),
+                self.assertRaisesRegex(ValueError, "--tag"),
+            ):
+                setup.checkout_tag()
 
     def test_build_and_tag_setup_provision_runtime_unless_ui_only(self):
         device = self.device()
@@ -466,6 +479,60 @@ class Kiosk(ReleaseFixture):
                     self.assertEqual("--runtime" in command, not ui_only)
                     self.assertEqual(build.called, "--build" in source)
                     self.assertEqual(fetch.called, "--tag" in source)
+
+    def test_provisioning_holds_first_install_lock_until_gauge_verification(self):
+        device = self.device()
+        bundle = self.root / "bundle"
+        self.bundle(bundle)
+        lock = self.root / "first-install.lock"
+        argv = [
+            "provision.py",
+            str(bundle),
+            "--public-key",
+            str(self.key),
+            "--kiosk-user",
+            "pi",
+        ]
+        events = []
+
+        def battery(user, progress):
+            with self.assertRaises(updater.UpdateError), updater.motion_lock(lock):
+                self.fail("Gauge commissioning must have exclusive hardware access")
+            events.append("battery")
+            if fail:
+                raise ValueError("Verification failed")
+            return ""
+
+        def activate(progress, runtime, warning):
+            with updater.motion_lock(lock):
+                events.append("host" if runtime else "display")
+
+        for flags, fail, expected in (
+            (["--runtime"], False, ["battery", "host"]),
+            (["--runtime", "--skip-battery"], False, ["host"]),
+            ([], False, ["display"]),
+            (["--runtime"], True, ["battery"]),
+        ):
+            events.clear()
+            with (
+                self.subTest(flags=flags, fail=fail),
+                patch.object(sys, "argv", [*argv, *flags]),
+                patch.object(os, "geteuid", return_value=0),
+                patch.object(os, "umask"),
+                patch.object(provision.pwd, "getpwnam", return_value=Mock(pw_uid=1000)),
+                patch.object(provision, "MOTION_LOCK", lock),
+                patch.object(provision, "Updater", return_value=device),
+                patch.object(provision, "install") as install,
+                patch.object(provision, "commission_battery", side_effect=battery),
+                patch.object(provision, "activate", side_effect=activate),
+            ):
+                if fail:
+                    with self.assertRaisesRegex(ValueError, "Verification failed"):
+                        provision.main()
+                else:
+                    provision.main()
+                install.assert_called_once()
+                self.assertEqual(events, expected)
 
     def test_offline_restore_does_not_accept_a_network_tag(self):
         with (

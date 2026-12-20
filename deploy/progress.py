@@ -76,15 +76,16 @@ class Progress:
         self.path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         if os.geteuid() == 0:
             self.path.parent.chmod(0o755)
-        with tempfile.NamedTemporaryFile(
+        stream = tempfile.NamedTemporaryFile(
             mode="w", dir=self.path.parent, prefix=".progress-", delete=False
-        ) as stream:
-            temporary = Path(stream.name)
-            try:
+        )
+        temporary = Path(stream.name)
+        try:
+            with stream:
                 json.dump(self.data, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
-                temporary.chmod(0o644)
-                os.replace(temporary, self.path)
-            finally:
-                temporary.unlink(missing_ok=True)
+            temporary.chmod(0o644)
+            os.replace(temporary, self.path)
+        finally:
+            temporary.unlink(missing_ok=True)

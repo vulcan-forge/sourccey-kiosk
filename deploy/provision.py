@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from hardware_setup import activate_devices
 from progress import Progress
 from runtime_setup import ensure_imu, setup_audio
 from updater import (
@@ -26,6 +27,8 @@ from updater import (
     run,
     verify_package,
 )
+
+MOTION_LOCK = Path("/run/sourccey-motion.lock")
 
 
 def main() -> None:
@@ -57,8 +60,15 @@ def main() -> None:
         parser.error("Use an existing non-root kiosk account.")
     updater = Updater()
     updater.platform_check()
+    battery_warning = ""
     with updater.lock():
-        with motion_lock(), tempfile.TemporaryDirectory() as tmp:
+        if args.runtime:
+            # On a fresh Pi tmpfiles has not run yet. Hold the same lock as
+            # the host from staging through the final gauge verification.
+            if not MOTION_LOCK.exists():
+                MOTION_LOCK.touch(exist_ok=False)
+                MOTION_LOCK.chmod(0o644)
+        with motion_lock(MOTION_LOCK), tempfile.TemporaryDirectory() as tmp:
             updater.ensure_host_stopped()
             if (updater.state / "transaction.json").exists():
                 raise UpdateError("Recover the interrupted update first.")
@@ -68,15 +78,14 @@ def main() -> None:
             args.public_key = stage / "key"
             for name in ("update.json", "update.sig"):
                 shutil.copyfile(args.release_directory / name, stage / name)
-            name = read_manifest(stage, args.public_key, stable=False)["package"][
-                "file"
-            ]
+            manifest = read_manifest(stage, args.public_key, stable=False)
+            name = manifest["package"]["file"]
             shutil.copyfile(args.release_directory / name, stage / name)
             args.release_directory = stage
-            progress = install(args)
+            progress = install(args, manifest)
             if args.runtime and not args.skip_battery:
                 try:
-                    commission_battery(args.kiosk_user, progress)
+                    battery_warning = commission_battery(args.kiosk_user, progress)
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     progress.set(
                         "error",
@@ -85,7 +94,7 @@ def main() -> None:
                     raise
         # As in runtime repair, release the motion lock before starting the host.
         try:
-            activate(progress, args.runtime)
+            activate(progress, args.runtime, battery_warning)
         except (OSError, subprocess.SubprocessError) as exc:
             progress.set(
                 "error", f"Kiosk installed but service activation failed. {exc}"
@@ -104,18 +113,22 @@ def installed_python():
 
 def commission_battery(user, progress):
     if not Path("/dev/i2c-1").exists():
-        print("Battery setup deferred. Enable I2C and rerun full setup after reboot.")
-        return
+        return (
+            "Battery unchecked. Reboot, check I2C, stop the host and rerun full setup."
+        )
     progress.set(
         "repairing_runtime",
         "Checking the GoldenMate battery gauge. Keep power connected.",
     )
-    subprocess.run(
+    result = subprocess.run(
         ["runuser", "-u", user, "--", installed_python(), "-I", "-", "--commission"],
         input=Path(__file__).with_name("battery_setup.py").read_bytes(),
         cwd="/",
-        check=True,
     )
+    if result.returncode == 20:
+        return "Battery profile unverified. Check wiring and run setup/battery.py diagnose with the host stopped."
+    result.check_returncode()
+    return ""
 
 
 def display_in_use():
@@ -149,23 +162,24 @@ def display_in_use():
         return True
 
 
-def activate(progress, runtime):
+def activate(progress, runtime, battery_warning=""):
     if runtime:
         print("Starting the robot host with motor actions disabled.", flush=True)
         run(["systemctl", "start", "sourccey-host.service"])
         print("Reboot before hardware tests if Pi boot settings changed.", flush=True)
-    if display_in_use():
+    busy = display_in_use()
+    if busy:
         message = (
             "Kiosk installed. Left the display untouched because a desktop may be in use. "
             "Save your work, then run sudo systemctl restart lightdm from SSH."
         )
-        progress.set("installed", message, restart_required=True)
-        print(message)
-        return
-    print("Starting the kiosk session through LightDM.", flush=True)
-    run(["systemctl", "restart", "lightdm.service"])
-    message = "Kiosk installed. LightDM restarted. Motor actions remain off."
-    progress.set("installed", message, restart_required=False)
+    else:
+        print("Starting the kiosk session through LightDM.", flush=True)
+        run(["systemctl", "restart", "lightdm.service"])
+        message = "Kiosk installed. LightDM restarted. Motor actions remain off."
+    if battery_warning:
+        message += " " + battery_warning
+    progress.set("installed", message, restart_required=busy)
     print(message)
 
 
@@ -185,9 +199,32 @@ def session_override(content):
     return "".join(lines)
 
 
-def install(args):
+def install_runtime(user, progress):
+    subprocess.run(
+        [
+            "/usr/bin/python3",
+            "-I",
+            "/usr/lib/sourccey-kiosk/provision/runtime_setup.py",
+            user,
+        ],
+        check=True,
+    )
+    # A newer signed installer confirms it applied the Pi defaults in this
+    # operation. Older packages still need the checkout's compatibility steps.
+    status = json.loads(progress.path.read_text())
+    if (
+        status.get("state") == "runtime_installed"
+        and status.get("operation_id") == progress.data["operation_id"]
+        and status.get("pi_devices_configured") is True
+    ):
+        return
+    activate_devices()
+    ensure_imu(user, installed_python())
+    setup_audio(user, Path(pwd.getpwnam(user).pw_dir))
+
+
+def install(args, manifest):
     os.umask(0o022)
-    manifest = read_manifest(args.release_directory, args.public_key, stable=False)
     package = verify_package(args.release_directory, manifest)
     progress = Progress(
         "/run/sourccey-kiosk-updater/status.json",
@@ -203,7 +240,7 @@ def install(args):
         raise UpdateError(
             "An existing trust key differs. Rotate keys explicitly before provisioning."
         )
-    if not args.offline:
+    if not args.offline and not args.development:  # build() already refreshed apt
         run(["apt-get", "update"])
     subprocess.run(
         [
@@ -241,20 +278,7 @@ def install(args):
         progress.set(
             "repairing_runtime", "Installing this release's pinned robot runtime."
         )
-        subprocess.run(
-            [
-                "/usr/bin/python3",
-                "-I",
-                "/usr/lib/sourccey-kiosk/provision/runtime_setup.py",
-                args.kiosk_user,
-            ],
-            check=True,
-        )
-        # Check even when installing an older package without the Pi driver pin.
-        ensure_imu(args.kiosk_user, installed_python())
-        # Older signed packages created generic ALSA defaults. Apply the same
-        # idempotent migration as new packages, without replacing custom routes.
-        setup_audio(args.kiosk_user, Path(pwd.getpwnam(args.kiosk_user).pw_dir))
+        install_runtime(args.kiosk_user, progress)
     trusted.parent.mkdir(mode=0o755, exist_ok=True)
     trusted.parent.chmod(0o755)
     shutil.copyfile(args.public_key, trusted)

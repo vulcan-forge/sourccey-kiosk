@@ -11,10 +11,12 @@ service provides local drive, workstation sessions, calibration, torque release,
 telemetry and discovery. The kiosk includes pairing, network setup, a touch
 keyboard, logs and signed software updates.
 
-Run `uv run setup/setup.py --build` on a development Pi with the toolchains below.
-On a fresh Pi without uv, use `python3 setup/setup.py --build`. Setup automatically
-bootstraps uv for the robot environment.
-For a published release use `python3 setup/setup.py --tag VERSION --public-key PATH`.
+On a fresh Pi 5, run `sudo python3 setup/setup.py` from a trusted full checkout.
+Setup downloads the signed package for the current tag or nearest first-parent
+release tag and bootstraps uv for the pinned robot environment. The package
+determines which touchscreen features are available. Use `--tag vX.Y.Z` to
+select a published release, or `python3 setup/setup.py --build` as a regular
+user on a development Pi to compile unreleased changes.
 Setup starts LightDM when the display is free. Reboot if Pi boot settings changed,
 then run `python3 deploy/doctor.py` as the kiosk account. Verify on real
 hardware before rolling out to customers.

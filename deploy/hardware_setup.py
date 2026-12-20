@@ -12,6 +12,14 @@ SOURCE = "https://github.com/vulcan-forge/computer-setup/tree/28a1c1cf666aff672c
 BEGIN = "# BEGIN Sourccey kiosk hardware"
 END = "# END Sourccey kiosk hardware"
 PACKAGES = [
+    "git",
+    "ca-certificates",
+    "swig",
+    "linux-libc-dev",
+    "build-essential",
+    "espeak-ng",
+    "ffmpeg",
+    "logrotate",
     "liblgpio-dev",
     "i2c-tools",
     "python3-smbus",
@@ -68,12 +76,38 @@ def configure_boot(path):
     return True
 
 
+def activate_devices(bus=Path("/dev/i2c-1")):
+    """Make the boot defaults usable now, before USB routing and gauge checks."""
+
+    def try_load(*command):
+        if shutil.which(command[0]):
+            subprocess.run(command, check=False)
+
+    if not bus.exists():
+        try_load("modprobe", "i2c-dev")
+        if not bus.exists():
+            try_load("dtparam", "i2c_arm=on")
+    try_load("modprobe", "snd-usb-audio")
+    try_load("modprobe", "uvcvideo")
+    try_load("udevadm", "settle", "--timeout=10")
+    if not bus.exists():
+        print(
+            "I2C is unavailable. Reboot to apply the boot configuration before testing the IMU."
+        )
+
+
 def install():
     model = Path("/proc/device-tree/model").read_text().rstrip("\0")
     if "Raspberry Pi 5" not in model:
         raise ValueError("The robot hardware profile requires Raspberry Pi 5.")
+    gpio_lib = (
+        "libgpiod2"
+        if "bookworm" in Path("/etc/os-release").read_text()
+        else "libgpiod3"
+    )
     subprocess.run(
-        ["apt-get", "install", "-y", "--no-install-recommends", *PACKAGES], check=True
+        ["apt-get", "install", "-y", "--no-install-recommends", *PACKAGES, gpio_lib],
+        check=True,
     )
     config = next(
         (
@@ -89,9 +123,9 @@ def install():
     modules = Path("/etc/modules-load.d/sourccey-hardware.conf")
     modules.write_text("i2c-dev\nsnd-usb-audio\nuvcvideo\n")
     modules.chmod(0o644)
+    activate_devices()
     print(
-        "Pi hardware prerequisites configured. Reboot required."
+        "Pi hardware configured. Reboot to apply all boot settings."
         if changed
         else "Pi hardware prerequisites already configured."
     )
-    print("Microphone uses ALSA capture devices. Verify with arecord -l after reboot.")

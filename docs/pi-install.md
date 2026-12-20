@@ -10,7 +10,32 @@ old host, manual drive and desktop autostart before switching. Run
 competing processes without changing the system. Never run
 two host implementations on the same robot.
 
-## First test before a release exists
+## Fast setup on a fresh Pi
+
+Use a full clone so Git can find the release tags. Connect the robot hardware
+and keep power connected throughout [battery commissioning](battery.md).
+
+```sh
+git clone https://github.com/vulcan-forge/sourccey-kiosk.git
+cd sourccey-kiosk
+sudo python3 setup/setup.py
+```
+
+Setup uses the current release tag or the nearest tag along the first-parent
+history, including release candidates. It verifies the signed package and
+uses its compiled touchscreen app and pinned runtime. The checkout can apply
+hardware fixes to older releases. New UI features need a package built with
+those features. If the clone has no tags, use `--tag` with a published version.
+
+Full setup attempts to enable I²C immediately, checks the Pi IMU drivers and
+maps both audio directions when it detects one matching USB adapter. It enables
+permitted audio preferences on first use and keeps existing choices. It only
+programs a recognized factory gauge for the standard GoldenMate pack. Check the
+final message for any unverified battery. If the I²C bus is still unavailable,
+reboot, park the robot, stop `sourccey-host.service` and repeat full setup.
+An existing learned gauge is preserved. Use `--skip-battery` for other packs.
+
+## Development build on a test Pi
 
 Install Node 24, Bun 1.4.5 and Rust/Cargo 1.100 with rustup on the **ARM64**
 test Pi. Ensure they are on the login user's PATH. Then run
@@ -46,10 +71,9 @@ python3 setup/setup.py --latest-stable --public-key ~/update-public.pem
 python3 setup/setup.py --bundle ~/release --public-key ~/update-public.pem
 ```
 
-With exactly one v-tag at HEAD, omitting the selector chooses that tag.
 A missing or mismatched release fails without building. For a checkout-free
 download install, copy trusted `setup/setup.py`, `deploy/provision.py`,
-`deploy/updater.py`, `deploy/progress.py`, `deploy/runtime_setup.py` and `deploy/battery_setup.py` with the same relative paths and specify the tag or latest.
+`deploy/updater.py`, `deploy/progress.py`, `deploy/runtime_setup.py`, `deploy/hardware_setup.py` and `deploy/battery_setup.py` with the same relative paths and specify the tag or latest.
 The signed package supplies its matching runtime installer and revision pins.
 
 Setup starts the robot host with motor actions disabled on full installs.
@@ -75,8 +99,8 @@ release with all sessions stopped.
 - Installs the package and display dependencies, selects graphical boot and a
   dedicated LightDM/Openbox autologin session. Conflicting primary seat options
   are commented out with a backup at `/etc/lightdm/lightdm.conf.before-sourccey-kiosk`.
-- Installs production USB port aliases, enables I²C/SPI when raspi-config is
-  available, and adds the login to available robot device groups. Keep the
+- Installs production USB port aliases, enables I²C/SPI in the Pi boot
+  configuration, and adds the login to available robot device groups. Keep the
   production wiring layout. Resolve conflicting aliases before proceeding.
 - Installs the pinned Vulcan LeRobot and Sourccey robot profile into a reusable
   per-user Python 3.12 environment. The signed package contains the source
@@ -196,7 +220,7 @@ OS hardware preparation, runtime installation and kiosk installation.
   setup. See [Raspberry Pi power documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html).
 - Installs GPIO/I²C and PortAudio libraries, ALSA capture/playback utilities,
   USB diagnostics and V4L2 diagnostics. Loads I²C, USB audio and USB camera
-  kernel modules on reboot. USB microphones use the standard audio driver.
+  kernel modules during setup and on reboot. USB microphones use the standard audio driver.
 - Retains all five physical camera mappings and the front LiDAR mapping.
   Reloads and triggers device rules, then settles them. The doctor checks for
   five distinct camera targets and access permissions, and lists ALSA capture
@@ -223,8 +247,8 @@ skip hardware preparation and runtime installation.
 
 The entry point is `setup/setup.py`. Run it from the repository root or use its
 absolute path from any directory. With no selector, a tagged checkout installs
-that exact release. An untagged checkout builds its source and preserves build
-caches. A missing explicit `--tag` fails without falling back to compilation.
+that exact release. Between tags it selects the nearest first-parent release.
+A missing explicit `--tag` fails without falling back to compilation.
 Source builds check for Bun, Cargo/Rust and sudo before changing OS packages.
 
 After the first install, stop the active robot session, then use these commands.

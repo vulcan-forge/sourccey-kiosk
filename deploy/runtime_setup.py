@@ -248,27 +248,14 @@ def install(user):
             text=True,
         )
 
-    subprocess.run(
-        [
-            "apt-get",
-            "install",
-            "-y",
-            "git",
-            "ca-certificates",
-            "swig",
-            "linux-libc-dev",
-            "build-essential",
-            "libgpiod2"
-            if "bookworm" in Path("/etc/os-release").read_text()
-            else "libgpiod3",
-            "alsa-utils",
-            "espeak-ng",
-            "ffmpeg",
-            "logrotate",
-        ],
-        check=True,
-    )
-    if not (env / ".installed").exists():
+    # New runuser processes pick up the hardware groups before the Pi import probe.
+    groups = [
+        g.gr_name
+        for g in grp.getgrall()
+        if g.gr_name in ("dialout", "gpio", "i2c", "spi", "video", "audio", "render")
+    ]
+    subprocess.run(["usermod", "-aG", ",".join(groups), user], check=True)
+    if not python.exists() or not (env / ".installed").exists():
         uv = as_user(
             "/usr/bin/python3",
             "-I",
@@ -313,18 +300,12 @@ def install(user):
         "from lerobot_robot_sourccey.robots.sourccey.sourccey_host import Sourccey, sourccey_pb2, TelemetryMonitor; from lerobot_robot_sourccey.robots.sourccey.host_runtime import run_session, hardware_lock; from lerobot_robot_sourccey.robots.sourccey.host_control import CommandSession, RelayMailbox; from lerobot_robot_sourccey.robots.sourccey.servo_health import ServoProbe; assert 'expires_at_unix_ms' in sourccey_pb2.SourcceyRobotAction.DESCRIPTOR.fields_by_name and 'telemetry_json' in sourccey_pb2.SourcceyRobotState.DESCRIPTOR.fields_by_name",
     )
     as_user("touch", env / ".installed")
-    groups = [
-        g.gr_name
-        for g in grp.getgrall()
-        if g.gr_name in ("dialout", "gpio", "i2c", "spi", "video", "audio", "render")
-    ]
-    subprocess.run(["usermod", "-aG", ",".join(groups), user], check=True)
     rules = Path("/etc/udev/rules.d/99-robot-hardware-ports.rules")
     content = (HERE / "robot" / rules.name).read_text()
+    aliases = set(re.findall(r'SYMLINK\+="([^"]+)"', content))
     for other in rules.parent.glob("*.rules"):
         if other == rules:
             continue
-        aliases = set(re.findall(r'SYMLINK\+="([^"]+)"', content))
         if any('"' + alias + '"' in other.read_text() for alias in aliases):
             raise ValueError(
                 f"Resolve duplicate hardware aliases in {other} before provisioning"
@@ -377,6 +358,7 @@ def install(user):
     progress.set(
         "runtime_installed",
         "The pinned robot runtime is installed. Motor actions remain off.",
+        pi_devices_configured=True,
     )
 
 

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "deploy"))
@@ -17,6 +18,13 @@ class ReleaseFixture(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+        # Never contend with the live service when running the suite on a Pi.
+        lock = self.root / "motion.lock"
+        lock.touch()
+        motion_lock = updater.motion_lock
+        self.enterContext(
+            patch.object(updater, "motion_lock", lambda path=lock: motion_lock(path))
+        )
         self.private = self.root / "private.pem"
         self.key = self.root / "public.pem"
         updater.run(
