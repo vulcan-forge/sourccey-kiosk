@@ -1,7 +1,7 @@
 import json
 import os
-import sys
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -184,7 +184,12 @@ class Settings(ReleaseFixture):
     def test_calibration_inspection_reads_files_without_opening_devices(self):
         path = self.root / "robots/sourccey_follower"
         path.mkdir(parents=True)
-        (path / "sourccey_left.json").write_text('{"joint": {"range_min": 0}}')
+        joints = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
+        profile = {joint: dict(id=i, drive_mode=0, homing_offset=0, range_min=100, range_max=2900)
+                   for i, joint in enumerate(joints, 1)}
+        (path / "sourccey_left.json").write_text(json.dumps(profile))
+        self.assertFalse(station.complete_calibration({"shoulder_pan":profile["shoulder_pan"]}))
+        self.assertFalse(station.complete_calibration(dict(profile, gripper=dict(profile["gripper"], range_max=0))))
         (path / "sourccey_right.json").write_text("invalid")
         with patch.dict(os.environ, HF_LEROBOT_CALIBRATION=str(self.root)):
             self.assertEqual(

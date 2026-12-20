@@ -279,7 +279,7 @@ test("offline controls stay disabled", async ({ page }) => {
   );
 });
 
-test("maintenance stays in Developer Settings and requires the host to be stopped", async ({
+test("developer maintenance links to the guided calibration without starting a job", async ({
   page,
 }) => {
   await page.goto("/settings/developer/");
@@ -287,8 +287,8 @@ test("maintenance stays in Developer Settings and requires the host to be stoppe
   await page.reload();
   await page.getByText("Robot maintenance", { exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "Full calibration", exact: true }),
-  ).toBeDisabled();
+    page.getByRole("link", { name: "Calibration guide" }),
+  ).toHaveAttribute("href", "/robot/calibrate/");
   await expect(
     page.getByRole("button", { name: "Stop robot host", exact: true }),
   ).toBeEnabled();

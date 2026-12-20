@@ -1927,7 +1927,7 @@ details[open] > .hardware-summary > span:before {
   }
   .settings-sidebar nav {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 4px;
   }
   .settings-sidebar nav a {
@@ -2116,4 +2116,67 @@ body:has(.keyboard) .settings-workspace {
   width: auto;
   height: auto;
   clip-path: none;
+}
+
+.robot-action-bar {
+  gap: 12px;
+}
+.calibration-link {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  background: var(--color-raised);
+  border: 1px solid var(--color-line-strong);
+  border-radius: 10px;
+  padding: 7px 16px;
+  margin: 4px 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.calibration-link svg {
+  color: var(--color-accent-soft);
+}
+.calibration-link small {
+  display: block;
+  margin-top: 3px;
+  font-weight: 500;
+  font-size: 11px;
+  color: #fbbf24;
+}
+.calibration-link:has(small) {
+  border-color: #fbbf2455;
+  background: #fbbf240d;
+}
+@media (max-height: 600px) and (min-width: 601px) {
+  .settings-sidebar .settings-title {
+    padding-top: 4px;
+  }
+  .settings-sidebar .settings-caption,
+  .settings-sidebar .settings-local-note {
+    display: none;
+  }
+  .settings-sidebar nav {
+    margin-top: 8px;
+    gap: 3px;
+  }
+  .settings-sidebar nav a {
+    min-height: 53px;
+    padding: 7px;
+  }
+}
+@media (max-width: 600px) {
+  .settings-sidebar nav a {
+    flex-direction: column;
+    padding: 4px 0;
+  }
+  .robot-action-bar {
+    flex-wrap: wrap;
+  }
+  .calibration-link {
+    width: 100%;
+    min-height: 44px;
+  }
 }

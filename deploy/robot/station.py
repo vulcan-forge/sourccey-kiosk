@@ -1,22 +1,22 @@
 """Unprivileged settings. Device tokens stay private; network keys need explicit reveal."""
 
 import fcntl
-import pwd
-import stat
-import json
 import ipaddress
+import json
 import os
+import pwd
 import re
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlparse
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 CACHE = Path.home() / ".cache/huggingface/lerobot"
 SETTINGS = Path.home() / ".config/sourccey-kiosk"
@@ -380,6 +380,21 @@ def field(data, key):
     return value
 
 
+def complete_calibration(value):
+    if not isinstance(value, dict):
+        return False
+    for joint in ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"):
+        motor = value.get(joint)
+        if not isinstance(motor, dict) or not all(
+            type(motor.get(field)) is int
+            for field in ("id", "drive_mode", "homing_offset", "range_min", "range_max")
+        ):
+            return False
+        if motor["range_min"] >= motor["range_max"]:
+            return False
+    return True
+
+
 def _handle(data):
     op = data["op"]
     name = field(data, "name")
@@ -398,7 +413,7 @@ def _handle(data):
                     if path.stat().st_size <= 65536
                     else None
                 )
-                result[side] = {"saved": isinstance(value, dict) and bool(value)}
+                result[side] = {"saved": complete_calibration(value)}
             except (OSError, ValueError):
                 result[side] = {"saved": False}
         return result

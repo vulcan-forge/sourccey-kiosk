@@ -23,11 +23,11 @@ RUN = Path("/run/sourccey-host")
 LOCK = Path("/run/sourccey-motion.lock")
 MAGIC = "SOURCCEY_DISCOVER_V1"
 MODULE = "lerobot_robot_sourccey.robots.sourccey."
+MAINTENANCE = ("calibrate", "full", "qa")
 JOBS = {
     "observe": ["-m", MODULE + "sourccey_host", "--mode", "observe", "--events-config", "/etc/sourccey-kiosk/events.json"],
     "local": ["-m", MODULE + "sourccey_host", "--mode", "local"],
-    "calibrate": ["-m", MODULE + "calibrate"],
-    "full": ["-m", MODULE + "calibrate", "--full-reset", "--yes"],
+    **{job: [str(Path(__file__).with_name("maintenance.py")), job] for job in MAINTENANCE},
     "untorque": ["-m", MODULE + "modules.torque.untorque", "--id=sourccey"],
 }
 
@@ -59,6 +59,10 @@ class Supervisor:
         self.idle_battery = None
         self.sampled = 0.0
         self.guard = threading.RLock()
+        self.maintenance = None
+        self.pulse_deadline = 0.0
+        self.job_deadline = 0.0
+        self.armed = False
         self.observation_host = False
         self.transition = 0.0
         self.control_request = None
@@ -69,14 +73,38 @@ class Supervisor:
             self.auto_observe = False
 
     def refresh(self):
-        if self.process is None or self.process.poll() is None:
+        if self.process is None:
             return
-        result = self.process.returncode
-        self.message = (
-            ("Stopped." if self.stopping else f"{self.mode.capitalize()} finished.")
-            if result == 0
-            else f"{self.mode.capitalize()} exited ({result}). Check logs before restarting."
-        )
+        result = self.process.poll()
+        if self.mode in MAINTENANCE and self.maintenance is not None:
+            while True:
+                try:
+                    packet = self.channel.recv(4096)
+                except BlockingIOError:
+                    break
+                if not packet:
+                    break
+                update = json.loads(packet)
+                if update["stage"]:
+                    self.maintenance["stage"] = update["stage"]
+                if update["error"]:
+                    self.maintenance["error"] = update["error"]
+            if result is None and not self.stopping and self.expired():
+                self.maintenance["error"] = "Screen disconnected or operation timed out."
+                self.stop()
+            if result is not None:
+                success = result == 0 and self.maintenance["stage"] == "Complete"
+                self.maintenance["result"] = (
+                    "cancelled" if self.stopping else "passed" if success else "failed"
+                )
+        if result is None:
+            return
+        if self.stopping:
+            self.message = "Stopped."
+        elif result == 0:
+            self.message = f"{self.mode.capitalize()} finished."
+        else:
+            self.message = f"{self.mode.capitalize()} exited ({result}). Check logs before restarting."
         self.process = None
         self.mode = "idle"
         self.stopping = False
@@ -114,6 +142,8 @@ class Supervisor:
                 pass
         return dict(
             protocol=1,
+            maintenance=self.maintenance,
+            maintenance_available=True,
             runtime=runtime_identity(),
             epoch=self.epoch,
             mode=self.mode,
@@ -149,6 +179,8 @@ class Supervisor:
                     SOURCCEY_CLOUD_CREDENTIALS_PATH=str(credentials()),
                 )
                 command = list(JOBS[mode])
+                if mode in MAINTENANCE:
+                    command.append(str(child.fileno()))
                 if mode in ("local", "remote", "observe"):
                     command += [
                         "--control-fd",
@@ -174,6 +206,13 @@ class Supervisor:
         self.epoch = secrets.token_hex(16)
         self.idle_battery = None
         self.mode = mode
+        self.maintenance = None
+        if mode in MAINTENANCE:
+            self.auto_observe = False
+            self.armed = False
+            self.maintenance = dict(job=mode, stage="Preparing hardware", result="running", error="")
+            self.pulse_deadline = time.monotonic() + 1.5
+            self.job_deadline = time.monotonic() + (600 if mode in ("qa", "full") else 120)
         self.observation_host = mode in ("observe", "remote")
         self.transition = 0.0
         self.control_request = None
@@ -187,6 +226,19 @@ class Supervisor:
             else "Operation in progress. See logs for details."
         )
         return self.session
+
+    def expired(self):
+        return time.monotonic() >= min(self.pulse_deadline, self.job_deadline)
+
+    def stop(self):
+        self.auto_observe = False
+        self.epoch = secrets.token_hex(16)
+        if self.process and not self.stopping:
+            self.session = None
+            self.stopping = True
+            self.message = "Stopping. Waiting for hardware release."
+            interrupt = self.mode in MAINTENANCE or self.mode == "untorque"
+            self.process.send_signal(signal.SIGINT if interrupt else signal.SIGTERM)
 
     def tick(self):
         self.refresh()
@@ -210,23 +262,35 @@ class Supervisor:
                 self.epoch = secrets.token_hex(16)
                 return {}
             if op == "stop":
-                self.auto_observe = False
-                self.epoch = secrets.token_hex(16)
-                if self.process and not self.stopping:
-                    self.session = None
-                    self.stopping = True
-                    self.message = "Stopping. Waiting for hardware release."
-                    self.process.send_signal(
-                        signal.SIGINT
-                        if self.mode in ("calibrate", "full", "untorque")
-                        else signal.SIGTERM
-                    )
+                if "session" in request:
+                    if not self.session or request["session"] != self.session:
+                        raise ValueError("Maintenance session ended.")
+                elif "epoch" in request and request["epoch"] != self.epoch:
+                    raise ValueError("Session changed. Check the current operation.")
+                self.stop()
+                return {}
+            if op == "maintenancePulse":
+                if (self.mode not in MAINTENANCE or self.stopping or self.expired()
+                        or not self.session or request.get("session") != self.session):
+                    raise ValueError("Maintenance session ended.")
+                if not self.armed:
+                    self.channel.send(b"1")
+                    self.armed = True
+                self.pulse_deadline = time.monotonic() + 1.5
                 return {}
             if op in JOBS:
                 if request.get("epoch") != self.epoch:
                     raise ValueError("Session changed. Confirm again.")
                 if request.get("confirmed") is not True:
                     raise ValueError("Confirm this operation.")
+                if op in MAINTENANCE:
+                    if request.get("poseReady") is not True:
+                        raise ValueError("Confirm the calibration pose.")
+                    if op in ("full", "qa") and (
+                        request.get("motionReady") is not True
+                        or request.get("resetAcknowledged") is not True
+                    ):
+                        raise ValueError("Acknowledge physical movement and range replacement.")
                 if op == "remote" and self.mode == "observe" and self.process and not self.transition:
                     self.session = secrets.token_hex(16)
                     self.sequence = -1

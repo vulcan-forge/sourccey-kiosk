@@ -43,6 +43,7 @@ export function IdleScreen() {
       if (
         keys.size ||
         pointers.size ||
+        document.documentElement.dataset.maintenanceActive === "true" ||
         document.documentElement.dataset.updateActive === "true"
       )
         return arm();

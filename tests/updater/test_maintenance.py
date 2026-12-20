@@ -1,0 +1,201 @@
+"""Hardware-free exercises of the physical QA sequence and supervisor lease."""
+
+import json
+import os
+import signal
+import socket
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, call, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy/robot"))
+import maintenance
+import manager
+
+
+class Maintenance(unittest.TestCase):
+    def setUp(self):
+        self.robot = robot = Mock()
+        robot.control_capabilities.return_value = dict(
+            lift_ready=True, base_ready=True, joint_units="normalized"
+        )
+        self.position = 0
+        self.directions = []
+        self.positions = {}
+        for side in ("left", "right"):
+            arm = getattr(robot, side + "_arm")
+            arm.is_calibrated = True
+            position = {joint + ".pos": 0 for joint in maintenance.JOINTS}
+            self.positions[side] = position
+            arm.get_observation.return_value = position
+
+        def action(data):
+            for key, value in data.items():
+                if key.endswith(".pos"):
+                    side, joint = key.split("_", 1)
+                    self.positions[side][joint] = value
+            return data
+
+        robot.send_action.side_effect = action
+        robot.z_actuator.read_position.side_effect = lambda: self.position
+        self.imu = Mock()
+        self.imu.read.return_value.valid = True
+        self.now = 0
+
+        def advance(delta):
+            self.now += delta
+
+        self.enterContext(
+            patch.object(
+                maintenance, "time", Mock(monotonic=lambda: self.now, sleep=advance)
+            )
+        )
+
+    def drive(self, robot):
+        drive = Mock()
+
+        def accept(packet, start):
+            key, until, press, speed, begin = packet
+            self.assertEqual(speed, 0)
+            self.assertLessEqual(until - start, 0.31)
+            self.directions.append(key)
+            drive.hold.current.return_value = key
+            if key in ("q", "e"):
+                self.position += 4 if key == "q" else -4
+
+        drive.hold.accept.side_effect = accept
+        return drive
+
+    def test_all_controls_verified_and_returned_to_start(self):
+        maintenance.run_qa(self.robot, self.imu, self.drive, Mock())
+        self.assertEqual(
+            self.directions,
+            ["q", "e", "w", "s", "a", "d", "wa", "sd", "wd", "sa", "z", "x"],
+        )
+        self.assertEqual(self.robot.stop_motion.call_count, 12)
+        self.assertEqual(self.imu.read.call_count, 6)
+        for side, joints in self.positions.items():
+            self.assertEqual(set(joints.values()), {0})
+            for name in joints:
+                self.assertTrue(
+                    any(
+                        c.args[0].get(side + "_" + name) == 4
+                        for c in self.robot.send_action.call_args_list
+                    )
+                )
+            self.assertEqual(
+                getattr(self.robot, side + "_arm").auto_calibrate.call_args_list,
+                [
+                    call(reverse=side == "right", full_reset=full)
+                    for full in (False, True)
+                ],
+            )
+
+    def test_no_motion_on_invalid_imu_or_stalled_arm(self):
+        self.imu.read.return_value.valid = False
+        with self.assertRaisesRegex(RuntimeError, "IMU"):
+            maintenance.run_qa(self.robot, self.imu, self.drive, Mock())
+        self.robot.send_action.assert_not_called()
+        self.imu.read.return_value.valid = True
+        self.robot.send_action.side_effect = None
+        with self.assertRaisesRegex(RuntimeError, "shoulder_pan"):
+            maintenance.run_qa(self.robot, self.imu, self.drive, Mock())
+        self.assertFalse(self.directions)
+
+    def test_lift_without_feedback_blocks_drive(self):
+        self.robot.z_actuator.read_position.return_value = 0
+        self.robot.z_actuator.read_position.side_effect = None
+        with self.assertRaisesRegex(RuntimeError, "Lift feedback"):
+            maintenance.run_qa(self.robot, self.imu, self.drive, Mock())
+        self.assertEqual(self.directions, ["q"])
+        self.robot.z_actuator.stop_position_controller.assert_called_once()
+
+    def test_full_requires_lift_and_checks_both_arms(self):
+        self.robot.z_actuator.calibrator.auto_calibrate.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "Lift calibration"):
+            maintenance.calibrate(self.robot, True, Mock())
+        self.robot.left_arm.auto_calibrate.assert_not_called()
+        self.robot.z_actuator.calibrator.auto_calibrate.return_value = Mock()
+        maintenance.calibrate(self.robot, True, Mock())
+        self.robot.right_arm.auto_calibrate.assert_called_once_with(
+            reverse=True, full_reset=True
+        )
+
+    def test_interrupted_pulse_stops_outputs(self):
+        drive = self.drive(self.robot)
+        drive.tick.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            maintenance.pulse(self.robot, lambda _: drive, "w", 0.18)
+        self.robot.stop_motion.assert_called_once()
+
+
+class Supervisor(unittest.TestCase):
+    def setUp(self):
+        self.host = manager.Supervisor()
+        self.host.auto_observe = False
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        lock = root / "lock"
+        lock.touch()
+        self.enterContext(patch.object(manager, "LOCK", lock))
+        self.enterContext(patch.object(manager, "RUN", root))
+        self.enterContext(patch.dict(os.environ, KIOSK_PYTHON=sys.executable))
+        self.child = Mock(pid=100, poll=Mock(return_value=None))
+
+        def launch(*args, pass_fds, **kwargs):
+            self.channel = socket.fromfd(pass_fds[0], socket.AF_UNIX, socket.SOCK_DGRAM)
+            self.channel.settimeout(0.2)
+            self.addCleanup(self.channel.close)
+            return self.child
+
+        self.launch = self.enterContext(
+            patch.object(manager.subprocess, "Popen", side_effect=launch)
+        )
+        self.request = dict(
+            op="qa",
+            epoch=self.host.epoch,
+            confirmed=True,
+            poseReady=True,
+            motionReady=True,
+            resetAcknowledged=True,
+        )
+
+    def start(self):
+        session = self.host.handle(self.request)["session"]
+        self.addCleanup(self.host.channel.close)
+        self.addCleanup(self.host.lock.close)
+        return dict(op="maintenancePulse", session=session)
+
+    def test_pose_motion_and_fresh_epoch_required(self):
+        for key in (
+            "confirmed",
+            "poseReady",
+            "motionReady",
+            "resetAcknowledged",
+            "epoch",
+        ):
+            with self.assertRaises(ValueError):
+                self.host.handle({k: v for k, v in self.request.items() if k != key})
+        self.launch.assert_not_called()
+
+    def test_expiry_cannot_be_renewed_and_never_passes(self):
+        pulse = self.start()
+        with self.assertRaises(ValueError):
+            self.host.handle(dict(pulse, session="stale"))
+        self.host.handle(pulse)
+        self.assertEqual(self.channel.recv(1), b"1")
+        self.host.pulse_deadline = time.monotonic() - 1
+        with self.assertRaises(ValueError):
+            self.host.handle(pulse)
+        self.child.send_signal.assert_called_once_with(signal.SIGINT)
+        self.child.poll.return_value = 0
+        self.assertEqual(self.host.status()["maintenance"]["result"], "cancelled")
+
+    def test_pass_requires_completion_and_clean_exit(self):
+        self.start()
+        self.channel.send(json.dumps(dict(stage="Checking IMU", error="")).encode())
+        self.assertEqual(self.host.status()["maintenance"]["stage"], "Checking IMU")
+        self.child.poll.return_value = 0
+        self.assertEqual(self.host.status()["maintenance"]["result"], "failed")

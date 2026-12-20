@@ -176,7 +176,8 @@ log is also available at `/var/log/sourccey-host/runtime.log`.
 
 The system service starts observations in the background after a short delay;
 motor devices remain closed until control is explicitly enabled. Stop the
-observation host under Advanced robot settings before maintenance or calibration. It serializes hardware jobs and samples battery
+observation host using **Pause observations** on the calibration or QA screen.
+The supervisor serializes hardware jobs and samples battery
 while idle. Hardware sessions run the pinned package's shared `sourccey-host` entry point.
 The kiosk contains no device/control loop or WebSocket implementation. Viewing
 opens cameras without motor initialization. Enabling actions adds motor control
@@ -391,3 +392,37 @@ displays may not expose hardware brightness control. The cover shows only **Touc
 A dark overlay alone does not establish power savings. Screen brightness percentage is not total robot power savings.
 See the [kernel backlight interface](https://docs.kernel.org/gpu/backlight.html)
 and [Raspberry Pi Touch Display 2 brightness documentation](https://www.raspberrypi.com/documentation/accessories/touch-display-2.html#change-display-brightness).
+
+## Calibration and QA
+
+Install the signed UI and matching robot runtime together for these controls.
+A UI-only upgrade can require **Repair robot runtime** before a job can start.
+Use **Robot → Calibrate** to see the pose. Tap **motor 1 strips** for an overhead
+view of the holder. Align each shoulder pan with its grommet strips, rest both
+arms straight down. Turn each gripper so the line across its fingers follows the same 45° angle as the grommet strip on that side.
+The illustrations use Sourccey v1.1 Fusion URDF meshes and are visual guides only.
+The amber indicator flags missing or incomplete calibration files, or an arm
+that is unavailable during active control.
+
+- **Calibrate** sets arm references from the pose and applies the packaged
+  ranges while preserving lift limits.
+- **Advanced** physically seeks limits on the lift and both arms and overwrites
+  stored ranges. Reserve this procedure for trained operators.
+- **Settings → QA** is a supervised bench test. Use a secure stand with all wheels
+  clear, allow full travel, support the arms against drops, and keep everyone
+  outside the motion area. Keep a physical power cutoff within reach.
+  Review the [OSHA guidance on robot testing and safeguarding](https://www.osha.gov/otm/section-4-safety-hazards/chapter-4)
+  when planning the test area.
+
+QA checks the IMU, runs standard calibration followed by a full reset, checks
+feedback on each of the twelve arm and gripper joints, tests lift travel in both
+directions (Q/E), then pulses W/S, A/D, WA/SD, WD/SA and Z/X at the lowest
+drive setting and rechecks the IMU. Observe each wheel response in person.
+There is no wheel encoder feedback. Camera, audio, LiDAR and battery commissioning
+are separate checks.
+
+Stay on the screen and supervise motion. **Stop now** interrupts the job.
+Losing the screen heartbeat also requests a stop. Software cancellation depends
+on the driver responding. An interrupted job may leave partially written ranges.
+Verify calibration before enabling motion. Use **Resume observations** to restore
+the observation host without enabling actions.

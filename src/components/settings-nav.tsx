@@ -22,6 +22,7 @@ export default function SettingsNav() {
             ["/settings/", "General", "robot", "Account & pairing"],
             ["/settings/network/", "Network", "network", "Wi-Fi & connections"],
             ["/settings/audio/", "Audio", "speaker", "Microphone & speakers"],
+            ["/settings/qa/", "QA", "check", "Robot motion tests"],
             ["/settings/system/", "System", "chip", "Updates & advanced"],
           ] as const
         ).map(([href, title, icon, subtitle]) => {

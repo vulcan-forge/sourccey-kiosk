@@ -1,17 +1,10 @@
 "use client";
+import Link from "next/link";
 import { useState } from "react";
 import { call, usePoll, type State } from "./station";
 import { Modal } from "./modal";
 
 const jobs = {
-  calibrate: [
-    "Auto calibrate",
-    "Apply the packaged arm ranges. Clear the workspace first.",
-  ],
-  full: [
-    "Full calibration",
-    "Both arms and the lift will move to their limits and replace the saved ranges. Clear the entire workspace.",
-  ],
   untorque: [
     "Release arm torque",
     "Support both arms before releasing torque. They may drop.",
@@ -68,11 +61,12 @@ function Maintenance() {
       <div className="control-section">
         <h3>Calibration & Arm Torque</h3>
         <CalibrationStatus />
-        {(["calibrate", "full", "untorque"] as const).map((op) => (
-          <button key={op} disabled={!idle || busy} onClick={() => choose(op)}>
-            {jobs[op][0]}
-          </button>
-        ))}
+        <Link href="/robot/calibrate/" prefetch={false} className="action">
+          Calibration guide
+        </Link>
+        <button disabled={!idle || busy} onClick={() => choose("untorque")}>
+          {jobs.untorque[0]}
+        </button>
       </div>
       {error && <p role="alert">{error}</p>}
       {job && (
@@ -112,7 +106,7 @@ function CalibrationStatus() {
               ? "Unavailable"
               : saved[side]?.saved
                 ? "Calibration saved"
-                : "No calibration file found"}
+                : "Missing or incomplete calibration"}
           </strong>
         </div>
       ))}

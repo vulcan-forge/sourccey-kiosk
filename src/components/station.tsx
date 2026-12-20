@@ -21,6 +21,13 @@ export type State = {
   mode: string;
   message: string;
   stopping: boolean;
+  maintenance_available?: boolean;
+  maintenance?: {
+    job: "calibrate" | "full" | "qa";
+    stage: string;
+    result: "running" | "passed" | "failed" | "cancelled";
+    error: string;
+  } | null;
   sample: {
     pid?: number;
     control?: {

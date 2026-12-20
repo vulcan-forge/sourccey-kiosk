@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, Logs, usePoll, type State } from "./station";
+import Link from "next/link";
 import { Icon } from "./icon";
 
 export default function Controls() {
@@ -29,6 +30,15 @@ export default function Controls() {
   const accepting = state?.mode === "remote";
   const canEnable =
     state?.protocol === 1 && ["idle", "observe"].includes(state.mode);
+  const saved = usePoll<Record<string, { saved: boolean }>>(
+    "calibration",
+    10000,
+  );
+  const needsCalibration = ["left", "right"].some(
+    (side) =>
+      saved?.[side]?.saved === false ||
+      (actions && state?.sample.capabilities?.arms?.[side]?.ready === false),
+  );
   const owner = state?.sample.control?.owner;
   const workstation = owner === "lan" || owner === "cloud";
   return (
@@ -49,6 +59,16 @@ export default function Controls() {
                 ? "Stopping Robot…"
                 : "Start Robot"}
           </button>
+          <Link
+            prefetch={false}
+            className="calibration-link"
+            href="/robot/calibrate/"
+          >
+            <Icon name="tools" />
+            <span>
+              Calibrate{needsCalibration && <small>Check calibration</small>}
+            </span>
+          </Link>
         </div>
         {state?.message && <p role="status">{state.message}</p>}
         {error && <p role="alert">{error}</p>}
