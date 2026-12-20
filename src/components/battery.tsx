@@ -16,6 +16,9 @@ function finite(n: unknown): n is number {
   return typeof n === "number" && Number.isFinite(n);
 }
 
+// Rating of the standard GoldenMate pack, independent of the gauge's FCC.
+const ratedAh = 10;
+
 export function batteryView(sample?: Battery | null) {
   const b =
     sample &&
@@ -42,10 +45,20 @@ export function batteryView(sample?: Battery | null) {
     valid && finite(soc) && soc >= 0 && soc <= 100 ? Math.round(soc) : null;
   const full = b?.max_capacity_ah;
   const left = b?.remaining_capacity_ah;
-  const capacity = valid && finite(full) && full >= 1 ? full : null;
+  // This is a plausibility warning, never a correction to the measured charge.
+  const capacityWarning =
+    valid &&
+    ((finite(full) && (full <= 0 || full > ratedAh * 1.2)) ||
+      (finite(left) &&
+        (left < 0 || left > ratedAh * 1.2 || (finite(full) && left > full))));
+  const capacity =
+    valid && !capacityWarning && finite(full) && full > 0 ? full : null;
   const current = valid && finite(b?.current_a) ? b.current_a : null;
   const charging = current !== null && current > 0;
-  const level = percent === null ? "Unavailable" : percent + "%";
+  const level =
+    percent === null
+      ? "Unavailable"
+      : (capacityWarning ? "≈" : "") + percent + "%";
   const status =
     current === null
       ? "Unknown"
@@ -66,29 +79,33 @@ export function batteryView(sample?: Battery | null) {
     level,
     charging,
     uncertain,
-    fault: uncertain || sample === null,
+    capacityWarning,
+    fault: uncertain || capacityWarning || sample === null,
     note:
       sample === null
         ? "No battery reading. Check the gauge connection and the I2C bus."
         : uncertain
           ? "Gauge readings are unreliable. Check the pack voltage and gauge setup. Charging cannot be confirmed from the cable alone."
-          : !b
-            ? "Waiting for fresh battery readings."
-            : "The lightning bolt appears when current flows into the battery. A plugged-in charger can be idle.",
+          : capacityWarning
+            ? "Check gauge calibration. Capacity is inconsistent with the 10 Ah pack. The charge percentage may be inaccurate."
+            : !b
+              ? "Waiting for fresh battery readings."
+              : "The lightning bolt appears when current flows into the battery. A plugged-in charger can be idle.",
     readings: {
       "Battery Life": level,
       "Charge status": status,
       Voltage: voltage === null ? "Unavailable" : voltage.toFixed(2) + " V",
       Current:
         current === null ? "Unavailable" : Math.abs(current).toFixed(3) + " A",
-      "Remaining Capacity":
+      "Rated capacity": "10 Ah · 128 Wh",
+      "Remaining estimate":
         capacity !== null && finite(left) && left >= 0 && left <= capacity
           ? left.toFixed(2) + " Ah"
           : "Unavailable",
-      "Maximum Capacity":
+      "Full charge estimate":
         capacity === null ? "Unavailable" : capacity.toFixed(2) + " Ah",
       ...(finite(b?.max_error) && b.max_error >= 0 && b.max_error <= 100
-        ? { "Charge estimate error": b.max_error + "%" }
+        ? { "Gauge MaxError": b.max_error + "%" }
         : {}),
       ...(chem
         ? {

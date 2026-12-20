@@ -165,6 +165,23 @@ class Publication(ReleaseFixture):
             spaces.publish(client, folder, self.key, latest=True)
         self.assertEqual(len(client.writes), writes)
 
+    def test_stable_initialized_survives_prereleases_and_lost_manifest(self):
+        client = Storage()
+        rc = self.public_bundle("0.1.1-rc.1")
+        spaces.publish(client, rc, self.key)
+
+        def initialized():
+            return json.loads(client.objects[PREFIX + "layout.json"])[
+                "stable_initialized"
+            ]
+
+        self.assertIs(initialized(), False)
+        spaces.publish(client, self.public_bundle("0.1.1"), self.key, latest=True)
+        self.assertIs(initialized(), True)
+        del client.objects[PREFIX + "latest.json"]
+        spaces.publish(client, rc, self.key)
+        self.assertIs(initialized(), True)
+
     def test_failed_package_upload_never_exposes_a_new_tag_manifest_or_latest(self):
         folder, client = self.public_bundle(), Storage()
         name = updater.read_manifest(folder, self.key)["package"]["file"]

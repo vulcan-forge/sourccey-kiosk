@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy"))
 import battery_setup as battery
@@ -100,7 +100,26 @@ class Commission(unittest.TestCase):
             ["runuser", "-u", "sourccey", "--", python, "-I", "-", "--commission"],
         )
         code = compile(run.call_args.kwargs["input"], "battery_setup.py", "exec")
+        gauge = Mock()
+        gauge.read_df_block.side_effect = lambda cls, _: {
+            82: bytes.fromhex("3443001706"),
+            64: bytes.fromhex("00000001"),
+            104: bytes(8),
+        }[cls]
+        bus = Mock()
+        bus.read_byte_data.return_value = 1
+        bus.read_word_data.return_value = 10000
+        adapter = Mock()
+        adapter.SMBus.return_value = MagicMock()
+        adapter.SMBus.return_value.__enter__.return_value = bus
         with (
+            patch.dict(
+                sys.modules,
+                {
+                    battery.CONFIG: Mock(BQ34Z100R2=Mock(return_value=gauge)),
+                    "smbus2": adapter,
+                },
+            ),
             patch.object(sys, "argv", run.call_args.args[0][-2:]),
             patch.object(
                 battery.subprocess,
@@ -111,7 +130,9 @@ class Commission(unittest.TestCase):
                 ],
             ) as read,
         ):
-            exec(code, {"__name__": "__main__"})
+            with self.assertRaises(SystemExit) as warning:
+                exec(code, {"__name__": "__main__"})
+            self.assertEqual(warning.exception.code, 21)
         self.assertEqual(read.call_count, 2)
         self.flash.run_flashstream_file.assert_not_called()
 
@@ -171,6 +192,33 @@ class Commission(unittest.TestCase):
         client.sendall.assert_called_once_with(b'{"op":"status"}\n')
         self.assertIn("Unreliable charge estimate", output.getvalue())
         self.assertIn("0x0107", output.getvalue())
+
+    def test_capacity_diagnostics_separate_design_and_filtered_estimates(self):
+        bus, gauge = Mock(), Mock()
+        bus.read_byte_data.return_value = 1
+        bus.read_word_data.side_effect = lambda _, reg: {
+            60: 10000,
+            4: 19101,
+            6: 19101,
+            104: 12091,
+            106: 12807,
+            44: 23,
+        }[reg]
+        gauge.read_df_block.side_effect = lambda cls, _: {
+            82: bytes.fromhex("3443001706"),
+            64: bytes.fromhex("00000001"),
+            104: bytes.fromhex("7f71205c940898c0"),
+        }[cls]
+        result = battery.capacity_diagnostics(gauge, bus)
+        self.assertEqual(result["qmax_mah"], 13379)
+        self.assertEqual(result["design_mah"], 10000)
+        self.assertTrue(result["smoothing_enabled"])
+        self.assertEqual(result["unfiltered_full_charge_mah"], 12807)
+        self.assertEqual(result["full_charge_mah"], 19101)
+        bus.write_word_data.assert_not_called()
+        gauge.write_df_block.assert_not_called()
+        self.assertTrue(battery.capacity_warning({"max_capacity_ah": 19.101}))
+        self.assertFalse(battery.capacity_warning({"max_capacity_ah": 10.1}))
 
     def test_reflash_requires_explicit_mode(self):
         with (

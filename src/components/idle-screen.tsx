@@ -2,7 +2,21 @@
 
 import { useEffect, useRef, useState } from "react";
 
-const IDLE_AFTER_MS = 3 * 60_000;
+import { readDelay, subscribeDelay } from "./idle-delay";
+import { BatteryIcon } from "./battery";
+import { batteryFor, usePoll, type State } from "./station";
+
+function RestingBattery() {
+  const battery = batteryFor(usePoll<State>("status", 1000));
+  return (
+    <div className="idle-battery" aria-label="Battery level">
+      <BatteryIcon view={battery} />
+      {battery.percent === null ? "—" : battery.level}
+    </div>
+  );
+}
+
+const DRIVE_IDLE_MS = 3 * 60_000;
 type PowerReply = {
   hardware_dimmed?: boolean;
   restored?: boolean;
@@ -19,7 +33,9 @@ export function IdleScreen() {
       busy = false,
       live = true,
       lastMove = 0;
+    let delay = readDelay() * 60_000;
     let timer: ReturnType<typeof setTimeout>;
+    let driveTimer: ReturnType<typeof setTimeout>;
     let queue: Promise<unknown> = Promise.resolve();
     const keys = new Set<string>(),
       pointers = new Set<number>(),
@@ -35,8 +51,19 @@ export function IdleScreen() {
     }
     function arm() {
       clearTimeout(timer);
-      if (!asleep) timer = setTimeout(sleep, IDLE_AFTER_MS);
+      clearTimeout(driveTimer);
+      if (asleep) return;
+      if (delay) timer = setTimeout(sleep, delay);
+      // A longer display timeout (including Never) must not extend a latched drive.
+      driveTimer = setTimeout(() => {
+        if (!keys.size && !pointers.size)
+          window.dispatchEvent(new Event("sourccey:drive-idle"));
+      }, DRIVE_IDLE_MS);
     }
+    const unsubscribe = subscribeDelay(() => {
+      delay = readDelay() * 60_000;
+      arm();
+    });
     function sleep() {
       // A physically held direction is active use. A latched command without
       // further input is stopped by screen-idle before the cover is shown.
@@ -47,6 +74,7 @@ export function IdleScreen() {
         document.documentElement.dataset.updateActive === "true"
       )
         return arm();
+      clearTimeout(driveTimer);
       asleep = true;
       document.documentElement.dataset.screenIdle = "true";
       window.dispatchEvent(new Event("sourccey:screen-idle"));
@@ -142,6 +170,8 @@ export function IdleScreen() {
     arm();
     return () => {
       live = false;
+      unsubscribe();
+      clearTimeout(driveTimer);
       clearTimeout(timer);
       delete document.documentElement.dataset.screenIdle;
       for (const event of ["pointerdown", "pointerup", "pointercancel"])
@@ -173,6 +203,7 @@ export function IdleScreen() {
       <button type="button" disabled={waking}>
         <span>Touch to wake</span>
       </button>
+      <RestingBattery />
     </dialog>
   ) : null;
 }

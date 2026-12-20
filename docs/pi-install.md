@@ -175,8 +175,10 @@ log is also available at `/var/log/sourccey-host/runtime.log`.
    upgrade and rollback on a spare image before customer deployment.
 
 The system service starts observations in the background after a short delay;
-motor devices remain closed until control is explicitly enabled. Stop the
-observation host using **Pause observations** on the calibration or QA screen.
+motor devices remain closed until control is explicitly enabled. Calibration and QA can start directly from observations after confirmation.
+The supervisor checks that actions are off and no controller owns the robot.
+It waits for the observation process to exit and for a fresh screen heartbeat
+before starting the job.
 The supervisor serializes hardware jobs and samples battery
 while idle. Hardware sessions run the pinned package's shared `sourccey-host` entry point.
 The kiosk contains no device/control loop or WebSocket implementation. Viewing
@@ -371,8 +373,12 @@ The [UI parity guide](ui-parity.md) maps the original kiosk screens to this app,
 
 ## Idle display power
 
-The kiosk dims supported Linux backlights to approximately 3% after three idle
-minutes and shows **Touch to wake**. Wake restores the brightness from before
+Choose **Settings → General → Touch to wake** to set the idle delay. The kiosk
+remembers 1, 3 (default), 5, 10, 15 or 30 minutes, 1, 2 or 4 hours, or Never.
+Longer delays and Never retain the three-minute inactivity cutoff for latched
+touchscreen driving. At the selected delay the kiosk dims supported Linux
+backlights to approximately 3% and shows **Touch to wake** with the latest
+battery level in the upper right. Wake restores the brightness from before
 dimming; the first touch/key only wakes the display. A latched touchscreen
 movement is released on idle, while physically held controls count as active use.
 Workstation actions, observations and robot services remain independent of this
@@ -388,7 +394,7 @@ or robot host. A failed restore retains its backup for retry.
 
 Verify original/dim/restored values in `/sys/class/backlight` on the actual Pi,
 including a UI restart while dim and a wake touch over a drive button. HDMI/USB
-displays may not expose hardware brightness control. The cover shows only **Touch to wake**, even when hardware dimming is unavailable.
+displays may not expose hardware brightness control. The MPI7002 HDMI panel has a physical backlight switch. Where hardware control is unavailable, the kiosk shows the same low-luminance prompt and battery indicator on black.
 A dark overlay alone does not establish power savings. Screen brightness percentage is not total robot power savings.
 See the [kernel backlight interface](https://docs.kernel.org/gpu/backlight.html)
 and [Raspberry Pi Touch Display 2 brightness documentation](https://www.raspberrypi.com/documentation/accessories/touch-display-2.html#change-display-brightness).
@@ -397,7 +403,7 @@ and [Raspberry Pi Touch Display 2 brightness documentation](https://www.raspberr
 
 Install the signed UI and matching robot runtime together for these controls.
 A UI-only upgrade can require **Repair robot runtime** before a job can start.
-Use **Robot → Calibrate** to see the pose. Tap **motor 1 strips** for an overhead
+Use **Robot → Calibrate** to see the pose. Tap **grommet strips** for an overhead
 view of the holder. Align each shoulder pan with its grommet strips, rest both
 arms straight down. Turn each gripper so the line across its fingers follows the same 45° angle as the grommet strip on that side.
 The illustrations use Sourccey v1.1 Fusion URDF meshes and are visual guides only.
@@ -424,5 +430,6 @@ are separate checks.
 Stay on the screen and supervise motion. **Stop now** interrupts the job.
 Losing the screen heartbeat also requests a stop. Software cancellation depends
 on the driver responding. An interrupted job may leave partially written ranges.
-Verify calibration before enabling motion. Use **Resume observations** to restore
-the observation host without enabling actions.
+Verify calibration before enabling motion. When the job releases the hardware,
+the supervisor restores previously running observations with actions off.
+A previously idle robot stays idle.

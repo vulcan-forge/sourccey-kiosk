@@ -125,6 +125,8 @@ def commission_battery(user, progress):
         input=Path(__file__).with_name("battery_setup.py").read_bytes(),
         cwd="/",
     )
+    if result.returncode == 21:
+        return "Battery capacity looks inconsistent. Check the 10 Ah profile and current calibration before relying on the charge estimate."
     if result.returncode == 20:
         return "Battery profile unverified. Check wiring and run setup/battery.py diagnose with the host stopped."
     result.check_returncode()

@@ -23,6 +23,7 @@ export type State = {
   message: string;
   stopping: boolean;
   maintenance_available?: boolean;
+  maintenance_handoff?: boolean;
   maintenance?: {
     job: "calibrate" | "full" | "qa";
     stage: string;
@@ -230,7 +231,7 @@ export function Nav() {
   );
 }
 type Detail = "battery" | "temperature" | "network";
-function batteryFor(state?: State) {
+export function batteryFor(state?: State) {
   return batteryView(state?.protocol === 1 ? state.sample.battery : undefined);
 }
 export function HeaderStatus() {
@@ -477,11 +478,13 @@ export function Overview() {
             <span>
               <span className="tile-label">
                 <BatteryIcon view={battery} />
-                {battery.charging
-                  ? "Charging"
-                  : battery.uncertain
-                    ? "Check gauge"
-                    : "Battery Life"}
+                {battery.capacityWarning
+                  ? "Check gauge"
+                  : battery.charging
+                    ? "Charging"
+                    : battery.uncertain
+                      ? "Check gauge"
+                      : "Battery Life"}
               </span>
               <b>{battery.level}</b>
             </span>

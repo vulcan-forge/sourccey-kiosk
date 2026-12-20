@@ -23,8 +23,10 @@ from progress import Progress
 
 def fetch(folder, key, tag, download=updater.download, *, base=None, progress=None):
     base = base or updater.DEFAULT_RELEASE_BASE
-    manifest_url, _ = updater.manifest_urls(tag, base)
-    download(manifest_url, folder / "update.json", 65536)
+    if not updater.fetch_manifest(download, folder, tag, base):
+        raise ValueError(
+            "No stable release is available yet. Use --tag with a published release candidate."
+        )
     signature_url = updater.resolved_signature_url(folder, tag, base)
     download(signature_url, folder / "update.sig", 64)
     manifest = updater.read_manifest(folder, key, stable=tag is None)

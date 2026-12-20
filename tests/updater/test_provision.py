@@ -97,11 +97,13 @@ class Provisioning(unittest.TestCase):
                 subprocess,
                 "run",
                 side_effect=[
+                    subprocess.CompletedProcess([], 21),
                     subprocess.CompletedProcess([], 20),
                     subprocess.CompletedProcess([], 1),
                 ],
             ),
         ):
+            self.assertIn("capacity", provision.commission_battery("pi", Mock()))
             self.assertIn("unverified", provision.commission_battery("pi", Mock()))
             with self.assertRaises(subprocess.CalledProcessError):
                 provision.commission_battery("pi", Mock())

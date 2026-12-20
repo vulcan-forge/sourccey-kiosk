@@ -180,6 +180,68 @@ class Supervisor(unittest.TestCase):
                 self.host.handle({k: v for k, v in self.request.items() if k != key})
         self.launch.assert_not_called()
 
+    def observe(self, control):
+        self.host.start("observe")
+        self.addCleanup(self.host.channel.close)
+        self.addCleanup(self.host.lock.close)
+        (manager.RUN / "sample").write_text(
+            json.dumps(dict(pid=100, at=time.monotonic(), control=control))
+        )
+        self.request["epoch"] = self.host.epoch
+
+    def test_handoff_requires_live_pulse_after_observation_release(self):
+        self.observe({"actions_enabled": False, "owner": None})
+        pulse = self.start()
+        self.child.send_signal.assert_called_once_with(signal.SIGTERM)
+        self.host.handle(pulse)
+        self.launch.assert_called_once()
+        self.child.poll.return_value = 0
+        self.host.tick()
+        self.launch.assert_called_once()
+        self.host.handle(pulse)
+        self.addCleanup(self.host.channel.close)
+        self.addCleanup(self.host.lock.close)
+        self.assertEqual(self.channel.recv(1), b"1")
+        self.assertEqual(self.host.mode, "qa")
+        self.channel.send(b'{"stage":"Complete","error":""}')
+        self.host.tick()
+        self.addCleanup(self.host.channel.close)
+        self.addCleanup(self.host.lock.close)
+        self.assertEqual(self.host.mode, "observe")
+        self.assertEqual(self.host.maintenance["result"], "passed")
+        self.assertFalse(self.host.transition)
+
+    def test_cancel_before_handoff_rejects_late_pulses(self):
+        self.observe({"actions_enabled": False})
+        pulse = self.start()
+        self.host.handle(dict(pulse, op="stop"))
+        self.child.poll.return_value = 0
+        with self.assertRaises(ValueError):
+            self.host.handle(pulse)
+        self.launch.assert_called_once()
+        self.assertEqual(self.host.maintenance["result"], "cancelled")
+
+    def test_occupied_observations_never_yield_to_maintenance(self):
+        self.observe({"actions_enabled": False, "owner": "workstation"})
+        with self.assertRaises(ValueError):
+            self.host.handle(self.request)
+        self.child.send_signal.assert_not_called()
+
+    def test_lost_screen_during_handoff_never_starts_job(self):
+        self.observe({"actions_enabled": False})
+        pulse = self.start()
+        self.host.pulse_deadline = time.monotonic() - 1
+        with self.assertRaises(ValueError):
+            self.host.handle(pulse)
+        self.launch.assert_called_once()
+        self.assertEqual(self.host.maintenance["result"], "cancelled")
+
+    def test_handoff_rejects_uncertain_actions_or_owner(self):
+        self.observe({})
+        with self.assertRaises(ValueError):
+            self.host.handle(self.request)
+        self.child.send_signal.assert_not_called()
+
     def test_expiry_cannot_be_renewed_and_never_passes(self):
         pulse = self.start()
         with self.assertRaises(ValueError):

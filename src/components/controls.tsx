@@ -239,6 +239,7 @@ function Pad({
       "blur",
       "pagehide",
       "sourccey:screen-idle",
+      "sourccey:drive-idle",
     ])
       window.addEventListener(event, stop);
     const visibility = () => {
@@ -256,6 +257,7 @@ function Pad({
         "blur",
         "pagehide",
         "sourccey:screen-idle",
+        "sourccey:drive-idle",
       ])
         window.removeEventListener(event, stop);
       document.removeEventListener("visibilitychange", visibility);

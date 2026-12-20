@@ -47,7 +47,7 @@ function Maintenance() {
     <>
       <div className="control-section">
         <h3>Observation host</h3>
-        <p>Stop the host before calibration or maintenance.</p>
+        <p>Stop the host before releasing arm torque.</p>
         <button disabled={!idle || busy} onClick={() => void run("observe")}>
           Start observations only
         </button>

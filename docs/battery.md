@@ -29,6 +29,27 @@ The GoldenMate image targets chemistry 0x4203 and learned status 0x06.
 Update Status describes learning progress. A 100% MaxError alone cannot
 identify chemistry. See [TI's Update Status definitions](https://www.ti.com/lit/ug/sluuco5a/sluuco5a.pdf#page=30).
 
+## Investigate a capacity mismatch
+
+The standard pack is rated at 10 Ah (128 Wh). The kiosk flags inconsistent
+capacity pairs and estimates above 12 Ah, hides those Ah values and prefixes the
+reported percentage with ≈. The 20% margin is a display sanity check, not a
+calibration factor. Full setup warns about suspect readings without retrying
+programming. The live status command keeps raw readings available.
+
+With the host stopped, `diagnose` compares design capacity, Qmax, reported and
+unfiltered remaining and full charge, current scaling, cycle count and the
+smoothing flag. It prints the raw CC Gain and CC Delta bytes for comparison.
+See the [TI reference manual, chapters 2 and 3](https://www.ti.com/lit/ug/sluuco5a/sluuco5a.pdf).
+A learned status does not validate current calibration.
+
+Before replacing the commissioning image, confirm the fitted shunt on the
+specific board revision and compare gauge current against an independent
+reference at known loads. The Python correction is configured resistance
+divided by actual resistance. Giving both inputs the same value always gives
+a multiplier of one. Verify the calibration and learning cycle on a bench
+before distributing new learned data.
+
 ## Restore the gauge
 
 Manual reflashing overwrites calibration and learned data, even on a working

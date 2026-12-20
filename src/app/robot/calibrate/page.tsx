@@ -1,5 +1,5 @@
-import MaintenanceGuide from "@/components/maintenance-guide";
+import MaintenancePage from "@/components/maintenance-page";
 
 export default function Page() {
-  return <MaintenanceGuide />;
+  return <MaintenancePage />;
 }

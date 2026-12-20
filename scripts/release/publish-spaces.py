@@ -159,8 +159,18 @@ def publish(client, bundle, key, latest=False, *, tag=None):
     for name, value in expected.items():
         if object_hash(client, prefix + tag + "/" + name, value[1]) != value:
             raise ValueError("Uploaded release verification failed.")
-    layout = (json.dumps(STORAGE, indent=2, sort_keys=True) + "\n").encode()
-    if object_bytes(client, prefix + "layout.json", 16384) != layout:
+    # Only the authenticated publisher can distinguish a missing manifest
+    # from a denied request. Retire the empty signal BEFORE first promotion.
+    # Once stable has existed, a missing manifest must remain an error.
+    previous_layout = object_bytes(client, prefix + "layout.json", 16384)
+    initialized = (
+        latest
+        or json.loads(previous_layout or b"{}").get("stable_initialized") is True
+        or object_bytes(client, prefix + "latest.json", 65536) is not None
+    )
+    metadata = dict(STORAGE, stable_initialized=initialized)
+    layout = (json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode()
+    if previous_layout != layout:
         put(client, prefix + "layout.json", layout, "layout.json", immutable=False)
         if object_bytes(client, prefix + "layout.json", 16384) != layout:
             raise ValueError("Storage layout verification failed.")

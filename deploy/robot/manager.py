@@ -63,6 +63,8 @@ class Supervisor:
         self.pulse_deadline = 0.0
         self.job_deadline = 0.0
         self.armed = False
+        self.pending_job = None
+        self.resume_observations = False
         self.observation_host = False
         self.transition = 0.0
         self.control_request = None
@@ -73,6 +75,9 @@ class Supervisor:
             self.auto_observe = False
 
     def refresh(self):
+        if self.pending_job and self.expired():
+            self.maintenance["error"] = "Screen disconnected or observation shutdown timed out."
+            self.stop()
         if self.process is None:
             return
         result = self.process.poll()
@@ -108,7 +113,8 @@ class Supervisor:
         self.process = None
         self.mode = "idle"
         self.stopping = False
-        self.session = None
+        if not self.pending_job:
+            self.session = None
         self.channel.close()
         self.lock.close()
 
@@ -144,6 +150,7 @@ class Supervisor:
             protocol=1,
             maintenance=self.maintenance,
             maintenance_available=True,
+            maintenance_handoff=True,
             runtime=runtime_identity(),
             epoch=self.epoch,
             mode=self.mode,
@@ -206,7 +213,8 @@ class Supervisor:
         self.epoch = secrets.token_hex(16)
         self.idle_battery = None
         self.mode = mode
-        self.maintenance = None
+        if mode != "observe":
+            self.maintenance = None
         if mode in MAINTENANCE:
             self.auto_observe = False
             self.armed = False
@@ -230,7 +238,29 @@ class Supervisor:
     def expired(self):
         return time.monotonic() >= min(self.pulse_deadline, self.job_deadline)
 
+    def prepare_maintenance(self, job, state):
+        # Only a fresh, actions-off observation sample can be handed off.
+        # Stop observation first. A *subsequent* live screen pulse must still
+        # arrive after the child has exited before any motion worker can start.
+        control = state["sample"].get("control", {})
+        if (self.transition or self.stopping or not self.observation_host
+                or control.get("actions_enabled") is not False or control.get("owner")):
+            raise ValueError("Wait for observations with actions off.")
+        self.stop()
+        self.pending_job = job
+        self.resume_observations = True
+        self.session = secrets.token_hex(16)
+        self.maintenance = dict(job=job, stage="Preparing hardware", result="running", error="")
+        now = time.monotonic()
+        self.pulse_deadline = now + 1.5
+        self.job_deadline = now + 20
+        return {"session": self.session}
+
     def stop(self):
+        if self.pending_job:
+            self.pending_job = None
+            self.session = None
+            self.maintenance["result"] = "cancelled"
         self.auto_observe = False
         self.epoch = secrets.token_hex(16)
         if self.process and not self.stopping:
@@ -242,6 +272,10 @@ class Supervisor:
 
     def tick(self):
         self.refresh()
+        if self.resume_observations and not self.process and not self.pending_job:
+            self.resume_observations = False
+            self.auto_observe = True
+            self.next_observe = time.monotonic()
         if self.auto_observe and not self.process and time.monotonic() >= self.next_observe:
             self.next_observe = time.monotonic() + 30
             try:
@@ -255,6 +289,8 @@ class Supervisor:
             op = request["op"]
             if op == "status":
                 return state
+            if self.pending_job and op not in ("stop", "maintenancePulse"):
+                raise ValueError("Maintenance is preparing the hardware.")
             if op == "disarm" and self.observation_host and self.process:
                 self.session = None
                 self.request_actions(False)
@@ -270,6 +306,20 @@ class Supervisor:
                 self.stop()
                 return {}
             if op == "maintenancePulse":
+                if self.pending_job:
+                    if not self.session or request.get("session") != self.session or self.expired():
+                        raise ValueError("Maintenance session ended.")
+                    if self.process:
+                        self.pulse_deadline = time.monotonic() + 1.5
+                        return {}
+                    job, self.pending_job = self.pending_job, None
+                    try:
+                        self.start(job)
+                    except (OSError, ValueError):
+                        self.session = None
+                        self.maintenance.update(result="failed", error="Could not acquire hardware.")
+                        raise
+                    self.session = request["session"]
                 if (self.mode not in MAINTENANCE or self.stopping or self.expired()
                         or not self.session or request.get("session") != self.session):
                     raise ValueError("Maintenance session ended.")
@@ -291,6 +341,8 @@ class Supervisor:
                         or request.get("resetAcknowledged") is not True
                     ):
                         raise ValueError("Acknowledge physical movement and range replacement.")
+                    if self.mode == "observe" and self.process:
+                        return self.prepare_maintenance(op, state)
                 if op == "remote" and self.mode == "observe" and self.process and not self.transition:
                     self.session = secrets.token_hex(16)
                     self.sequence = -1

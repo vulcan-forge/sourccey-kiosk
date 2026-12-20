@@ -15,12 +15,12 @@ const names = {
   qa: "Robot QA",
 };
 
-function Pose() {
+function Pose({ src }: { src: string }) {
   return (
     <div className="pose-panel">
       <div className="pose-drawing">
         <Image
-          src="/calibration-pose.webp"
+          src={src}
           width={640}
           height={720}
           priority
@@ -31,13 +31,13 @@ function Pose() {
   );
 }
 
-function ShoulderDetail() {
+function ShoulderDetail({ src }: { src: string }) {
   const [open, show] = useState(false);
   return (
     <>
-      Align shoulder pans with the{" "}
+      Align each shoulder pan with the{" "}
       <button className="shoulder-detail" onClick={() => show(true)}>
-        motor 1 strips
+        grommet strips
       </button>
       .
       {open && (
@@ -48,7 +48,7 @@ function ShoulderDetail() {
         >
           <div className="pose-detail">
             <Image
-              src="/shoulder-alignment.webp"
+              src={src}
               alt="Top view of the left shoulder pan parallel to the grommet strips on the motor 1 holder."
               width={640}
               height={720}
@@ -153,7 +153,15 @@ function Confirm({
   );
 }
 
-export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
+export default function MaintenanceGuide({
+  qa,
+  pose,
+  shoulder,
+}: {
+  qa: boolean;
+  pose: string;
+  shoulder: string;
+}) {
   const state = usePoll<State>("status", 350);
   const [confirm, ask] = useState<{ job: Job; epoch: string }>();
   const [session, setSession] = useState("");
@@ -163,9 +171,17 @@ export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
   const running = report?.result === "running";
   const watching = state?.mode === "observe";
   const idle = state?.mode === "idle";
-  const supported = state?.protocol === 1 && state.maintenance_available;
+  const supported =
+    state?.protocol === 1 &&
+    state.maintenance_available &&
+    (!watching || state.maintenance_handoff);
+  const available =
+    idle ||
+    (watching &&
+      state.sample.control?.actions_enabled === false &&
+      !state.sample.control.owner);
   const busy = pending || state?.stopping;
-  const canStart = !!(idle && supported && !busy && !running && !session);
+  const canStart = !!(available && supported && !busy && !running && !session);
   const relevant = report && (running || qa === (report.job === "qa"));
   const title = qa ? "Robot QA" : "Calibration";
 
@@ -209,7 +225,7 @@ export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
     };
   }, [session]);
 
-  async function run(op: Job | "stop" | "observe") {
+  async function run(op: Job | "stop") {
     wait(true);
     fail("");
     const epoch = confirm?.epoch ?? state?.epoch;
@@ -224,8 +240,7 @@ export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
         motionReady: op === "qa" || op === "full",
         resetAcknowledged: confirm?.job === "qa" || confirm?.job === "full",
       });
-      if (op !== "stop" && op !== "observe" && response.session)
-        setSession(response.session);
+      if (op !== "stop" && response.session) setSession(response.session);
     } catch (err) {
       fail(String(err));
     } finally {
@@ -237,11 +252,9 @@ export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
     ? "Robot service unavailable."
     : !supported
       ? "Update the robot runtime to use this screen."
-      : watching
-        ? "Pause observations before positioning the arms."
-        : !idle && !running
-          ? "Stop the active robot session first."
-          : "";
+      : !available && !running
+        ? "Stop the active robot session first."
+        : "";
   return (
     <section className="pose-page">
       <div className="pose-top">
@@ -253,7 +266,7 @@ export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
         )}
       </div>
       <div className="pose-card">
-        <Pose />
+        <Pose src={pose} />
         <div className="pose-content">
           {running || session ? (
             <>
@@ -261,7 +274,7 @@ export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
                 {report ? names[report.job] : title}
               </span>
               <h3 aria-live="polite">
-                {state?.stopping
+                {state?.stopping && state.mode !== "observe"
                   ? "Stopping…"
                   : running
                     ? report.stage
@@ -270,7 +283,7 @@ export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
               <p>Stay on this screen. Keep clear until all motion stops.</p>
               <button
                 className="pose-danger"
-                disabled={busy}
+                disabled={pending}
                 onClick={() => void run("stop")}
               >
                 <Icon name="stop" />
@@ -282,17 +295,11 @@ export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
               <h3>Match this pose</h3>
               <ol className="pose-steps">
                 <li>
-                  <ShoulderDetail />
+                  <ShoulderDetail src={shoulder} />
                 </li>
                 <li>Both arms resting straight down.</li>
-                <li>Match each gripper to its strip at 45°.</li>
+                <li>Align each gripper with its arm.</li>
               </ol>
-              {qa && (
-                <p>
-                  Includes a full reset and motion tests. Secure on a stand with
-                  all wheels clear.
-                </p>
-              )}
               {relevant && (
                 <div className={"pose-result " + report.result} role="status">
                   <strong>
@@ -319,26 +326,16 @@ export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
                 </div>
               )}
               {blocked && <p className="pose-warning">{blocked}</p>}
-              {watching && supported ? (
-                <button
-                  className="primary"
-                  disabled={busy}
-                  onClick={() => void run("stop")}
-                >
-                  Pause observations
-                </button>
-              ) : (
-                <button
-                  className="primary"
-                  disabled={!canStart}
-                  onClick={() =>
-                    ask({ job: qa ? "qa" : "calibrate", epoch: state!.epoch })
-                  }
-                >
-                  <Icon name={qa ? "play" : "tools"} />
-                  {qa ? "Run QA" : "Calibrate"}
-                </button>
-              )}
+              <button
+                className="primary"
+                disabled={!canStart}
+                onClick={() =>
+                  ask({ job: qa ? "qa" : "calibrate", epoch: state!.epoch })
+                }
+              >
+                <Icon name={qa ? "play" : "tools"} />
+                {qa ? "Run QA" : "Calibrate"}
+              </button>
               {!qa && (
                 <button
                   className="pose-advanced"
@@ -346,11 +343,6 @@ export default function MaintenanceGuide({ qa = false }: { qa?: boolean }) {
                   onClick={() => ask({ job: "full", epoch: state!.epoch })}
                 >
                   Advanced <Icon name="arrow" />
-                </button>
-              )}
-              {relevant && idle && (
-                <button disabled={busy} onClick={() => void run("observe")}>
-                  Resume observations
                 </button>
               )}
             </>

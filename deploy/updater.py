@@ -150,6 +150,42 @@ def manifest_urls(tag=None, base=None):
     return root + "update.json", root + "update.sig"
 
 
+def fetch_manifest(fetch, folder, tag, base):
+    url, _ = manifest_urls(tag, base)
+    try:
+        fetch(url, folder / "update.json", 65536)
+        return True
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404 and tag is None:
+            return False
+        if (
+            exc.code != 403
+            or tag is not None
+            or url != DEFAULT_RELEASE_BASE + "latest.json"
+        ):
+            raise
+        # Unauthenticated Spaces GETs can return AccessDenied for absent keys.
+        # This metadata can explain absence only. It never selects a version,
+        # authorizes a package, or overrides signature/asset errors.
+        try:
+            path = folder / "layout.json"
+            fetch(DEFAULT_RELEASE_BASE + "layout.json", path, 16384)
+            layout = json.loads(path.read_bytes())
+        except (OSError, ValueError, UpdateError):
+            raise exc from None
+        if (
+            isinstance(layout, dict)
+            and layout.get("schema") == 1
+            and layout.get("repository") == REPOSITORY
+            and layout.get("base_url") == DEFAULT_RELEASE_BASE
+            and layout.get("stable_initialized") is False
+        ):
+            return False
+        raise UpdateError(
+            "Stable update feed access denied (HTTP 403). Check publication and public read access."
+        ) from exc
+
+
 def discovery_version(data: bytes) -> str:
     """Use untrusted discovery metadata only to locate an immutable signature."""
     if len(data) > 65536:
@@ -396,7 +432,6 @@ class Updater:
             if base is None and self.config.exists():
                 base = json.loads(self.config.read_text()).get("release_base")
             base = base or DEFAULT_RELEASE_BASE
-            manifest_url, signature_url = manifest_urls(tag, base)
             stable = tag is None and bundle is None
 
             def fetch(url, path, limit, progress=None):
@@ -416,17 +451,14 @@ class Updater:
                 prefix="download-", dir=self.state
             ) as temporary:
                 folder = Path(temporary)
-                try:
-                    fetch(manifest_url, folder / "update.json", 65536)
-                except urllib.error.HTTPError as exc:
-                    if exc.code != 404:
-                        raise
-                    self.status("unavailable", "No published release is available.")
-                    if tag or bundle:
-                        raise UpdateError(
-                            "The requested release was not found."
-                        ) from exc
+                if bundle is not None:
+                    fetch("", folder / "update.json", 65536)
+                elif not fetch_manifest(fetch, folder, tag, base):
+                    self.status(
+                        "unavailable", "No stable release has been published yet."
+                    )
                     return None
+                signature_url = ""
                 if bundle is None:
                     signature_url = resolved_signature_url(folder, tag, base)
                 fetch(signature_url, folder / "update.sig", 64)

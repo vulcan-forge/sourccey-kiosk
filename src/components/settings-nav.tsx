@@ -19,7 +19,7 @@ export default function SettingsNav() {
       <nav aria-label="Settings categories">
         {(
           [
-            ["/settings/", "General", "robot", "Account & pairing"],
+            ["/settings/", "General", "robot", "Display & account"],
             ["/settings/network/", "Network", "network", "Wi-Fi & connections"],
             ["/settings/audio/", "Audio", "speaker", "Microphone & speakers"],
             ["/settings/qa/", "QA", "check", "Robot motion tests"],

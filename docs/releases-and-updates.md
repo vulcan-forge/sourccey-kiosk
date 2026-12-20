@@ -256,6 +256,21 @@ source builds, exact tags, offline bundles and migration. The low-level
 The `setup/setup.py` entry point also provisions the robot unless explicitly skipped.
 Installing the Debian package alone does not select a login or configure trust.
 
+## Before the first stable release
+
+Only the authenticated publisher sets `stable_initialized` in the kiosk
+`layout.json`. A release candidate can mark an absent stable manifest as
+uninitialized. The first stable promotion retires that signal before writing
+discovery files. Later release candidates preserve the initialized state.
+
+A 403 on the default stable manifest means “no stable release yet” only if the
+matching public layout explicitly says initialization is pending. Missing or
+malformed metadata, other servers, explicit tags, signatures and packages retain
+access errors. An older layout without this field cannot establish absence.
+The layout cannot select a version or authorize an install. After promotion,
+verify public access to the stable manifest and immutable signature, then check
+discovery on a test kiosk running an older version.
+
 ## Update behavior
 
 - The kiosk opens from bundled assets independently of the updater.

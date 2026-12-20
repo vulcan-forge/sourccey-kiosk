@@ -547,7 +547,7 @@ for (const viewport of [
       exact: true,
     });
     await expect(
-      battery.getByText("Maximum Capacity", { exact: true }),
+      battery.getByText("Rated capacity", { exact: true }),
     ).toBeVisible();
     await battery.getByRole("button", { name: "Close dialog" }).click();
     await page
@@ -881,11 +881,16 @@ test("physically held controls count as activity and release restarts the idle t
   ).toBeVisible();
 });
 
-test("idle cover sits above existing dialogs and shows only the wake prompt without backlight control", async ({
+test("idle battery shares live telemetry above dialogs without backlight control", async ({
   page,
 }) => {
   await page.addInitScript(() =>
-    Object.assign(window, { screenDimmingAvailable: false }),
+    Object.assign(window, {
+      screenDimmingAvailable: false,
+      hardwareSample: {
+        battery: { voltage: 13.2, state_of_charge: 63, current_a: 1.2 },
+      },
+    }),
   );
   await page.clock.install();
   await page.goto("/robot/");
@@ -899,9 +904,13 @@ test("idle cover sits above existing dialogs and shows only the wake prompt with
   await expect(
     page.getByRole("dialog", { name: "Screen resting" }),
   ).toBeVisible();
-  await expect(page.getByRole("dialog", { name: "Screen resting" })).toHaveText(
-    "Touch to wake",
-  );
+  await expect(
+    page.getByRole("button", { name: "Touch to wake", exact: true }),
+  ).toBeVisible();
+  const resting = page.getByRole("dialog", { name: "Screen resting" });
+  await expect(resting).toContainText("63%");
+  await expect(resting.locator("svg path")).toHaveCount(1);
+  await page.screenshot({ path: test.info().outputPath("resting.png") });
   await page
     .getByRole("button", { name: "Touch to wake", exact: false })
     .click();
@@ -970,9 +979,9 @@ test("a slow dim request is restored in order before exposing robot controls", a
   await expect(
     page.getByRole("button", { name: "Touch to wake", exact: true }),
   ).toBeDisabled();
-  await expect(page.getByRole("dialog", { name: "Screen resting" })).toHaveText(
-    "Touch to wake",
-  );
+  await expect(
+    page.getByRole("button", { name: "Touch to wake", exact: true }),
+  ).toBeVisible();
   expect(
     await page.evaluate(() =>
       (Reflect.get(window, "actions") as { op: string; idle: boolean }[])
@@ -1316,6 +1325,20 @@ test("battery follows live charge and rejects uncommissioned gauge readings", as
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("Discharging");
   await update({
+    voltage: 13.84,
+    current_a: 0.02,
+    state_of_charge: 100,
+    chem_id: 0x4203,
+    max_error: 1,
+    remaining_capacity_ah: 19.101,
+    max_capacity_ah: 19.101,
+  });
+  await expect(tile).toContainText("Check gauge");
+  await expect(header).toContainText("≈100%");
+  await expect(dialog).toContainText("Check gauge calibration");
+  await expect(dialog).toContainText("10 Ah · 128 Wh");
+  await expect(dialog).not.toContainText("19.10");
+  await update({
     voltage: 0.747,
     state_of_charge: 100,
     current_a: 0.062,
@@ -1471,4 +1494,61 @@ test("battery faults override a full gauge and audio is green only when connecte
     "background-color",
     "rgb(52, 211, 153)",
   );
+});
+
+test("touch to wake timeout applies immediately and persists after reload", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1024, height: 600 });
+  await page.clock.install();
+  await page.goto("/settings/");
+  const delay = page.getByRole("combobox", { name: "Touch to wake" });
+  const cover = page.getByRole("dialog", { name: "Screen resting" });
+  await expect(delay).toHaveValue("3");
+  await page.screenshot({ path: testInfo.outputPath("timeout.png") });
+  await delay.selectOption("1");
+  await page.clock.fastForward(59_000);
+  await expect(cover).toHaveCount(0);
+  await page.clock.fastForward(2_000);
+  await expect(cover).toBeVisible();
+  await page.getByRole("button", { name: "Touch to wake" }).click();
+  await delay.selectOption("120");
+  await page.reload();
+  await expect(delay).toHaveValue("120");
+  await page.clock.fastForward(119 * 60_000);
+  await expect(cover).toHaveCount(0);
+  await page.clock.fastForward(61_000);
+  await expect(cover).toBeVisible();
+});
+
+test("Never keeps the display on without extending latched drive", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/settings/");
+  const delay = page.getByRole("combobox", { name: "Touch to wake" });
+  await delay.selectOption("0");
+  await page.reload();
+  await expect(delay).toHaveValue("0");
+  await page.goto("/robot/");
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
+  await page
+    .getByText("Drive options · Slow · Hold to drive", { exact: true })
+    .click();
+  await page.getByRole("button", { name: "Tap to latch", exact: true }).click();
+  await page.getByRole("button", { name: "↑ Forward", exact: true }).click();
+  const latest = () =>
+    page.evaluate(
+      () =>
+        Reflect.get(window, "actions")
+          .filter((a: { op: string }) => a.op === "drive")
+          .at(-1)?.key,
+    );
+  await expect.poll(latest).toBe("w");
+  await page.clock.fastForward(180_100);
+  await expect.poll(latest).toBe("");
+  await page.clock.fastForward(5 * 60 * 60_000);
+  await expect(
+    page.getByRole("dialog", { name: "Screen resting" }),
+  ).toHaveCount(0);
 });

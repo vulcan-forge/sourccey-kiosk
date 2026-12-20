@@ -35,6 +35,8 @@
 }
 .pose-panel {
   display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 16px;
   background:
@@ -53,11 +55,14 @@
     auto;
 }
 .pose-drawing {
-  width: min(100%, 340px);
+  width: 100%;
+  max-width: 340px;
   position: relative;
 }
 .pose-drawing img {
+  display: block;
   width: 100%;
+  object-fit: contain;
   height: auto;
 }
 .pose-content {

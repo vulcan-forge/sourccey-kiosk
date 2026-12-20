@@ -22,7 +22,8 @@ test.beforeEach(async ({ page }) => {
                 mode: Reflect.get(window, "mode") || mode,
                 protocol: 1,
                 epoch: Reflect.get(window, "epoch") || "one",
-                sample: {},
+                sample: { control: { actions_enabled: false, owner: null } },
+                maintenance_handoff: true,
                 maintenance_available: !Reflect.get(window, "legacy"),
                 maintenance: report,
               };
@@ -63,13 +64,14 @@ test("missing calibration opens the CAD guide without starting hardware", async 
   await expect(
     page.getByRole("heading", { name: "Match this pose" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "motor 1 strips" }).click();
+  await page.getByRole("button", { name: "grommet strips" }).click();
   await expect(page.getByRole("img", { name: /Top view/ })).toBeInViewport({
     ratio: 1,
   });
   await page.getByRole("button", { name: "Close dialog" }).click();
   const pose = page.getByRole("img", { name: /Front view/ });
   await expect(pose).toBeInViewport({ ratio: 1 });
+  await expect(pose).toHaveAttribute("src", /^data:image\/webp;base64,/);
   await expect
     .poll(() => pose.evaluate((el) => (el as HTMLImageElement).naturalWidth))
     .toBe(640);
@@ -134,9 +136,8 @@ test("QA pauses observation, requires clearance and keeps stop within reach", as
     page.getByRole("link", { name: /QA Robot motion/ }),
   ).toBeInViewport({ ratio: 1 });
   await page.evaluate(() => Reflect.set(window, "mode", "observe"));
-  const pause = page.getByRole("button", { name: "Pause observations" });
-  await expect(pause).toBeInViewport({ ratio: 1 });
-  await pause.click();
+  await expect(page.getByText(/Pause observations/)).toHaveCount(0);
+  await expect(page.locator(".pose-steps li")).toHaveCount(3);
   await page.getByRole("button", { name: "Run QA" }).click();
   const start = page.getByRole("button", { name: "Start QA" });
   await expect(start).toBeDisabled();
@@ -174,3 +175,38 @@ test("maintenance remains unavailable with active actions or an old service", as
   await expect(page.getByText(/Update the robot runtime/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Run QA" })).toBeDisabled();
 });
+
+for (const route of ["/robot/calibrate/", "/settings/qa/"]) {
+  test(
+    "Pi pose guide loads offline during observations " + route,
+    async ({ page }, testInfo) => {
+      await page.setViewportSize({ width: 1024, height: 600 });
+      await page.addInitScript(() => Reflect.set(window, "mode", "observe"));
+      await page.route("**/*.webp", (request) => request.abort());
+      await page.goto(route);
+      const pose = page.getByRole("img", { name: /Front view/ });
+      await expect
+        .poll(() =>
+          pose.evaluate((el) => (el as HTMLImageElement).naturalWidth),
+        )
+        .toBe(640);
+      await expect(pose).toBeInViewport({ ratio: 1 });
+      expect((await pose.boundingBox())?.width).toBeGreaterThan(180);
+      await expect(
+        page.getByRole("button", { name: /^(Run QA|Calibrate)$/ }),
+      ).toBeEnabled();
+      await expect(
+        page.getByText("Align each gripper with its arm."),
+      ).toBeVisible();
+      await expect(page.getByText(/observations/i)).toHaveCount(0);
+      await page.screenshot({ path: testInfo.outputPath("guide.png") });
+      expect(
+        await page.evaluate(() =>
+          Reflect.get(window, "actions").some((a: { op: string }) =>
+            ["qa", "full", "calibrate", "stop"].includes(a.op),
+          ),
+        ),
+      ).toBe(false);
+    },
+  );
+}

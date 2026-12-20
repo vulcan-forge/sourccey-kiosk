@@ -1205,6 +1205,31 @@ details[open] > .hardware-summary > span:before {
 }
 
 /* A top-layer modal covers other dialogs and consumes the complete wake gesture. */
+.idle-preference {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.idle-preference h2 {
+  font-size: 18px;
+}
+.idle-preference p {
+  font-size: 14px;
+  margin: 4px 0 0;
+  color: var(--color-muted);
+}
+.idle-preference select {
+  min-height: 46px;
+  min-width: 152px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 8px;
+  background: var(--color-raised);
+  color: var(--color-text);
+  font-size: 16px;
+}
 .idle-screen {
   position: fixed;
   inset: 0;
@@ -1241,8 +1266,22 @@ details[open] > .hardware-summary > span:before {
   background: #000;
   border: 0;
 }
+.idle-screen .idle-battery {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #94a3b8;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+  pointer-events: none;
+}
 .idle-screen span {
-  font-size: 28px;
+  color: #697586;
+  font-size: 24px;
   font-weight: 500;
 }
 .idle-screen button:focus-visible {

@@ -155,6 +155,33 @@ class DeviceTests(ReleaseFixture):
         device.check()
         self.assertEqual(self.status(device)["state"], "unavailable")
 
+    def test_denied_stable_manifest_needs_explicit_empty_channel(self):
+        device = self.device()
+        layout = dict(
+            schema=1,
+            repository=updater.REPOSITORY,
+            base_url=updater.DEFAULT_RELEASE_BASE,
+            stable_initialized=False,
+        )
+
+        def fetch(url, path, limit):
+            if url == updater.DEFAULT_RELEASE_BASE + "layout.json":
+                path.write_text(json.dumps(layout))
+                return
+            raise urllib.error.HTTPError(url, 403, "denied", {}, None)
+
+        device.downloader = fetch
+        device.check()
+        self.assertEqual(self.status(device)["state"], "unavailable")
+        with self.assertRaises(urllib.error.HTTPError):
+            device.check(tag="v0.1.0")
+        with self.assertRaises(urllib.error.HTTPError):
+            device.check(base="https://example.com/custom/")
+        for value in (True, None, "false"):
+            layout["stable_initialized"] = value
+            with self.assertRaisesRegex(updater.UpdateError, "403"):
+                device.check()
+
     def test_active_robot_host_blocks_maintenance(self):
         device = self.device()
         (device.proc / "42").mkdir()

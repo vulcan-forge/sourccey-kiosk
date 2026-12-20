@@ -71,7 +71,7 @@ runtime regressions. Startup asset budgets remain 200 KiB gzip JavaScript,
 12 KiB gzip CSS and 32 KiB raw initial HTML. Browser timings do not establish
 physical Pi boot timings.
 
-After three minutes without touchscreen, mouse or keyboard activity, a top-layer
+After the selected inactivity delay (three minutes by default), a top-layer
 **Touch to wake** cover dims writable Linux display backlights to approximately
 3% of their hardware range. A physically held control counts as activity; an
 unattended tap-latched drive is released before the cover appears. The complete
@@ -83,6 +83,6 @@ file before dimming. It restores that value on wake, page reload, normal exit or
 the user service's stop/crash recovery hook. Brightness requests are serialized
 to prevent a delayed dim operation from running after wake. The signed package
 installs a backlight-only udev rule, and full setup adds the kiosk account to
-`video`. Displays without writable backlight controls show only the wake prompt.
+`video`. Displays without writable backlight controls show the wake prompt and battery level on black. Selecting Never disables the cover and leaves the idle cutoff for touchscreen driving in place.
 Dimming failures are logged to the console. A dark cover on its own
 does not establish backlight power savings.
