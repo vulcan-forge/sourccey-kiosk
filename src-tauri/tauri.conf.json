@@ -48,6 +48,8 @@
         "files": {
           "/usr/bin/robot-control": "../deploy/robot/control.py",
           "/usr/lib/sourccey-kiosk/updater.py": "../deploy/updater.py",
+          "/usr/lib/sourccey-kiosk/update_host.py": "../deploy/update_host.py",
+          "/usr/lib/sourccey-kiosk/robot/control.py": "../deploy/robot/control.py",
           "/usr/lib/systemd/system/sourccey-kiosk-check.service": "../deploy/systemd/sourccey-kiosk-check.service",
           "/usr/lib/systemd/system/sourccey-kiosk-check.timer": "../deploy/systemd/sourccey-kiosk-check.timer",
           "/usr/lib/systemd/system/sourccey-kiosk-apply.service": "../deploy/systemd/sourccey-kiosk-apply.service",

@@ -1,11 +1,11 @@
 [Unit]
-Description=Install a verified Sourccey Kiosk update in maintenance mode
+Description=Install a verified Sourccey Kiosk update from the local touchscreen
 ConditionPathExists=/etc/sourccey-kiosk/update-public.pem
 ConditionPathExists=/etc/sourccey-kiosk/updater.json
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /usr/lib/sourccey-kiosk/updater.py apply
+ExecStart=/usr/bin/python3 /usr/lib/sourccey-kiosk/updater.py install_ready
 StateDirectory=sourccey-kiosk-updater
 StateDirectoryMode=0700
 RuntimeDirectory=sourccey-kiosk-updater

@@ -16,6 +16,7 @@ export type UpdateStatus = {
   total_bytes?: number;
   failed_stage?: string;
   failure?: string;
+  hardware_warning?: string;
   runtime_installed?: Record<string, string>;
   runtime_target?: Record<string, string>;
 };
@@ -50,3 +51,9 @@ export const stageLabels: Record<string, string> = {
   unavailable: "No release available",
   unconfigured: "Updates not configured",
 };
+
+export function stableUpdate(status: UpdateStatus) {
+  return (
+    status.state === "ready" && /^\d+\.\d+\.\d+$/.test(status.version ?? "")
+  );
+}

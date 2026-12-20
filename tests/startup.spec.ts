@@ -184,7 +184,7 @@ test("home links to a ready update without requesting installation", async ({
   await expect(page).toHaveURL(/\/setup\/$/);
   await expect(
     page.getByRole("button", { name: "Install and restart kiosk" }),
-  ).toBeDisabled();
+  ).toBeEnabled();
   expect(await page.evaluate(() => Reflect.get(window, "jobs"))).toEqual([]);
 });
 
@@ -200,37 +200,96 @@ test("update panel handles a browser preview without calling a robot service", a
   ).toBeDisabled();
 });
 
-test("update installation requires maintenance authorization", async ({
+test("a stable release can be installed without an administrator permit", async ({
   page,
 }) => {
   await page.addInitScript(() => {
-    Object.defineProperty(window, "isTauri", { value: true });
-    const state = {
-      state: "ready",
-      message: "An update is ready to install.",
-      version: "0.1.1",
-      current_version: "0.1.0",
-      configured: true,
-      maintenance_ready: false,
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      value: {
+    const requests: string[] = [];
+    Object.assign(window, {
+      isTauri: true,
+      requestedUpdates: requests,
+      __TAURI_INTERNALS__: {
         invoke: async (command: string) => {
-          if (command === "get_update_status") return state;
-          throw new Error("An unauthorized update action was attempted.");
+          if (command === "get_update_status")
+            return {
+              state: "ready",
+              message: "An update is ready to install.",
+              version: "0.1.1",
+              current_version: "0.1.0",
+              configured: true,
+              maintenance_ready: false,
+            };
+          if (command === "station") throw Error("No runtime");
+          requests.push(command);
         },
       },
     });
   });
   await page.goto("/setup/");
+  await expect(page.getByText(/resume with motor actions off/)).toBeVisible();
+  await page.getByRole("button", { name: "Install and restart kiosk" }).click();
+  expect(
+    await page.evaluate(() => Reflect.get(window, "requestedUpdates")),
+  ).toEqual(["install_update"]);
+});
+
+test("a staged preview stays out of the customer install flow", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command === "get_update_status")
+            return {
+              state: "ready",
+              message: "Preview",
+              version: "0.1.1-rc.1",
+              configured: true,
+              maintenance_ready: true,
+            };
+          throw Error("Unexpected request");
+        },
+      },
+    }),
+  );
+  await page.goto("/setup/");
   await expect(
     page.getByRole("button", { name: "Install and restart kiosk" }),
   ).toBeDisabled();
-  await expect(
-    page.getByText("Stop the robot and ask your administrator", {
-      exact: false,
+  await expect(page.getByText(/Preview releases require/)).toBeVisible();
+});
+
+test("a hardware warning after restart links home to the installed update", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command === "get_update_status")
+            return {
+              state: "installed",
+              message: "The kiosk update is installed.",
+              version: "0.1.1",
+              configured: true,
+              hardware_warning: "No fresh reading from left wrist camera.",
+            };
+          throw Error("Unexpected request");
+        },
+      },
     }),
+  );
+  await page.goto("/");
+  await page.getByRole("link", { name: "Check hardware" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Update installed" }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Update progress" }).getByRole("alert"),
+  ).toContainText("left wrist camera");
 });
 
 test("development preview identifies itself and cannot request install or runtime jobs", async ({

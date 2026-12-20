@@ -89,8 +89,10 @@ Python dependencies, including CPU PyTorch. Some Python hardware dependencies
 may compile. The release path avoids compiling Tauri and Next on the Pi.
 Use `--ui-only` to skip runtime setup. On a prepared image with OS dependencies
 already installed or cached, `--bundle DIR --offline` keeps the existing runtime.
-For normal updates use **Software updates** and the maintenance procedure in
-the release guide. A UI update does not change the active Python environment.
+For a normal stable update, open **Software updates** and choose **Install and
+restart kiosk**. Finish driving, QA or calibration first. The kiosk pauses
+active observations, restores them with actions off and checks hardware.
+An app update leaves the active Python environment unchanged.
 To upgrade that environment deliberately, rerun full setup for the desired
 release with all sessions stopped.
 

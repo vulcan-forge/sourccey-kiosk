@@ -280,28 +280,49 @@ discovery on a test kiosk running an older version.
 - A check verifies a bounded signed manifest over HTTPS, rejects non-newer
   versions, downloads a bounded package, and verifies its hash and Debian
   metadata. A verified cached package is reused. Checking never installs.
-- The UI reads local status only while its update panel is open. It performs
-  no startup update requests. Pending registration may refresh after rendering.
+- Home and the update panel read local status. The UI makes no update
+  requests to the release server during startup.
 - Installation is explicit. There are no unattended installs or kiosk restarts.
 
-Stop the control or maintenance session on the Robot page. The managed
-supervisor can stay idle. Stop any legacy host. An administrator grants a
-single-use five-minute maintenance permit with the following command.
+### Touchscreen installation
+
+Finish driving, calibration or QA and switch off motor actions. Tap **Install
+and restart kiosk** on the update page. A local, active kiosk user can start
+the fixed systemd apply job for a newer signed stable package already staged
+on the robot. This path accepts no user-supplied URL, package or version and
+never creates a maintenance permit. The existing kiosk must already include
+this updater. Older versions need their existing installation procedure once.
+
+The updater authenticates both packages before pausing an active, unowned
+observation session. It refuses stale control state and conflicting sessions.
+It takes the exclusive hardware lock during installation and rollback. After
+the kiosk reports ready or a rollback succeeds, it releases the lock and
+requests observation mode only if it paused the same session. Intentionally
+idle robots stay idle. An incomplete transaction requires recovery first.
+
+The updater waits up to 45 seconds for the IMU, 12 arm motors and five cameras
+to report with actions off. Missing readings appear under **Check hardware**
+on Home and in Software updates. This warning records the post-update check.
+It does not trigger rollback. App updates preserve the installed Python runtime.
+
+### Administrator maintenance
+
+Stop the observation host and any legacy controllers before runtime repair,
+reinstallation or administrator operations. An administrator grants a
+single-use five-minute permit for one such operation.
 
 ```sh
 sudo python3 /usr/lib/sourccey-kiosk/updater.py maintenance
 ```
 
-Then select **Install and restart kiosk**, or run:
+For a manually staged package, run the following command while the permit is valid.
 
 ```sh
 sudo python3 /usr/lib/sourccey-kiosk/updater.py apply
 ```
 
-The managed supervisor refuses new sessions while the permit is live.
-The updater takes the same exclusive lock as hardware sessions throughout
-installation and recovery. Legacy hosts do not participate in that lock and
-must stay stopped. Only the kiosk user service restarts during an update.
+The supervisor refuses new sessions while the permit is live. Legacy hosts
+must stay stopped because they do not participate in the hardware lock.
 
 ## Rollback and recovery
 

@@ -47,7 +47,7 @@ export type State = {
       string,
       { connected: boolean | null; age_s: number | null }
     >;
-    imu?: boolean;
+    imu?: boolean | null;
     lidar?: boolean;
     cameras?: Record<string, boolean>;
   };
@@ -177,7 +177,7 @@ function hardwareConnections(state?: State, sys?: System, audio?: AudioState) {
           : (audio?.microphone_connected ?? sys?.devices.microphone),
       icon: "microphone" as const,
     },
-    { name: "IMU", connected: sample?.imu, icon: "chip" as const },
+    { name: "IMU", connected: sample?.imu ?? undefined, icon: "chip" as const },
     { name: "LiDAR", connected: sample?.lidar, icon: "lidar" as const },
     {
       name: "Battery",
@@ -250,7 +250,7 @@ export function HeaderStatus() {
           <BatteryIcon view={battery} />
           <span className="header-status-label">
             {battery.charging ? "Charging" : "Battery"}
-            <small>{battery.level}</small>
+            <small style={{ color: battery.color }}>{battery.level}</small>
           </span>
         </button>
         <button
@@ -328,7 +328,15 @@ export function SystemDialog({
             ).map(([name, value]) => (
               <div className="row" key={name}>
                 <dt>{name}</dt>
-                <dd>{value}</dd>
+                <dd
+                  style={
+                    name === "Battery Life"
+                      ? { color: battery.color }
+                      : undefined
+                  }
+                >
+                  {value}
+                </dd>
               </div>
             ))}
           </dl>
@@ -342,9 +350,11 @@ type HardwareDevice = ReturnType<typeof hardwareConnections>[number];
 function HardwareInfo({
   device,
   audio,
+  observationsOff,
   close,
 }: {
   device: HardwareDevice;
+  observationsOff: boolean;
   audio?: AudioState;
   close: () => void;
 }) {
@@ -389,6 +399,13 @@ function HardwareInfo({
       explanation = mic
         ? "The microphone is enabled. Recording starts separately."
         : "Playback is enabled. Check the volume if you cannot hear sound.";
+  } else if (
+    observationsOff &&
+    connected === undefined &&
+    (icon === "chip" || icon === "robot")
+  ) {
+    explanation =
+      "Observations are off. To check the IMU and arms, open Developer Settings → Robot maintenance and select “Start observations only”.";
   } else if (icon === "chip") {
     explanation =
       connected === true
@@ -486,7 +503,7 @@ export function Overview() {
                       ? "Check gauge"
                       : "Battery Life"}
               </span>
-              <b>{battery.level}</b>
+              <b style={{ color: battery.color }}>{battery.level}</b>
             </span>
             <Icon name="arrow" className="chevron" />
           </button>
@@ -624,6 +641,12 @@ export function Overview() {
       {current && (
         <HardwareInfo
           device={current}
+          observationsOff={
+            state?.protocol === 1 &&
+            state.mode === "idle" &&
+            !state.stopping &&
+            state.maintenance?.result !== "running"
+          }
           audio={audio}
           close={() => select(undefined)}
         />

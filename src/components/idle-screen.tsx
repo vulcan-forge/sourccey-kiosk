@@ -9,7 +9,11 @@ import { batteryFor, usePoll, type State } from "./station";
 function RestingBattery() {
   const battery = batteryFor(usePoll<State>("status", 1000));
   return (
-    <div className="idle-battery" aria-label="Battery level">
+    <div
+      className="idle-battery"
+      aria-label="Battery level"
+      style={{ color: battery.color }}
+    >
       <BatteryIcon view={battery} />
       {battery.percent === null ? "—" : battery.level}
     </div>

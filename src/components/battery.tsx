@@ -19,6 +19,14 @@ function finite(n: unknown): n is number {
 // Rating of the standard GoldenMate pack, independent of the gauge's FCC.
 const ratedAh = 10;
 
+function chargeColor(percent: number | null, fault: boolean) {
+  if (fault) return "#f87171";
+  if (percent === null) return "var(--color-muted)";
+  if (percent < 10) return "#f87171";
+  if (percent <= 25) return "#facc15";
+  return percent > 75 ? "#34d399" : "var(--color-text)";
+}
+
 export function batteryView(sample?: Battery | null) {
   const b =
     sample &&
@@ -80,7 +88,7 @@ export function batteryView(sample?: Battery | null) {
     charging,
     uncertain,
     capacityWarning,
-    fault: uncertain || capacityWarning || sample === null,
+    color: chargeColor(percent, uncertain || sample === null),
     note:
       sample === null
         ? "No battery reading. Check the gauge connection and the I2C bus."
@@ -124,16 +132,7 @@ export function BatteryIcon({
   view: ReturnType<typeof batteryView>;
   className?: string;
 }) {
-  const { percent, charging } = view;
-  const color = view.fault
-    ? "#f87171"
-    : percent === null
-      ? "var(--color-muted)"
-      : percent <= 15
-        ? "#f87171"
-        : percent <= 30
-          ? "#facc15"
-          : "#34d399";
+  const { percent, charging, color } = view;
   return (
     <svg
       aria-hidden="true"

@@ -6,7 +6,7 @@ import subprocess
 import types
 import urllib.error
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from fixtures import ReleaseFixture, updater
 
@@ -239,6 +239,222 @@ class DeviceTests(ReleaseFixture):
         device.session = Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
         device.restart_and_wait = Mock()
         return device
+
+    def touchscreen(self):
+        device = self.prepare_apply()
+        device.config.with_name("runtime.json").write_text("{}")
+        self.request = self.enterContext(patch("update_host.request"))
+        self.idle = {"protocol": 1, "mode": "idle", "epoch": "idle", "stopping": False}
+        self.live = {
+            **self.idle,
+            "mode": "observe",
+            "epoch": "first",
+            "sample": {
+                "pid": 1234,
+                "control": {"actions_enabled": False, "owner": None},
+                "imu": True,
+                "cameras": {
+                    name: True
+                    for name in (
+                        "front_left",
+                        "front_right",
+                        "front_bottom",
+                        "wrist_left",
+                        "wrist_right",
+                    )
+                },
+                "motors": {
+                    side + "_" + joint: {"connected": True, "age_s": 1}
+                    for side in ("left", "right")
+                    for joint in (
+                        "shoulder_pan",
+                        "shoulder_lift",
+                        "elbow_flex",
+                        "wrist_flex",
+                        "wrist_roll",
+                        "gripper",
+                    )
+                },
+            },
+        }
+        self.request.side_effect = [self.live, {}, self.idle, self.idle, {}, self.live]
+        return device
+
+    def test_touchscreen_resumes_observations_outside_lock_without_a_permit(self):
+        device = self.touchscreen()
+
+        def command(op, **fields):
+            if op == "observe":
+                with updater.motion_lock():
+                    self.assertEqual(self.version, "0.1.1")
+            return next(states)
+
+        states = iter([self.live, {}, self.idle, self.idle, {}, self.live])
+        self.request.side_effect = command
+
+        def verify_locked(version):
+            with self.assertRaises(updater.UpdateError), updater.motion_lock():
+                pass
+
+        device.restart_and_wait.side_effect = verify_locked
+        device.apply(touchscreen=True)
+        device.require_maintenance.assert_not_called()
+        self.assertFalse((device.public / "maintenance.json").exists())
+        self.assertEqual(
+            self.request.call_args_list,
+            [
+                call("status"),
+                call("stop", epoch="first"),
+                call("status"),
+                call("status"),
+                call("observe", confirmed=True, epoch="idle"),
+                call("status"),
+            ],
+        )
+        self.assertEqual(self.status(device)["state"], "installed")
+        self.assertIn("Observations restored", self.status(device)["message"])
+
+    def test_touchscreen_preserves_idle_and_does_not_start_cameras(self):
+        device = self.touchscreen()
+        self.request.side_effect = [self.idle]
+        device.apply(touchscreen=True)
+        self.request.assert_called_once_with("status")
+        self.assertIn("remain off", self.status(device)["message"])
+
+    def test_touchscreen_does_not_interrupt_control_stale_samples_or_maintenance(self):
+        device = self.touchscreen()
+        for state in [
+            *(
+                {**self.live, "mode": mode}
+                for mode in (
+                    "local",
+                    "remote",
+                    "disarming",
+                    "qa",
+                    "full",
+                    "calibrate",
+                    "untorque",
+                )
+            ),
+            {**self.live, "stopping": True},
+            {**self.live, "sample": {}},
+            {**self.idle, "maintenance": {"result": "running"}},
+            {**self.live, "sample": {"pid": 1, "control": {"actions_enabled": True}}},
+            {
+                **self.live,
+                "sample": {
+                    "pid": 1,
+                    "control": {"actions_enabled": False, "owner": "desktop"},
+                },
+            },
+            OSError("Host unavailable"),
+        ]:
+            with self.subTest(state=state):
+                self.request.reset_mock()
+                self.request.side_effect = [state]
+                device.apply(touchscreen=True)
+                self.request.assert_called_once_with("status")
+                self.assertEqual(self.status(device)["state"], "ready")
+                self.assertEqual(self.version, "0.1.0")
+
+    def test_touchscreen_rejects_rc_downgrade_or_tampering_before_pause(self):
+        device = self.touchscreen()
+        for version in ("0.2.0-rc.1", "0.0.9", "0.1.0"):
+            self.bundle(device.state / "ready", version)
+            with self.assertRaises(updater.UpdateError):
+                device.apply(touchscreen=True)
+        self.bundle(device.state / "ready", "0.1.1")
+        (device.state / "installed/update.sig").write_bytes(b"x" * 64)
+        with self.assertRaises(updater.UpdateError):
+            device.apply(touchscreen=True)
+        for option in ("reinstall", "rollback", "allow_older"):
+            with self.assertRaises(updater.UpdateError):
+                device.apply(touchscreen=True, **{option: True})
+        self.request.assert_not_called()
+        self.assertFalse(any(args[0] == "apt-get" for args in self.commands))
+
+    def test_touchscreen_reports_missing_hardware_without_rolling_back(self):
+        device = self.touchscreen()
+        sample = self.live["sample"]
+        sample["cameras"]["wrist_left"] = False
+        sample["imu"] = False
+        sample["motors"]["right_gripper"]["age_s"] = 10
+        with patch("update_host.time") as clock:
+            clock.monotonic.side_effect = [0, 1, 2, 3, 50]
+            device.apply(touchscreen=True)
+        self.assertEqual(self.version, "0.1.1")
+        report = self.status(device)
+        self.assertEqual(report["state"], "installed")
+        self.assertEqual(
+            report["hardware_warning"],
+            "No fresh reading from IMU, right gripper, left wrist camera.",
+        )
+
+    def test_touchscreen_restores_observations_after_successful_rollback(self):
+        device = self.touchscreen()
+        device.restart_and_wait.side_effect = [updater.UpdateError("page failed"), None]
+        with self.assertRaises(updater.RolledBackError):
+            device.apply(touchscreen=True)
+        self.assertEqual(self.version, "0.1.0")
+        self.assertIn(
+            call("observe", epoch="idle", confirmed=True), self.request.call_args_list
+        )
+        self.assertEqual(self.status(device)["state"], "rolled_back")
+
+    def test_touchscreen_does_not_resume_after_failed_rollback(self):
+        device = self.touchscreen()
+        device.restart_and_wait.side_effect = updater.UpdateError("page failed")
+        with self.assertRaisesRegex(updater.UpdateError, "administrator recovery"):
+            device.apply(touchscreen=True)
+        self.assertTrue((device.state / "transaction.json").exists())
+        self.assertEqual(self.request.call_count, 3)
+
+    def test_touchscreen_respects_changed_epoch_before_resume(self):
+        device = self.touchscreen()
+        self.request.side_effect = [
+            self.live,
+            {},
+            self.idle,
+            {**self.idle, "epoch": "changed"},
+        ]
+        device.apply(touchscreen=True)
+        self.assertIn("state changed", self.status(device)["hardware_warning"])
+        self.assertEqual(self.request.call_count, 4)
+
+    def test_touchscreen_leaves_observations_alone_with_a_legacy_controller(self):
+        device = self.touchscreen()
+        (device.proc / "43").mkdir()
+        (device.proc / "43/cmdline").write_bytes(b"python3\0sourccey-manual-drive\0")
+        device.apply(touchscreen=True)
+        self.request.assert_called_once_with("status")
+        self.assertEqual(self.status(device)["state"], "ready")
+        self.assertEqual(self.version, "0.1.0")
+
+    def test_touchscreen_waits_for_startup_and_live_readings(self):
+        device = self.touchscreen()
+        self.request.side_effect = [
+            self.live,
+            {},
+            {**self.live, "stopping": True},
+            self.idle,
+            self.idle,
+            {},
+            {**self.live, "sample": {}},
+            self.live,
+        ]
+        with patch("update_host.time.sleep") as sleep:
+            device.apply(touchscreen=True)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertIn("Observations restored", self.status(device)["message"])
+
+    def test_touchscreen_blocks_legacy_controller(self):
+        device = self.touchscreen()
+        self.request.side_effect = [self.idle]
+        (device.proc / "43").mkdir()
+        (device.proc / "43/cmdline").write_bytes(b"python3\0sourccey-manual-drive\0")
+        with self.assertRaisesRegex(updater.UpdateError, "Stop the robot host"):
+            device.apply(touchscreen=True)
+        self.assertEqual(self.version, "0.1.0")
 
     def test_install_reverifies_and_keeps_a_signed_rollback_copy(self):
         device = self.prepare_apply()

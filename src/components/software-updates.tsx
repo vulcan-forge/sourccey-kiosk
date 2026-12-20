@@ -3,7 +3,12 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Icon } from "./icon";
 import { useUpdateStatus } from "./use-update-status";
-import { busyStates, stageLabels, type UpdateStatus } from "./update-state";
+import {
+  busyStates,
+  stageLabels,
+  stableUpdate,
+  type UpdateStatus,
+} from "./update-state";
 function bytes(value: number) {
   return `${(value / 1048576).toFixed(1)} MB`;
 }
@@ -145,6 +150,11 @@ function UpdateProgress({ status }: { status: UpdateStatus }) {
             : "Keep the robot powered on. The screen may briefly close during restart."}
         </p>
       )}
+      {status.hardware_warning && (
+        <p role="alert" className="notice">
+          {status.hardware_warning}
+        </p>
+      )}
       {status.failure && (
         <details className="update-advanced">
           <summary>Failure details</summary>
@@ -238,7 +248,13 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
             <Icon name="refresh" />
             <h3>Kiosk app</h3>
           </div>
-          <p>Verified releases for your touchscreen.</p>
+          <p>
+            {status.state !== "ready"
+              ? "Verified releases for your touchscreen."
+              : stableUpdate(status)
+                ? "Finish driving or maintenance first. Active observations pause during installation and resume with motor actions off."
+                : "Preview releases require administrator installation."}
+          </p>
           <div className="versions">
             <div>
               <small>Installed</small>
@@ -264,7 +280,11 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
               <button
                 className="primary"
                 disabled={
-                  working || status.development || !status.maintenance_ready
+                  working ||
+                  !!error ||
+                  status.development ||
+                  !status.configured ||
+                  !stableUpdate(status)
                 }
                 onClick={() => void request("install_update")}
               >
@@ -347,14 +367,12 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
           </section>
         )}
       </div>
-      {!status.development &&
-        !status.maintenance_ready &&
-        (expanded || status.state === "ready") && (
-          <p className="notice">
-            <Icon name="lock" /> Stop the robot and ask your administrator to
-            enable update maintenance mode before installing.
-          </p>
-        )}
+      {!status.development && !status.maintenance_ready && expanded && (
+        <p className="notice">
+          <Icon name="lock" /> Reinstalling the app or repairing the runtime
+          requires administrator maintenance mode.
+        </p>
+      )}
       {expanded && (
         <footer className="update-help">
           <span>

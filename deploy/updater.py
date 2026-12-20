@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Signed kiosk package staging and maintenance-only installation. No robot I/O."""
+"""Signed kiosk staging, supervised activation and administrator recovery."""
 
 from __future__ import annotations
 
@@ -660,19 +660,29 @@ class Updater:
         allow_older=False,
         expected_version=None,
         reinstall=False,
+        touchscreen=False,
     ) -> None:
-        with self.lock(), motion_lock():
+        if touchscreen and (rollback or reinstall or allow_older or expected_version):
+            raise UpdateError(
+                "The touchscreen can only install the next stable release."
+            )
+        # The observation worker holds the motion lock. Validate the signed
+        # release and rollback copy before asking it to release hardware.
+        with self.lock(), contextlib.ExitStack() as stack:
+            if not touchscreen:
+                stack.enter_context(motion_lock())
             self.platform_check()
             if (self.state / "transaction.json").exists():
                 raise UpdateError(
                     "Recover the interrupted installation before applying another update."
                 )
-            self.require_maintenance()
+            if not touchscreen:
+                self.require_maintenance()
             self.session(["is-active", "--quiet", "sourccey-kiosk.service"])
             target = self.state / (
                 "installed" if reinstall else "previous" if rollback else "ready"
             )
-            manifest = read_manifest(target, self.key, stable=False)
+            manifest = read_manifest(target, self.key, stable=touchscreen)
             if expected_version and manifest["version"] != expected_version:
                 raise UpdateError(
                     "The staged release changed. Retry the requested update."
@@ -704,60 +714,10 @@ class Updater:
                 raise UpdateError(
                     "The rollback copy does not match the installed package."
                 )
-            # Keep recovery material on disk if a process, package operation, or
-            # power interruption prevents the transaction from completing.
-            transaction = Path(tempfile.mkdtemp(prefix="transaction-", dir=self.state))
-            try:
-                backup = transaction / "backup"
-                selected = transaction / "selected"
-                shutil.copytree(current, backup)
-                shutil.copytree(target, selected)
-                self.status(
-                    "installing",
-                    "Installing the kiosk update.",
-                    version=manifest["version"],
-                )
-                journal = self.state / "transaction.json"
-                atomic_json(
-                    journal,
-                    {
-                        "from": prior["version"],
-                        "to": manifest["version"],
-                        "directory": transaction.name,
-                    },
-                    0o600,
-                )
-                try:
-                    self.install(selected, stable=False)
-                except Exception as failure:
-                    try:
-                        self.install(backup, stable=False)
-                        journal.unlink()
-                    except Exception as recovery:
-                        raise UpdateError(
-                            "Installation and automatic rollback failed; administrator recovery is required."
-                        ) from recovery
-                    self.status(
-                        "rolled_back",
-                        "The update failed; the previous kiosk was restored.",
-                        failure=(getattr(failure, "stderr", None) or str(failure))[
-                            -600:
-                        ],
-                        target_version=manifest["version"],
-                    )
-                    raise RolledBackError(
-                        "Update failed and was rolled back."
-                    ) from failure
-                if not reinstall:
-                    previous = self.state / "previous"
-                    if previous.exists():
-                        shutil.rmtree(previous)
-                    shutil.copytree(backup, previous)
-                shutil.rmtree(current)
-                shutil.copytree(selected, current)
-                journal.unlink()
-                if not rollback and not reinstall:
-                    shutil.rmtree(target)
+            if touchscreen:
+                self._install_ready(target, manifest, prior)
+            else:
+                self._activate(target, manifest, prior, rollback, reinstall)
                 self.status(
                     "installed",
                     "The kiosk was reinstalled."
@@ -765,9 +725,129 @@ class Updater:
                     else "The kiosk update is installed.",
                     version=manifest["version"],
                 )
+
+    def _install_ready(self, target, manifest, prior):
+        # Only the fixed local systemd job uses this path. Never issue a
+        # general maintenance permit or accept a package path from the UI.
+        from update_host import HostBusy, UpdateHost
+
+        version = manifest["version"]
+        permit = self.public / "maintenance.json"
+        if (
+            permit.exists()
+            and json.loads(permit.read_text())["expires_at"] > time.time()
+        ):
+            self.require_maintenance()
+        host = UpdateHost() if self.config.with_name("runtime.json").exists() else None
+        self.status(
+            "installing",
+            "Checking robot activity before installation.",
+            version=version,
+        )
+        warning = ""
+        try:
+            try:
+                if host:
+                    host.pause(active_control_processes(self.proc))
+                with motion_lock():
+                    self.ensure_host_stopped()
+                    self._activate(target, manifest, prior)
             finally:
-                if not (self.state / "transaction.json").exists():
-                    shutil.rmtree(transaction)
+                # Release the motion lock first. Never resume hardware with an
+                # incomplete transaction, including a failed rollback.
+                if (
+                    host
+                    and host.paused
+                    and not (self.state / "transaction.json").exists()
+                ):
+                    self.status(
+                        "restarting", "Restoring observations and checking hardware."
+                    )
+                    if active_control_processes(self.proc):
+                        warning = "Another controller is running. Check observations in Robot maintenance."
+                    else:
+                        warning = host.restore()
+        except HostBusy as exc:
+            self.status("ready", str(exc), version=version, hardware_warning=warning)
+            return
+        except RolledBackError:
+            self.status(
+                "rolled_back",
+                "The update failed. The previous kiosk was restored.",
+                version=prior["version"],
+                hardware_warning=warning,
+            )
+            raise
+        except Exception:
+            if warning:
+                self.status(
+                    "error",
+                    "The installation could not finish.",
+                    hardware_warning=warning,
+                )
+            raise
+        message = "The kiosk update is installed."
+        if host and host.paused and not warning:
+            message += " Observations restored. IMU, arm motors and cameras are reporting. Motor actions are off."
+        elif host and not host.paused:
+            message += " Observations were already off and remain off."
+        self.status("installed", message, version=version, hardware_warning=warning)
+
+    def _activate(self, target, manifest, prior, rollback=False, reinstall=False):
+        current = self.state / "installed"
+        # Keep recovery material on disk if a process, package operation, or
+        # power interruption prevents the transaction from completing.
+        transaction = Path(tempfile.mkdtemp(prefix="transaction-", dir=self.state))
+        try:
+            backup = transaction / "backup"
+            selected = transaction / "selected"
+            shutil.copytree(current, backup)
+            shutil.copytree(target, selected)
+            self.status(
+                "installing",
+                "Installing the kiosk update.",
+                version=manifest["version"],
+            )
+            journal = self.state / "transaction.json"
+            atomic_json(
+                journal,
+                {
+                    "from": prior["version"],
+                    "to": manifest["version"],
+                    "directory": transaction.name,
+                },
+                0o600,
+            )
+            try:
+                self.install(selected, stable=False)
+            except Exception as failure:
+                try:
+                    self.install(backup, stable=False)
+                    journal.unlink()
+                except Exception as recovery:
+                    raise UpdateError(
+                        "Installation and automatic rollback failed; administrator recovery is required."
+                    ) from recovery
+                self.status(
+                    "rolled_back",
+                    "The update failed; the previous kiosk was restored.",
+                    failure=(getattr(failure, "stderr", None) or str(failure))[-600:],
+                    target_version=manifest["version"],
+                )
+                raise RolledBackError("Update failed and was rolled back.") from failure
+            if not reinstall:
+                previous = self.state / "previous"
+                if previous.exists():
+                    shutil.rmtree(previous)
+                shutil.copytree(backup, previous)
+            shutil.rmtree(current)
+            shutil.copytree(selected, current)
+            journal.unlink()
+            if not rollback and not reinstall:
+                shutil.rmtree(target)
+        finally:
+            if not (self.state / "transaction.json").exists():
+                shutil.rmtree(transaction)
 
     def repair_runtime(self) -> None:
         with self.lock():
@@ -830,6 +910,7 @@ def main() -> int:
         choices=(
             "check",
             "apply",
+            "install_ready",
             "maintenance",
             "rollback",
             "recover",
@@ -876,8 +957,8 @@ def main() -> int:
             updater.apply(rollback=True)
         elif args.operation == "reinstall":
             updater.apply(reinstall=True)
-        elif args.operation == "apply":
-            updater.apply(rollback=args.operation == "rollback")
+        elif args.operation in ("apply", "install_ready"):
+            updater.apply(touchscreen=args.operation == "install_ready")
         else:
             getattr(updater, args.operation)()
         return 0

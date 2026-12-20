@@ -888,7 +888,7 @@ test("idle battery shares live telemetry above dialogs without backlight control
     Object.assign(window, {
       screenDimmingAvailable: false,
       hardwareSample: {
-        battery: { voltage: 13.2, state_of_charge: 63, current_a: 1.2 },
+        battery: { voltage: 13.2, state_of_charge: 76, current_a: 1.2 },
       },
     }),
   );
@@ -908,7 +908,11 @@ test("idle battery shares live telemetry above dialogs without backlight control
     page.getByRole("button", { name: "Touch to wake", exact: true }),
   ).toBeVisible();
   const resting = page.getByRole("dialog", { name: "Screen resting" });
-  await expect(resting).toContainText("63%");
+  await expect(resting).toContainText("76%");
+  await expect(resting.getByLabel("Battery level")).toHaveCSS(
+    "color",
+    "rgb(52, 211, 153)",
+  );
   await expect(resting.locator("svg path")).toHaveCount(1);
   await page.screenshot({ path: test.info().outputPath("resting.png") });
   await page
@@ -1304,13 +1308,20 @@ test("battery follows live charge and rejects uncommissioned gauge readings", as
       battery,
     );
   for (const [soc, color] of [
-    [10, "rgb(248, 113, 113)"],
+    [0, "rgb(248, 113, 113)"],
+    [9, "rgb(248, 113, 113)"],
+    [10, "rgb(250, 204, 21)"],
     [25, "rgb(250, 204, 21)"],
-    [80, "rgb(52, 211, 153)"],
+    [26, "rgb(243, 236, 223)"],
+    [75, "rgb(243, 236, 223)"],
+    [76, "rgb(52, 211, 153)"],
   ] as const) {
     await update({ voltage: 13.2, state_of_charge: soc, current_a: 1.2 });
     for (const item of [tile, header]) {
-      await expect(item).toContainText(soc + "%");
+      await expect(item.getByText(soc + "%", { exact: true })).toHaveCSS(
+        "color",
+        color,
+      );
       await expect(item).toContainText("Charging");
       await expect(item.locator("svg").first().locator("path")).toHaveCount(1);
       await expect(item.locator("svg").first()).toHaveCSS("color", color);
@@ -1335,6 +1346,10 @@ test("battery follows live charge and rejects uncommissioned gauge readings", as
   });
   await expect(tile).toContainText("Check gauge");
   await expect(header).toContainText("≈100%");
+  await expect(header.locator("svg").first()).toHaveCSS(
+    "color",
+    "rgb(52, 211, 153)",
+  );
   await expect(dialog).toContainText("Check gauge calibration");
   await expect(dialog).toContainText("10 Ah · 128 Wh");
   await expect(dialog).not.toContainText("19.10");
@@ -1385,6 +1400,31 @@ test("home distinguishes an ambiguous speaker from a switched off mic", async ({
   );
   await page.getByRole("link", { name: "Open Audio settings" }).click();
   await expect(page.getByText(/Multiple audio outputs/)).toBeVisible();
+});
+
+test("idle IMU and arm details explain how to resume readings without starting hardware", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, { hardwareSample: { imu: null } }),
+  );
+  await page.goto("/");
+  await page.locator(".hardware-summary").click();
+  for (const name of ["IMU", "Left wrist flex", "Right gripper"]) {
+    await page.getByRole("button", { name: name + " Not checked" }).click();
+    const dialog = page.getByRole("dialog", { name });
+    await expect(dialog).toContainText("Observations are off");
+    await expect(dialog).toContainText("Start observations only");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  }
+  expect(
+    await page.evaluate(() =>
+      Reflect.get(window, "actions").some((a: { op: string }) =>
+        ["observe", "remote", "local"].includes(a.op),
+      ),
+    ),
+  ).toBe(false);
 });
 
 test("IMU details stay current without sending control commands", async ({

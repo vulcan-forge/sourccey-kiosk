@@ -4,16 +4,16 @@ import Link from "next/link";
 import { createContext, useContext, useEffect, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useUpdateStatus } from "./use-update-status";
-import { busyStates, stageLabels } from "./update-state";
+import { busyStates, stageLabels, stableUpdate } from "./update-state";
 
-const UpdateReady = createContext(false);
+const UpdateNotice = createContext("");
 
 export function HomeUpdateLink() {
-  const ready = useContext(UpdateReady);
-  if (!ready) return null;
+  const notice = useContext(UpdateNotice);
+  if (!notice) return null;
   return (
     <Link href="/setup/" prefetch={false} className="home-update">
-      Update ready
+      {notice}
       <Icon name="arrow" width={14} height={14} />
     </Link>
   );
@@ -21,11 +21,14 @@ export function HomeUpdateLink() {
 
 export function UpdateActivity({ children }: { children: ReactNode }) {
   const { status, error } = useUpdateStatus(true, 2000);
-  const ready =
-    !error &&
-    !status.development &&
-    !!status.configured &&
-    status.state === "ready";
+  const notice =
+    error || status.development || !status.configured
+      ? ""
+      : status.hardware_warning
+        ? "Check hardware"
+        : stableUpdate(status)
+          ? "Update ready"
+          : "";
   const pathname = usePathname();
   const working = busyStates.has(status.state);
   useEffect(() => {
@@ -35,7 +38,7 @@ export function UpdateActivity({ children }: { children: ReactNode }) {
     };
   }, [working]);
   return (
-    <UpdateReady value={ready}>
+    <UpdateNotice value={notice}>
       {children}
       {status.development && (
         <span
@@ -55,6 +58,6 @@ export function UpdateActivity({ children }: { children: ReactNode }) {
           </span>
         </Link>
       )}
-    </UpdateReady>
+    </UpdateNotice>
   );
 }
