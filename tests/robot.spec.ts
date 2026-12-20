@@ -1043,10 +1043,10 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
   );
   await page.goto("/");
   await page.locator(".hardware-summary").click();
-  await expect(page.locator(".hardware-connection")).toHaveCount(17);
+  await expect(page.locator(".hardware-connection")).toHaveCount(22);
   await expect(
     page.locator('.hardware-connection strong[data-connected="unknown"]'),
-  ).toHaveCount(9);
+  ).toHaveCount(12);
   const row = (name: string) =>
     page
       .locator(".hardware-connection")
@@ -1064,6 +1064,9 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
     "background-color",
     "rgb(248, 113, 113)",
   );
+  await expect(row("Front left camera")).toContainText("Connected");
+  await expect(row("Front right camera")).toContainText("Not connected");
+  await expect(row("Front bottom camera")).toContainText("Not checked");
   await expect(row("Left shoulder pan")).toContainText("Connected");
   await expect(row("Left shoulder lift")).toContainText("Not connected");
   await expect(row("Right gripper")).toContainText("Not connected");
@@ -1108,6 +1111,7 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
   await page
     .getByRole("button", { name: "Refresh hardware connections" })
     .click();
+  await expect(row("Front left camera")).toContainText("Not checked");
   await expect(row("IMU")).toContainText("No data");
   await expect(row("LiDAR")).toContainText("Connected");
   await expect(row("Battery")).toContainText("Not connected");
@@ -1400,6 +1404,91 @@ test("home distinguishes an ambiguous speaker from a switched off mic", async ({
   );
   await page.getByRole("link", { name: "Open Audio settings" }).click();
   await expect(page.getByText(/Multiple audio outputs/)).toBeVisible();
+});
+
+test("camera details distinguish USB detection from live frames without starting cameras", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1024, height: 600 });
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      hardwareDevices: {
+        cameraFrontLeft: true,
+        cameraFrontRight: true,
+        cameraFrontBottom: true,
+        cameraWristLeft: false,
+        cameraWristRight: true,
+      },
+      hardwareSample: {
+        cameras: {
+          front_left: true,
+          front_right: true,
+          front_bottom: true,
+          wrist_left: false,
+          wrist_right: true,
+        },
+      },
+    }),
+  );
+  await page.goto("/");
+  await page.locator(".hardware-summary").click();
+  const left = page.getByRole("button", {
+    name: "Left wrist camera Not connected",
+  });
+  await expect(left.locator(".connection-dot")).toHaveCSS(
+    "background-color",
+    "rgb(248, 113, 113)",
+  );
+  for (const name of [
+    "Front left",
+    "Front right",
+    "Front bottom",
+    "Right wrist",
+  ]) {
+    await expect(
+      page.getByRole("button", { name: name + " camera Connected" }),
+    ).toBeVisible();
+  }
+  await page
+    .locator(".hardware")
+    .evaluate((element) => element.scrollIntoView({ block: "start" }));
+  await page.screenshot({ path: testInfo.outputPath("cameras.png") });
+  await left.click();
+  const dialog = page.getByRole("dialog", { name: "Left wrist camera" });
+  await expect(dialog).toContainText("Not detected");
+  await expect(dialog).toContainText("No frames");
+  await page.screenshot({ path: testInfo.outputPath("camera-detail.png") });
+  await page.keyboard.press("Escape");
+  await page.evaluate(
+    () =>
+      Object.assign(window, {
+        hardwareDevices: { cameraWristLeft: true, cameraWristRight: true },
+        hardwareSample: { cameras: { wrist_left: false } },
+      }) && true,
+  );
+  await page
+    .getByRole("button", { name: "Refresh hardware connections" })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Right wrist camera Off" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Left wrist camera No data" }).click();
+  await expect(dialog).toContainText("Detected");
+  await expect(dialog).toContainText("No frames");
+  await page.evaluate(
+    () =>
+      Object.assign(window, {
+        hardwareSample: { cameras: { wrist_left: true } },
+      }) && true,
+  );
+  await expect(dialog).toContainText("Receiving frames");
+  expect(
+    await page.evaluate(() =>
+      Reflect.get(window, "actions").some((a: { op: string }) =>
+        ["observe", "local", "remote", "drive"].includes(a.op),
+      ),
+    ),
+  ).toBe(false);
 });
 
 test("idle IMU and arm details explain how to resume readings without starting hardware", async ({

@@ -24,7 +24,7 @@ function Pose({ src }: { src: string }) {
           width={640}
           height={720}
           priority
-          alt="Front view of Sourccey with shoulder pans aligned with the motor 1 holders, both arms resting straight down and black grippers aligned at 45° with the motor 1 grommet strips."
+          alt="Front view of Sourccey with each shoulder pan aligned with the arm insert, both arms resting straight down and each gripper in line with its arm."
         />
       </div>
     </div>
@@ -37,34 +37,27 @@ function ShoulderDetail({ src }: { src: string }) {
     <>
       Align each shoulder pan with the{" "}
       <button className="shoulder-detail" onClick={() => show(true)}>
-        grommet strips
+        arm insert
       </button>
       .
       {open && (
         <Modal
-          title="Shoulder alignment"
+          title="Shoulder alignment from above"
           close={() => show(false)}
           className="pose-detail-modal"
         >
           <div className="pose-detail">
             <Image
               src={src}
-              alt="Top view of the left shoulder pan parallel to the grommet strips on the motor 1 holder."
-              width={640}
-              height={720}
+              alt="Top view of both shoulder pans aligned with the arm inserts. The dashed lines angle out from the body at 45° on each side."
+              width={1280}
+              height={520}
             />
-            <div>
-              <h3>View from above</h3>
-              <p>
-                Line up the shoulder pan with the grommet strips on the motor 1
-                holder. Follow the angle of the holder on each side.
-              </p>
-              <p>
-                Rest both arms straight down. Turn each gripper so the line
-                across its fingers follows the same 45° angle as the grommet
-                strip on that side.
-              </p>
-            </div>
+            <p>
+              Face Sourccey and look down. Line up each shoulder pan with the
+              arm insert along the dashed line. Keep the grippers in line with
+              the arms.
+            </p>
           </div>
         </Modal>
       )}

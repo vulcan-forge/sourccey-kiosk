@@ -49,7 +49,7 @@ export type State = {
     >;
     imu?: boolean | null;
     lidar?: boolean;
-    cameras?: Record<string, boolean>;
+    cameras?: Record<string, boolean | null>;
   };
 };
 export type System = {
@@ -137,6 +137,14 @@ const armMotors = [
   "Wrist roll",
   "Gripper",
 ] as const;
+const cameras = [
+  ["Front left camera", "front_left", "cameraFrontLeft"],
+  ["Front bottom camera", "front_bottom", "cameraFrontBottom"],
+  ["Front right camera", "front_right", "cameraFrontRight"],
+  ["Left wrist camera", "wrist_left", "cameraWristLeft"],
+  ["Right wrist camera", "wrist_right", "cameraWristRight"],
+] as const;
+
 function hardwareConnections(state?: State, sys?: System, audio?: AudioState) {
   const sample = state?.protocol === 1 ? state.sample : undefined;
   const battery = sample?.battery;
@@ -161,6 +169,26 @@ function hardwareConnections(state?: State, sys?: System, audio?: AudioState) {
         };
       }),
     ),
+    ...cameras.map(([name, key, alias]) => {
+      const usb = sys?.devices[alias];
+      const reading = sample?.cameras?.[key];
+      const reporting = typeof reading === "boolean" ? reading : undefined;
+      // A USB device alone cannot confirm a working stream.
+      const off =
+        reporting === undefined &&
+        usb === true &&
+        state?.mode === "idle" &&
+        !state.stopping;
+      return {
+        name,
+        icon: "camera" as const,
+        usb,
+        reporting,
+        off,
+        connected:
+          reporting ?? (off ? true : usb === false ? false : undefined),
+      };
+    }),
     {
       name: "Speakers",
       connected:
@@ -368,13 +396,15 @@ function HardwareInfo({
     : audio?.speaker_error;
   const active = mic ? audio?.capturing : audio?.playing;
   const status =
-    connected === undefined
-      ? "Not checked"
-      : connected
-        ? "Connected"
-        : icon === "chip"
-          ? "No sensor data"
-          : "Unavailable";
+    device.icon === "camera" && device.off
+      ? "Off"
+      : connected === undefined
+        ? "Not checked"
+        : connected
+          ? "Connected"
+          : icon === "chip"
+            ? "No sensor data"
+            : "Unavailable";
   let explanation =
     connected === undefined
       ? "Waiting for a fresh reading from the robot host."
@@ -399,6 +429,21 @@ function HardwareInfo({
       explanation = mic
         ? "The microphone is enabled. Recording starts separately."
         : "Playback is enabled. Check the volume if you cannot hear sound.";
+  } else if (device.icon === "camera") {
+    if (device.reporting === true)
+      explanation = "The robot host is receiving frames from this camera.";
+    else if (device.usb === false)
+      explanation =
+        "The Pi cannot detect this camera at its assigned USB port. Check the cable and port, then refresh Hardware connections.";
+    else if (device.reporting === false)
+      explanation =
+        "The host is not receiving frames. Check the USB connection and make sure another app is not using the camera.";
+    else if (observationsOff)
+      explanation =
+        "Observations are off. To check the camera, open Developer Settings → Robot maintenance and select “Start observations only”.";
+    else
+      explanation =
+        "Waiting for the robot host to report this camera’s status.";
   } else if (
     observationsOff &&
     connected === undefined &&
@@ -422,6 +467,32 @@ function HardwareInfo({
           <dt>Connection</dt>
           <dd>{status}</dd>
         </div>
+        {device.icon === "camera" && (
+          <>
+            <div className="row">
+              <dt>USB device</dt>
+              <dd>
+                {device.usb === undefined
+                  ? "Not checked"
+                  : device.usb
+                    ? "Detected"
+                    : "Not detected"}
+              </dd>
+            </div>
+            <div className="row">
+              <dt>Camera feed</dt>
+              <dd>
+                {device.off
+                  ? "Off"
+                  : device.reporting === undefined
+                    ? "Not checked"
+                    : device.reporting
+                      ? "Receiving frames"
+                      : "No frames"}
+              </dd>
+            </div>
+          </>
+        )}
         {sound && (
           <>
             <div className="row">
@@ -567,7 +638,8 @@ export function Overview() {
             className="hardware-grid"
             aria-label="Hardware connection status"
           >
-            {devices.map(({ name, connected, icon }) => {
+            {devices.map((device) => {
+              const { name, connected, icon } = device;
               const isAudio = name === "Microphone" || name === "Speakers";
               const issue =
                 name === "Speakers"
@@ -579,7 +651,9 @@ export function Overview() {
                 connected === true &&
                 (name === "Microphone"
                   ? audio?.microphone_enabled === false
-                  : name === "Speakers" && audio?.playback_enabled === false);
+                  : icon === "camera"
+                    ? device.off
+                    : name === "Speakers" && audio?.playback_enabled === false);
               const indicator = (
                 <strong
                   data-connected={
@@ -593,7 +667,10 @@ export function Overview() {
                       ? "Check gauge"
                       : issue
                         ? "Check setup"
-                        : name === "IMU" && connected === false
+                        : (name === "IMU" ||
+                              (device.icon === "camera" &&
+                                device.usb === true)) &&
+                            connected === false
                           ? "No data"
                           : connected === undefined
                             ? "Not checked"

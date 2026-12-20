@@ -64,7 +64,7 @@ test("missing calibration opens the CAD guide without starting hardware", async 
   await expect(
     page.getByRole("heading", { name: "Match this pose" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "grommet strips" }).click();
+  await page.getByRole("button", { name: "arm insert" }).click();
   await expect(page.getByRole("img", { name: /Top view/ })).toBeInViewport({
     ratio: 1,
   });
@@ -200,6 +200,27 @@ for (const route of ["/robot/calibrate/", "/settings/qa/"]) {
       ).toBeVisible();
       await expect(page.getByText(/observations/i)).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath("guide.png") });
+      await expect(page.locator(".pose-steps li").first()).toHaveText(
+        "Align each shoulder pan with the arm insert.",
+      );
+      await page.getByRole("button", { name: "arm insert" }).click();
+      const overhead = page.getByRole("img", { name: /Top view/ });
+      await expect(overhead).toHaveAttribute(
+        "src",
+        /^data:image\/webp;base64,/,
+      );
+      await expect
+        .poll(() =>
+          overhead.evaluate((el) => (el as HTMLImageElement).naturalWidth),
+        )
+        .toBe(1280);
+      await expect(overhead).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: testInfo.outputPath("overhead.png") });
+      await page.setViewportSize({ width: 800, height: 480 });
+      await expect(overhead).toBeInViewport({ ratio: 1 });
+      await expect(
+        page.getByRole("dialog").getByText(/Face Sourccey/),
+      ).toBeInViewport({ ratio: 1 });
       expect(
         await page.evaluate(() =>
           Reflect.get(window, "actions").some((a: { op: string }) =>
