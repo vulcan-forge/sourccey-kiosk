@@ -14,7 +14,8 @@ Run `uv run setup/setup.py --build` on a development Pi with the toolchains belo
 On a fresh Pi without uv, use `python3 setup/setup.py --build`. Setup automatically
 bootstraps uv for the robot environment.
 For a published release use `python3 setup/setup.py --tag VERSION --public-key PATH`.
-Reboot and run `python3 deploy/doctor.py` as the kiosk account. Verify on real
+Setup starts LightDM when the display is free. Reboot if Pi boot settings changed,
+then run `python3 deploy/doctor.py` as the kiosk account. Verify on real
 hardware before rolling out to customers.
 
 ## Development

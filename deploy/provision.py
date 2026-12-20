@@ -56,20 +56,68 @@ def main() -> None:
         parser.error("Use an existing non-root kiosk account.")
     updater = Updater()
     updater.platform_check()
-    with updater.lock(), motion_lock(), tempfile.TemporaryDirectory() as tmp:
-        updater.ensure_host_stopped()
-        if (updater.state / "transaction.json").exists():
-            raise UpdateError("Recover the interrupted update first.")
-        # Install exactly the bytes verified in root-owned staging.
-        stage = Path(tmp)
-        shutil.copyfile(args.public_key, stage / "key")
-        args.public_key = stage / "key"
-        for name in ("update.json", "update.sig"):
+    with updater.lock():
+        with motion_lock(), tempfile.TemporaryDirectory() as tmp:
+            updater.ensure_host_stopped()
+            if (updater.state / "transaction.json").exists():
+                raise UpdateError("Recover the interrupted update first.")
+            # Install exactly the bytes verified in root-owned staging.
+            stage = Path(tmp)
+            shutil.copyfile(args.public_key, stage / "key")
+            args.public_key = stage / "key"
+            for name in ("update.json", "update.sig"):
+                shutil.copyfile(args.release_directory / name, stage / name)
+            name = read_manifest(stage, args.public_key, stable=False)["package"]["file"]
             shutil.copyfile(args.release_directory / name, stage / name)
-        name = read_manifest(stage, args.public_key, stable=False)["package"]["file"]
-        shutil.copyfile(args.release_directory / name, stage / name)
-        args.release_directory = stage
-        install(args)
+            args.release_directory = stage
+            progress = install(args)
+        # As in runtime repair, release the motion lock before starting the host.
+        try:
+            activate(progress, args.runtime)
+        except (OSError, subprocess.SubprocessError) as exc:
+            progress.set("error", f"Kiosk installed but service activation failed. {exc}")
+            raise
+
+
+def display_in_use():
+    # LightDM may already be showing a greeter after apt installed it.
+    try:
+        sessions = run(["loginctl", "list-sessions", "--no-legend", "--no-pager"])
+        for line in sessions.stdout.splitlines():
+            if not line.strip():
+                continue
+            session = line.split()[0]
+            details = run(
+                ["loginctl", "show-session", session, "-p", "Class", "-p", "Type", "-p", "Service"]
+            ).stdout.splitlines()
+            if {"Class=greeter", "Type=tty", "Service=sshd"}.intersection(details):
+                continue
+            if "Class=manager" in details or "Class=manager-early" in details:
+                continue
+            return True
+        return False
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def activate(progress, runtime):
+    if runtime:
+        print("Starting the robot host with motor actions disabled.", flush=True)
+        run(["systemctl", "start", "sourccey-host.service"])
+        print("Reboot before hardware tests if Pi boot settings changed.", flush=True)
+    if display_in_use():
+        message = (
+            "Kiosk installed. Left the display untouched because a desktop may be in use. "
+            "Save your work, then run sudo systemctl restart lightdm from SSH."
+        )
+        progress.set("installed", message, restart_required=True)
+        print(message)
+        return
+    print("Starting the kiosk session through LightDM.", flush=True)
+    run(["systemctl", "restart", "lightdm.service"])
+    message = "Kiosk installed. LightDM restarted. Motor actions remain off."
+    progress.set("installed", message, restart_required=False)
+    print(message)
 
 
 def session_override(content):
@@ -205,19 +253,7 @@ def install(args):
             "sourccey-kiosk-check.timer",
         ]
     )
-    progress.set(
-        "installed",
-        "Setup finished. Restart the kiosk session to load the new app; motor actions remain off.",
-        restart_required=True,
-    )
-    print(
-        "Provisioned. Reboot when ready to activate the kiosk session and group membership."
-    )
-    print(
-        "Runtime enabled for next boot."
-        if args.runtime
-        else "Skipped runtime provisioning."
-    )
+    return progress
 
 
 if __name__ == "__main__":

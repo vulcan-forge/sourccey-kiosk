@@ -280,7 +280,7 @@ def main():
                     )
             progress.set(
                 "installing",
-                "Installing the verified kiosk package. Progress continues after the kiosk restarts.",
+                "Installing the verified kiosk package and configuring the display.",
             )
             subprocess.run(
                 [
@@ -303,10 +303,18 @@ def main():
                 ],
                 check=True,
             )
+        # Mirror provisioning's display decision in the login user's progress.
+        status = Path("/run/sourccey-kiosk-updater/status.json")
+        try:
+            result = json.loads(status.read_text())
+        except (OSError, ValueError):
+            result = {}
+        if not isinstance(result, dict) or result.get("state") != "installed":
+            result = {}
         progress.set(
             "installed",
-            "Setup finished. Restart the kiosk session to load the new app; motor actions remain off.",
-            restart_required=True,
+            result.get("message", "Kiosk installed. Check the terminal for display status."),
+            restart_required=result.get("restart_required", False),
         )
     except BaseException as exc:
         progress.set(

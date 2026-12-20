@@ -19,7 +19,6 @@ test Pi. Ensure they are on the login user's PATH. Then run
 git clone https://github.com/vulcan-forge/sourccey-kiosk.git
 cd sourccey-kiosk
 uv run setup/setup.py --build
-sudo reboot
 ```
 
 If the Pi has no uv yet, run `python3 setup/setup.py --build` instead. Both entry
@@ -53,7 +52,15 @@ download install, copy trusted `setup/setup.py`, `deploy/provision.py` and
 `deploy/updater.py` with the same relative paths and specify the tag or latest.
 The signed package supplies its matching runtime installer and revision pins.
 
-Reboot when provisioning finishes. Full provisioning needs internet for OS and
+Setup starts the robot host with motor actions disabled on full installs.
+It restarts LightDM automatically from a console or SSH when no desktop is in use.
+If setup detects a desktop or cannot check sessions, save any open work and run
+`sudo systemctl restart lightdm` over SSH. This closes graphical sessions.
+Reboot before testing hardware if setup changed Pi boot settings. Existing SSH
+sessions and systemd user managers may retain old groups until a full logout
+and login or reboot.
+
+Full provisioning needs internet for OS and
 Python dependencies, including CPU PyTorch. Some Python hardware dependencies
 may compile. The release path avoids compiling Tauri and Next on the Pi.
 Use `--ui-only` to skip runtime setup. On a prepared image with OS dependencies
@@ -61,7 +68,7 @@ already installed or cached, `--bundle DIR --offline` keeps the existing runtime
 For normal updates use **Software updates** and the maintenance procedure in
 the release guide. A UI update does not change the active Python environment.
 To upgrade that environment deliberately, rerun full setup for the desired
-release with all sessions stopped, then reboot.
+release with all sessions stopped.
 
 ## What provisioning changes
 
@@ -90,7 +97,7 @@ release with all sessions stopped, then reboot.
   package's documented gauge checks and explicit commissioning tools. Never
   flash as part of routine installation.
 
-## Verify after reboot
+## Verify after activation
 
 Use `robot-control status` to inspect the host. Explicitly enable waiting for
 commands with `robot-control start`, then disable actions with
@@ -178,7 +185,7 @@ OS hardware preparation, runtime installation and kiosk installation.
   five distinct camera targets and access permissions, and lists ALSA capture
   devices. Home hardware status distinguishes a microphone from audio output.
 
-Reboot after full setup. Run `python3 deploy/doctor.py` as the kiosk account.
+After applying any pending boot changes, run `python3 deploy/doctor.py` as the kiosk account.
 Microphone detection establishes capture-device presence. Test actual audio
 capture through the robot audio runtime during commissioning. Full setup does
 not record audio or guess a microphone when several capture devices exist.
@@ -331,7 +338,7 @@ display feature.
 
 The package installs `/usr/lib/udev/rules.d/90-sourccey-backlight.rules` to grant
 the `video` group write access to backlight brightness attributes only. Full
-setup adds the kiosk login to that group; reboot to apply membership. The normal
+setup adds the kiosk login to that group. A fresh login applies membership. The normal
 update path reloads the user unit and backlight udev rules. Native state is saved
 privately under `$XDG_RUNTIME_DIR/sourccey-kiosk/backlight.json`; a fixed
 `--restore-screen` helper runs after service exit/crash without starting a WebView
