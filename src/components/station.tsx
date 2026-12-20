@@ -348,9 +348,7 @@ export function SystemDialog({
           </div>
           <p
             className={
-              battery.capacityWarning || battery.uncertain
-                ? "battery-warning"
-                : "dialog-description"
+              battery.uncertain ? "battery-warning" : "dialog-description"
             }
           >
             {battery.note}
@@ -591,13 +589,11 @@ export function Overview() {
             <span>
               <span className="tile-label">
                 <BatteryIcon view={battery} />
-                {battery.capacityWarning
+                {battery.uncertain
                   ? "Check gauge"
                   : battery.charging
                     ? "Charging"
-                    : battery.uncertain
-                      ? "Check gauge"
-                      : "Battery Life"}
+                    : "Battery Life"}
               </span>
               <b style={{ color: battery.color }}>{battery.level}</b>
             </span>

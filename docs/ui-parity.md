@@ -15,7 +15,7 @@ and a static Next export; there is no web server or desktop provider tree at boo
 | Cloud registration                       | Code from the matching Vulcan app; private per-environment device credentials            |
 | Robot start / waiting for commands       | Explicit action enable, independently of observation viewing                             |
 | Manual control                           | Eight directions, rotation, lift, three speeds, keyboard and optional tap latch          |
-| Auto/full calibration and torque release | Supervised, mutually exclusive jobs with confirmation and logs                           |
+| Auto/full calibration and torque release | One tap for standard calibration. Full reset and torque release require confirmation.     |
 | Robot credentials                        | Actual IP/username, authenticated password replacement, reveal and randomize             |
 | Robot Wi-Fi Router                       | Private saved SSID/password, explicit reveal, broadcast toggle and return to saved Wi-Fi |
 | Saved/nearby Wi-Fi and Ethernet          | Connect, disconnect, forget, refresh and Wi-Fi radio control                             |

@@ -53,20 +53,18 @@ export function batteryView(sample?: Battery | null) {
     valid && finite(soc) && soc >= 0 && soc <= 100 ? Math.round(soc) : null;
   const full = b?.max_capacity_ah;
   const left = b?.remaining_capacity_ah;
-  // This is a plausibility warning, never a correction to the measured charge.
-  const capacityWarning =
+  // Keep the approximate percentage, but hide implausible capacity estimates.
+  const approximate =
     valid &&
     ((finite(full) && (full <= 0 || full > ratedAh * 1.2)) ||
       (finite(left) &&
         (left < 0 || left > ratedAh * 1.2 || (finite(full) && left > full))));
   const capacity =
-    valid && !capacityWarning && finite(full) && full > 0 ? full : null;
+    valid && !approximate && finite(full) && full > 0 ? full : null;
   const current = valid && finite(b?.current_a) ? b.current_a : null;
   const charging = current !== null && current > 0;
   const level =
-    percent === null
-      ? "Unavailable"
-      : (capacityWarning ? "≈" : "") + percent + "%";
+    percent === null ? "Unavailable" : (approximate ? "≈" : "") + percent + "%";
   const status =
     current === null
       ? "Unknown"
@@ -87,18 +85,15 @@ export function batteryView(sample?: Battery | null) {
     level,
     charging,
     uncertain,
-    capacityWarning,
     color: chargeColor(percent, uncertain || sample === null),
     note:
       sample === null
         ? "No battery reading. Check the gauge connection and the I2C bus."
         : uncertain
           ? "Gauge readings are unreliable. Check the pack voltage and gauge setup. Charging cannot be confirmed from the cable alone."
-          : capacityWarning
-            ? "Check gauge calibration. The capacity estimate conflicts with the 10 Ah rating, so the percentage is approximate."
-            : !b
-              ? "Waiting for fresh battery readings."
-              : "The lightning bolt shows when current flows into the battery.",
+          : !b
+            ? "Waiting for fresh battery readings."
+            : "The lightning bolt shows when current flows into the battery.",
     status,
     readings: {
       ...(voltage !== null ? { Voltage: voltage.toFixed(2) + " V" } : {}),

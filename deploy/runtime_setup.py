@@ -208,6 +208,55 @@ def ensure_imu(user, python):
     subprocess.run([*prefix, uv, "pip", "check", "--python", python], check=True)
 
 
+def check_arm_homing(bus_type, calibrator):
+    """Exercise the shared standard/full homing path without opening a serial port."""
+    from types import SimpleNamespace
+    from unittest.mock import create_autospec
+
+    for reverse, expected in ((False, 296), (True, -296)):
+        bus = create_autospec(bus_type, instance=True)
+        bus.motors = {
+            "shoulder_lift": SimpleNamespace(id=8 if reverse else 2, model="sts3250")
+        }
+        bus.set_half_turn_homings.return_value = {"shoulder_lift": 0}
+        bus.sync_read.return_value = {"shoulder_lift": 0}
+        offsets = calibrator(SimpleNamespace(bus=bus))._initialize_calibration(reverse)
+        if offsets.get("shoulder_lift") != expected:
+            raise RuntimeError("Unexpected Sourccey shoulder offset during setup")
+        bus.write.assert_called_with(
+            "Homing_Offset", "shoulder_lift", expected, normalize=False
+        )
+
+
+def check_runtime():
+    from lerobot.motors.feetech.feetech import FeetechMotorsBus
+    from lerobot_robot_sourccey.robots.sourccey import (
+        host_control,
+        host_runtime,
+        servo_health,
+        sourccey_host,
+    )
+    from lerobot_robot_sourccey.robots.sourccey_follower.sourccey_follower_calibrator import (
+        SourcceyFollowerCalibrator,
+    )
+
+    for module, names in (
+        (sourccey_host, ("Sourccey", "TelemetryMonitor")),
+        (host_runtime, ("run_session", "hardware_lock")),
+        (host_control, ("CommandSession", "RelayMailbox")),
+        (servo_health, ("ServoProbe",)),
+    ):
+        for name in names:
+            getattr(module, name)
+    pb = sourccey_host.sourccey_pb2
+    if (
+        "expires_at_unix_ms" not in pb.SourcceyRobotAction.DESCRIPTOR.fields_by_name
+        or "telemetry_json" not in pb.SourcceyRobotState.DESCRIPTOR.fields_by_name
+    ):
+        raise RuntimeError("Incompatible Sourccey robot protocol")
+    check_arm_homing(FeetechMotorsBus, SourcceyFollowerCalibrator)
+
+
 def install(user):
     progress = Progress(
         "/run/sourccey-kiosk-updater/status.json", "runtime", resume=True
@@ -294,11 +343,7 @@ def install(user):
         "repairing_runtime", "Checking the installed robot runtime and dependencies."
     )
     ensure_imu(user, python)
-    as_user(
-        python,
-        "-c",
-        "from lerobot_robot_sourccey.robots.sourccey.sourccey_host import Sourccey, sourccey_pb2, TelemetryMonitor; from lerobot_robot_sourccey.robots.sourccey.host_runtime import run_session, hardware_lock; from lerobot_robot_sourccey.robots.sourccey.host_control import CommandSession, RelayMailbox; from lerobot_robot_sourccey.robots.sourccey.servo_health import ServoProbe; assert 'expires_at_unix_ms' in sourccey_pb2.SourcceyRobotAction.DESCRIPTOR.fields_by_name and 'telemetry_json' in sourccey_pb2.SourcceyRobotState.DESCRIPTOR.fields_by_name",
-    )
+    as_user(python, "-I", Path(__file__).resolve(), "--check-runtime")
     as_user("touch", env / ".installed")
     rules = Path("/etc/udev/rules.d/99-robot-hardware-ports.rules")
     content = (HERE / "robot" / rules.name).read_text()
@@ -363,7 +408,9 @@ def install(user):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--audio-defaults"]:
+    if sys.argv[1:] == ["--check-runtime"]:
+        check_runtime()
+    elif sys.argv[1:] == ["--audio-defaults"]:
         if os.geteuid() == 0:
             raise SystemExit("Set audio preferences as the kiosk account.")
         os.umask(0o077)

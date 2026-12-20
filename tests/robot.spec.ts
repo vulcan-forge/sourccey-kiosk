@@ -1354,13 +1354,14 @@ test("battery follows live charge and rejects uncommissioned gauge readings", as
     remaining_capacity_ah: 19.101,
     max_capacity_ah: 19.101,
   });
-  await expect(tile).toContainText("Check gauge");
+  await expect(tile).toContainText("Charging");
   await expect(header).toContainText("≈100%");
   await expect(header.locator("svg").first()).toHaveCSS(
     "color",
     "rgb(52, 211, 153)",
   );
-  await expect(dialog).toContainText("Check gauge calibration");
+  await expect(dialog).not.toContainText("Check gauge calibration");
+  await expect(dialog.locator(".battery-warning")).toHaveCount(0);
   await expect(dialog).toContainText("10 Ah · 128 Wh");
   await expect(dialog).not.toContainText("19.10");
   await expect(dialog).not.toContainText("Unavailable");

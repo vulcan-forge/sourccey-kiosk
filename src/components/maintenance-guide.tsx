@@ -8,7 +8,8 @@ import { Modal } from "./modal";
 import { call, usePoll, type State } from "./station";
 import "./maintenance.css";
 
-type Job = "calibrate" | "full" | "qa";
+type ResetJob = "full" | "qa";
+type Job = "calibrate" | ResetJob;
 const names = {
   calibrate: "Calibration",
   full: "Full calibration",
@@ -71,7 +72,7 @@ function Confirm({
   start,
   disabled,
 }: {
-  job: Job;
+  job: ResetJob;
   close: () => void;
   start: () => void;
   disabled: boolean;
@@ -81,13 +82,7 @@ function Confirm({
   const qa = job === "qa";
   return (
     <Modal
-      title={
-        full
-          ? "Full calibration · Experts only"
-          : qa
-            ? "Run robot QA?"
-            : "Confirm calibration"
-      }
+      title={full ? "Full calibration · Experts only" : "Run robot QA?"}
       close={close}
       className="pose-confirm"
     >
@@ -97,7 +92,7 @@ function Confirm({
           lift and both arms will move to their mechanical limits and overwrite
           the saved ranges.
         </p>
-      ) : qa ? (
+      ) : (
         <>
           <p className="pose-warning">
             <strong>Full reset included.</strong> After standard calibration,
@@ -109,16 +104,10 @@ function Confirm({
             direction and the IMU. Watch the wheels to verify rotation.
           </p>
         </>
-      ) : (
-        <p>
-          Standard calibration sets both arms from this pose using the packaged
-          ranges. Existing lift limits are preserved.
-        </p>
       )}
       <p>
         Support the arms against dropping when torque releases. Keep hands and
-        objects clear.{" "}
-        {job !== "calibrate" && "Keep the hardware power cutoff within reach."}
+        objects clear. Keep the hardware power cutoff within reach.
       </p>
       <label className="pose-check">
         <input
@@ -128,18 +117,16 @@ function Confirm({
         />
         {qa
           ? "I accept the reset. The robot is posed on a secure stand with wheels and travel paths clear."
-          : full
-            ? "I understand the reset, the robot is posed and the full travel area is clear."
-            : "The arms match the picture and the workspace is clear."}
+          : "I understand the reset, the robot is posed and the full travel area is clear."}
       </label>
       <div className="pose-buttons">
         <button onClick={close}>Cancel</button>
         <button
-          className={full || qa ? "pose-danger" : "primary"}
+          className="pose-danger"
           disabled={!ready || disabled}
           onClick={start}
         >
-          {full ? "Reset and calibrate" : qa ? "Start QA" : "Start calibration"}
+          {full ? "Reset and calibrate" : "Start QA"}
         </button>
       </div>
     </Modal>
@@ -156,7 +143,7 @@ export default function MaintenanceGuide({
   shoulder: string;
 }) {
   const state = usePoll<State>("status", 350);
-  const [confirm, ask] = useState<{ job: Job; epoch: string }>();
+  const [confirm, ask] = useState<{ job: ResetJob; epoch: string }>();
   const [session, setSession] = useState("");
   const [error, fail] = useState("");
   const [pending, wait] = useState(false);
@@ -229,9 +216,9 @@ export default function MaintenanceGuide({
         epoch,
         ...(op === "stop" && session ? { session } : {}),
         confirmed: true,
-        poseReady: !!confirm,
+        poseReady: op === "calibrate" || op === confirm?.job,
         motionReady: op === "qa" || op === "full",
-        resetAcknowledged: confirm?.job === "qa" || confirm?.job === "full",
+        resetAcknowledged: op === confirm?.job,
       });
       if (op !== "stop" && response.session) setSession(response.session);
     } catch (err) {
@@ -293,6 +280,7 @@ export default function MaintenanceGuide({
                 <li>Both arms resting straight down.</li>
                 <li>Align each gripper with its arm.</li>
               </ol>
+              {!qa && <p>Support the arms when torque releases. Keep clear.</p>}
               {relevant && (
                 <div className={"pose-result " + report.result} role="status">
                   <strong>
@@ -323,7 +311,9 @@ export default function MaintenanceGuide({
                 className="primary"
                 disabled={!canStart}
                 onClick={() =>
-                  ask({ job: qa ? "qa" : "calibrate", epoch: state!.epoch })
+                  qa
+                    ? ask({ job: "qa", epoch: state!.epoch })
+                    : void run("calibrate")
                 }
               >
                 <Icon name={qa ? "play" : "tools"} />

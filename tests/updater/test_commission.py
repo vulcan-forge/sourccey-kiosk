@@ -41,6 +41,27 @@ class Commission(unittest.TestCase):
         checksum.start()
         self.addCleanup(checksum.stop)
 
+    def test_setup_catches_driver_using_removed_bus_method_without_opening_ports(self):
+        class Bus:
+            def __init__(self):
+                raise AssertionError("Must not open hardware")
+
+            def set_half_turn_homings(self):
+                pass
+
+            def sync_read(self):
+                pass
+
+        class LegacyCalibrator:
+            def __init__(self, arm):
+                self.bus = arm.bus
+
+            def _initialize_calibration(self, reverse):
+                return self.bus.set_position_homings({"shoulder_lift": 3800})
+
+        with self.assertRaisesRegex(AttributeError, "set_position_homings"):
+            runtime_setup.check_arm_homing(Bus, LegacyCalibrator)
+
     def test_live_factory_state_is_checked_twice_then_verified(self):
         identity = dict(device_type="0x0100", fw_version="0x0201", chem_id="0x0107")
         for status in ("0x00", "0x04"):

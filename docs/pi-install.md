@@ -177,7 +177,9 @@ log is also available at `/var/log/sourccey-host/runtime.log`.
    upgrade and rollback on a spare image before customer deployment.
 
 The system service starts observations in the background after a short delay;
-motor devices remain closed until control is explicitly enabled. Calibration and QA can start directly from observations after confirmation.
+motor devices remain closed until control is explicitly enabled. Tap **Calibrate** once with the arms supported in the illustrated pose to start
+standard calibration. Advanced calibration and QA still require explicit
+confirmation before seeking mechanical limits and replacing saved ranges.
 The supervisor checks that actions are off and no controller owns the robot.
 It waits for the observation process to exit and for a fresh screen heartbeat
 before starting the job.

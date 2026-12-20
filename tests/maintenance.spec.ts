@@ -56,7 +56,7 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("missing calibration opens the CAD guide without starting hardware", async ({
+test("opening the guide is passive and one Calibrate tap starts standard calibration", async ({
   page,
 }) => {
   await page.goto("/robot/");
@@ -79,10 +79,7 @@ test("missing calibration opens the CAD guide without starting hardware", async 
     ratio: 1,
   });
   await page.getByRole("button", { name: "Calibrate", exact: true }).click();
-  const start = page.getByRole("button", { name: "Start calibration" });
-  await expect(start).toBeDisabled();
-  await page.getByRole("checkbox").check();
-  await start.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Stop now" })).toBeEnabled();
   await expect
     .poll(() =>
