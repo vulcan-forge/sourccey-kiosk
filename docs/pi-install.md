@@ -49,7 +49,7 @@ python3 setup/setup.py --bundle ~/release --public-key ~/update-public.pem
 With exactly one v-tag at HEAD, omitting the selector chooses that tag.
 A missing or mismatched release fails without building. For a checkout-free
 download install, copy trusted `setup/setup.py`, `deploy/provision.py`,
-`deploy/updater.py`, `deploy/progress.py` and `deploy/battery_setup.py` with the same relative paths and specify the tag or latest.
+`deploy/updater.py`, `deploy/progress.py`, `deploy/runtime_setup.py` and `deploy/battery_setup.py` with the same relative paths and specify the tag or latest.
 The signed package supplies its matching runtime installer and revision pins.
 
 Setup starts the robot host with motor actions disabled on full installs.
@@ -90,7 +90,7 @@ release with all sessions stopped.
   private numeric LAN address or loopback.
 - Creates a trusted audio/event profile at `/etc/sourccey-kiosk/events.json`
   without replacing existing device choices. Speaker and microphone software
-  switches start disabled. Pair with a code from the matching Vulcan app; see
+  switches default to on when the profile permits them. Pair with a code from the matching Vulcan app; see
   [connection and migration details](robot-runtime.md#vulcan-app-connection).
 - Full setup commissions the standard GoldenMate 12.8 V 10 Ah 4S LiFePO4
   battery before starting the host. Use `--skip-battery` for a different pack.
@@ -102,9 +102,17 @@ release with all sessions stopped.
   enable it and repeat full setup after reboot with the host stopped.
   UI updates, rollbacks and runtime repairs never commission the gauge.
   Verify pack voltage and current direction before relying on charge estimates.
-- With one USB audio adapter matching 0c76:1203, setup maps playback and the
+  The kiosk marks the gauge red at 90% estimated error or higher, on invalid
+  telemetry or when the battery reports a different chemistry.
+- Full setup tests the Pi IMU driver imports in the host Python environment,
+  including on previously installed releases. If the probe fails, setup installs
+  the pinned gpiod dependency and retries. Runtime repair in this release
+  includes the same test. Confirm actual sensor readings under Home > Hardware
+  connections > IMU after the observation host starts.
+- With one USB audio adapter matching 0c76:1203, setup maps capture, playback and the
   Speaker mixer to its ALSA card name. It preserves customized profiles.
-  The audio switches remain off until enabled in Audio settings.
+  Setup preserves existing audio switch choices. Enabling a switch alone never
+  starts playback or recording.
 
 ## Verify after activation
 
@@ -338,7 +346,7 @@ The [UI parity guide](ui-parity.md) maps the original kiosk screens to this app,
 
 ## Idle display power
 
-The kiosk dims supported Linux backlights to approximately 5% after three idle
+The kiosk dims supported Linux backlights to approximately 3% after three idle
 minutes and shows **Touch to wake**. Wake restores the brightness from before
 dimming; the first touch/key only wakes the display. A latched touchscreen
 movement is released on idle, while physically held controls count as active use.
@@ -355,8 +363,7 @@ or robot host. A failed restore retains its backup for retry.
 
 Verify original/dim/restored values in `/sys/class/backlight` on the actual Pi,
 including a UI restart while dim and a wake touch over a drive button. HDMI/USB
-displays may not expose hardware brightness control. The cover explicitly says
-when dimming is unavailable; its dark pixels alone are not a claim of backlight
-power reduction. Screen brightness percentage is not total robot power savings.
+displays may not expose hardware brightness control. The cover shows only **Touch to wake**, even when hardware dimming is unavailable.
+A dark overlay alone does not establish power savings. Screen brightness percentage is not total robot power savings.
 See the [kernel backlight interface](https://docs.kernel.org/gpu/backlight.html)
 and [Raspberry Pi Touch Display 2 brightness documentation](https://www.raspberrypi.com/documentation/accessories/touch-display-2.html#change-display-brightness).

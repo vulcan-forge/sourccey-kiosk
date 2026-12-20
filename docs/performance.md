@@ -104,5 +104,5 @@ inactivity timeout, throttles pointer-move activity, and contacts the native
 brightness controller only when dimming or waking. It adds no startup service
 probe or root provider. The first screen remains static/local, and existing
 startup budgets are retained. Backlight power savings depend on the display;
-measure them on the Pi rather than infer total savings from a 5% brightness
+measure them on the Pi rather than infer total savings from a 3% brightness
 setting.

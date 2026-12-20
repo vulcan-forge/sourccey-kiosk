@@ -8,6 +8,7 @@ import pwd
 import re
 import runpy
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -84,21 +85,127 @@ def configure_audio(path, home, proc=Path("/proc/asound")):
         "ledger_path": str(home / ".cache/sourccey/events.sqlite"),
         "recording_root": str(home / ".cache/sourccey/audio"),
     }
-    # Migrate only the untouched kiosk profile. Leave custom policies alone.
-    exists = path.exists()
-    if exists and json.loads(path.read_text()) != default:
-        return
+    # Preserve custom policies, routes and mixer selections. An earlier setup
+    # mapped just playback, leaving capture vulnerable to changing USB order.
+    existing = json.loads(path.read_text()) if path.exists() else None
+    profile = default
     try:
-        cards = list(proc.glob("card[0-9]*/usbid"))
-        if len(cards) == 1 and cards[0].read_text().strip() == "0c76:1203":
-            card = (cards[0].parent / "id").read_text().strip()
+        adapters = [
+            device.parent
+            for device in proc.glob("card[0-9]*/usbid")
+            if device.read_text().strip() == "0c76:1203"
+        ]
+        if len(adapters) == 1:
+            card = (adapters[0] / "id").read_text().strip()
             if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", card):
-                default["speaker_devices"]["speaker"] = f"plughw:CARD={card},DEV=0"
-                default.update(mixer_card=card, mixer_control="Speaker")
+                pcm = f"plughw:CARD={card},DEV=0"
+                speaker_only = dict(
+                    default,
+                    speaker_devices={"speaker": pcm},
+                    mixer_card=card,
+                    mixer_control="Speaker",
+                )
+                if existing is None or existing == default or existing == speaker_only:
+                    profile = dict(speaker_only, microphone_devices={"microphone": pcm})
     except OSError:
         pass
-    if not exists or "mixer_card" in default:
-        install_file(path, json.dumps(default, indent=2) + "\n")
+    if existing is None or (profile != default and profile != existing):
+        install_file(path, json.dumps(profile, indent=2) + "\n")
+
+
+def seed_audio_preferences(profile, home):
+    """Seed only missing preferences in the pinned event runtime's ledger."""
+    if profile.get("enabled") is not True or profile.get("profile_id") != "default":
+        return
+    ledger = home / ".cache/sourccey/events.sqlite"
+    if profile.get("ledger_path") != str(ledger):
+        return
+    directions = [
+        (direction, 1)
+        for direction in ("playback", "microphone")
+        if profile.get(direction + "_allowed") is True
+    ]
+    if not directions:
+        return
+    ledger.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    db = sqlite3.connect(ledger)
+    try:
+        with db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS audio_preferences (direction TEXT PRIMARY KEY, enabled INTEGER)"
+            )
+            db.executemany(
+                "INSERT OR IGNORE INTO audio_preferences (direction, enabled) VALUES (?, ?)",
+                directions,
+            )
+    finally:
+        db.close()
+
+
+def setup_audio(user, home):
+    configure_audio(Path("/etc/sourccey-kiosk/events.json"), home)
+    # The ledger lives in a user-writable directory. Never open it as root.
+    subprocess.run(
+        [
+            "runuser",
+            "-u",
+            user,
+            "--",
+            "/usr/bin/python3",
+            "-I",
+            str(HERE / "runtime_setup.py"),
+            "--audio-defaults",
+        ],
+        check=True,
+        cwd=home,
+    )
+
+
+def ensure_imu(user, python):
+    # Blinka selects its Pi-specific dependency at import time. uv pip check
+    # alone misses it. Never let Blinka prompt to install packages as root.
+    prefix = ["runuser", "-u", user, "--"]
+    probe = [
+        *prefix,
+        python,
+        "-I",
+        "-c",
+        "import gpiod, board, adafruit_lis3mdl, adafruit_lsm6ds.lsm6dsox",
+    ]
+    if (
+        subprocess.run(
+            probe, stdin=subprocess.DEVNULL, capture_output=True, timeout=30
+        ).returncode
+        == 0
+    ):
+        return
+    uv = subprocess.check_output(
+        [
+            *prefix,
+            "/usr/bin/python3",
+            "-I",
+            str(HERE / "runtime_setup.py"),
+            "--find-uv",
+        ],
+        text=True,
+        timeout=90,
+    ).strip()
+    print("Checking Pi IMU dependencies in the installed host environment.", flush=True)
+    subprocess.run(
+        [
+            *prefix,
+            uv,
+            "pip",
+            "install",
+            "--python",
+            python,
+            "--no-deps",
+            "gpiod==2.3.0",
+        ],
+        check=True,
+    )
+    subprocess.run(probe, stdin=subprocess.DEVNULL, check=True, timeout=30)
+    subprocess.run([*prefix, uv, "pip", "check", "--python", python], check=True)
 
 
 def install(user):
@@ -199,10 +306,11 @@ def install(user):
     progress.set(
         "repairing_runtime", "Checking the installed robot runtime and dependencies."
     )
+    ensure_imu(user, python)
     as_user(
         python,
         "-c",
-        "import gpiod; from lerobot_robot_sourccey.robots.sourccey.sourccey_host import Sourccey, sourccey_pb2, TelemetryMonitor; from lerobot_robot_sourccey.robots.sourccey.host_runtime import run_session, hardware_lock; from lerobot_robot_sourccey.robots.sourccey.host_control import CommandSession, RelayMailbox; from lerobot_robot_sourccey.robots.sourccey.servo_health import ServoProbe; assert 'expires_at_unix_ms' in sourccey_pb2.SourcceyRobotAction.DESCRIPTOR.fields_by_name and 'telemetry_json' in sourccey_pb2.SourcceyRobotState.DESCRIPTOR.fields_by_name",
+        "from lerobot_robot_sourccey.robots.sourccey.sourccey_host import Sourccey, sourccey_pb2, TelemetryMonitor; from lerobot_robot_sourccey.robots.sourccey.host_runtime import run_session, hardware_lock; from lerobot_robot_sourccey.robots.sourccey.host_control import CommandSession, RelayMailbox; from lerobot_robot_sourccey.robots.sourccey.servo_health import ServoProbe; assert 'expires_at_unix_ms' in sourccey_pb2.SourcceyRobotAction.DESCRIPTOR.fields_by_name and 'telemetry_json' in sourccey_pb2.SourcceyRobotState.DESCRIPTOR.fields_by_name",
     )
     as_user("touch", env / ".installed")
     groups = [
@@ -262,8 +370,7 @@ def install(user):
     observation_profile = Path("/etc/sourccey-kiosk/observations.json")
     if not observation_profile.exists():
         install_file(observation_profile, '{"enabled": true}\n')
-    audio_profile = Path("/etc/sourccey-kiosk/events.json")
-    configure_audio(audio_profile, home)
+    setup_audio(user, home)
     install_file("/etc/sourccey-kiosk/runtime.json", pins)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "sourccey-host.service"], check=True)
@@ -274,7 +381,15 @@ def install(user):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--find-uv"]:
+    if sys.argv[1:] == ["--audio-defaults"]:
+        if os.geteuid() == 0:
+            raise SystemExit("Set audio preferences as the kiosk account.")
+        os.umask(0o077)
+        seed_audio_preferences(
+            json.loads(Path("/etc/sourccey-kiosk/events.json").read_text()),
+            Path(pwd.getpwuid(os.getuid()).pw_dir),
+        )
+    elif sys.argv[1:] == ["--find-uv"]:
         if os.geteuid() == 0:
             raise SystemExit("Resolve uv as the kiosk account.")
         print(find_uv(Path.home()))

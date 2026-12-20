@@ -131,9 +131,9 @@ impl Backlight {
         for (name, original) in &saved {
             let path = self.root.join(name);
             if let Ok(max) = number(&path.join("max_brightness")) {
-                // Never brighten a screen already below 5%, or turn it fully off.
+                // Never brighten a screen already below 3%, or turn it fully off.
                 let target =
-                    ((*original).min(((u64::from(max) * 5 + 50) / 100).max(1) as u32)).max(1);
+                    ((*original).min(((u64::from(max) * 3 + 50) / 100).max(1) as u32)).max(1);
                 if fs::write(path.join("brightness"), target.to_string()).is_ok() {
                     changed += 1;
                 }
@@ -215,7 +215,7 @@ mod tests {
     fn dim_restore_and_restart_preserve_original_brightness() {
         let (root, display) = fixture();
         assert_eq!(display.dim().unwrap()["hardware_dimmed"], true);
-        assert_eq!(number(&display.root.join("panel/brightness")).unwrap(), 13);
+        assert_eq!(number(&display.root.join("panel/brightness")).unwrap(), 8);
         display.dim().unwrap(); // A repeated request cannot overwrite the original.
         let restarted = Backlight {
             root: display.root.clone(),
@@ -258,7 +258,7 @@ mod tests {
         fs::remove_file(display.root.join("panel/brightness")).unwrap();
         assert!(display.restore().is_err());
         assert_eq!(display.saved().unwrap()["panel"], 180);
-        fs::write(display.root.join("panel/brightness"), "13").unwrap();
+        fs::write(display.root.join("panel/brightness"), "8").unwrap();
         display.restore().unwrap();
         assert_eq!(number(&display.root.join("panel/brightness")).unwrap(), 180);
         fs::remove_dir_all(root).unwrap();

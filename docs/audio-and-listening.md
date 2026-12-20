@@ -10,7 +10,10 @@ existing maintenance screen.
 
 Home lists Microphone and Speakers separately. Device presence comes from ALSA
 capture/playback enumeration, independently of software permission. A connected
-but disabled audio direction has a yellow indicator linking directly to Audio.
+but disabled audio direction has a yellow indicator. Tap the device on Home
+to see connection, switch, current activity, errors and available speaker volume.
+Open Audio settings from the dialog to change a switch. Viewing details never
+starts playback or capture.
 An unavailable event service never becomes a fabricated enabled/disabled state.
 Presence alone does not verify audible speech or speaker output.
 
@@ -35,28 +38,28 @@ That adapter talks to the existing event owner on loopback 5557. It neither
 opens an audio device nor launches a second host. Its network waits run outside
 the motor/control supervisor lock.
 
-No live robot install, restart, microphone recording or physical sound test was
-performed while implementing these changes. Before commissioning, inspect for
+Before commissioning, inspect for
 active motion/capture, arrange a safe maintenance window, and request a specific
 test phrase from the person who will speak.
 
 ## Trusted device configuration and persistence
 
 `/etc/sourccey-kiosk/events.json` remains the root-managed device/policy profile.
-Existing profiles are preserved. Relevant example fields (replace card IDs and
-mixer control with inspected values; these are examples, not detected devices):
+Full setup and runtime repair use the unique USB adapter with ID `0c76:1203`
+for both directions. They read the card name from ALSA and migrate the original
+default or speaker-only profile. Custom routes and permissions are preserved.
+For a card named `Device` the resulting profile includes these fields.
 
 ```json
 {
   "enabled": true,
   "profile_id": "default",
-  "speaker_devices": { "speaker": "plughw:CARD=Speaker,DEV=0" },
-  "microphone_devices": { "microphone": "plughw:CARD=Microphone,DEV=0" },
+  "speaker_devices": { "speaker": "plughw:CARD=Device,DEV=0" },
+  "microphone_devices": { "microphone": "plughw:CARD=Device,DEV=0" },
   "playback_allowed": true,
   "microphone_allowed": true,
-  "volume_device_id": "speaker",
-  "mixer_card": "Speaker",
-  "mixer_control": "PCM",
+  "mixer_card": "Device",
+  "mixer_control": "Speaker",
   "ledger_path": "/home/robot/.cache/sourccey/events.sqlite",
   "recording_root": "/home/robot/.cache/sourccey/audio"
 }
@@ -68,15 +71,18 @@ when exactly one PCM exists for that direction; multiple devices require an
 explicit trusted mapping. Numeric card mappings are accepted for compatibility,
 but stable names avoid USB enumeration changes. Discovery does not open a PCM.
 
-Configure a **playback** volume control on the chosen speaker card. No mixer is
-selected automatically. Capture-only controls, absent mixers, different channel
+The standard USB adapter uses the Speaker playback mixer. For other hardware,
+configure a **playback** volume control on the chosen speaker card. Capture-only controls, absent mixers, different channel
 volumes and failed readbacks report unavailable/errors. `amixer sget` verifies
 Playback capability before any `sset`; volume writes are followed by another
 `sget`, and the kiosk shows that actual, potentially quantized value. Microphone
 gain, boost and sidetone are never changed. Click Apply volume to commit the
 slider's preview value.
 
-Fresh installations start with both software switches **off**. Explicit local
+Fresh installations enable both switches when allowed by the default profile.
+Full setup and runtime repair fill in missing preferences only. They preserve a
+previously saved off switch. Enabling the microphone allows authorized recording
+requests and does not start recording. Explicit local
 or remote preferences are persisted in the existing ledger's
 `audio_preferences` table. Restored preferences are intersected with trusted
 host permissions. Volume readback is saved privately under

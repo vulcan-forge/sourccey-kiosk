@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 from progress import Progress
+from runtime_setup import ensure_imu, setup_audio
 from updater import (
     UpdateError,
     Updater,
@@ -92,21 +93,25 @@ def main() -> None:
             raise
 
 
-def commission_battery(user, progress):
-    if not Path("/dev/i2c-1").exists():
-        print("Battery setup deferred. Enable I2C and rerun full setup after reboot.")
-        return
+def installed_python():
     # Use the installed release's interpreter, always as its unprivileged owner.
     unit = Path("/etc/systemd/system/sourccey-host.service.d/account.conf")
     match = re.search(r"^Environment=KIOSK_PYTHON=(/[^\s]+)$", unit.read_text(), re.M)
     if not match:
         raise ValueError("Cannot identify the installed robot interpreter.")
+    return match[1]
+
+
+def commission_battery(user, progress):
+    if not Path("/dev/i2c-1").exists():
+        print("Battery setup deferred. Enable I2C and rerun full setup after reboot.")
+        return
     progress.set(
         "repairing_runtime",
         "Checking the GoldenMate battery gauge. Keep power connected.",
     )
     subprocess.run(
-        ["runuser", "-u", user, "--", match[1], "-I", "-", "--commission"],
+        ["runuser", "-u", user, "--", installed_python(), "-I", "-", "--commission"],
         input=Path(__file__).with_name("battery_setup.py").read_bytes(),
         cwd="/",
         check=True,
@@ -245,6 +250,11 @@ def install(args):
             ],
             check=True,
         )
+        # Check even when installing an older package without the Pi driver pin.
+        ensure_imu(args.kiosk_user, installed_python())
+        # Older signed packages created generic ALSA defaults. Apply the same
+        # idempotent migration as new packages, without replacing custom routes.
+        setup_audio(args.kiosk_user, Path(pwd.getpwnam(args.kiosk_user).pw_dir))
     trusted.parent.mkdir(mode=0o755, exist_ok=True)
     trusted.parent.chmod(0o755)
     shutil.copyfile(args.public_key, trusted)

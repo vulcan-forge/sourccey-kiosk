@@ -93,7 +93,9 @@ def main():
                 isinstance(voltage, (int, float))
                 and 6 <= voltage <= 18
                 and battery.get("chem_id") == 0x4203
-                and battery.get("max_error") != 100
+                and isinstance(battery.get("max_error"), (int, float))
+                and 0 <= battery["max_error"] < 90
+                and battery.get("healthy") is not False
                 and not battery.get("error"),
                 f"Pack voltage {voltage} V, chemistry {chem_label} "
                 f"(expected 0x4203), max error {battery.get('max_error')}%",

@@ -204,10 +204,10 @@ Observations carry real `robot.status.v1` JSON and the existing binary
 keyboard mapper and slew. Events carry bounded requests/results to the host's
 existing event service; the WebSocket bridge never opens motor devices.
 
-Full setup creates `/etc/sourccey-kiosk/events.json` only if absent. It maps the
+Full setup creates or migrates the default `/etc/sourccey-kiosk/events.json` profile. It maps the
 default ALSA speaker/microphone, recording directory and persistent request
-ledger. Fresh playback and microphone software switches start disabled; enable them
-explicitly in Settings → Audio. Runtime 0.2.18 adds persisted independent
+ledger. New installs default to playback and microphone enabled when permitted.
+Use Settings > Audio to change either preference. Runtime 0.2.18 adds persisted independent
 preferences, actual speaker volume and continuous microphone capture; see
 [audio and listening integration](audio-and-listening.md) for its rollout instructions,
 wire contract and commissioning requirements. Existing trusted profiles are preserved. Events are independent of motor ownership in viewing mode. Tune the trusted profile for production audio devices.

@@ -99,7 +99,8 @@ def report(data):
         not isinstance(voltage, (float, int))
         or not 6 <= voltage <= 18
         or chem != LEARNED[0]
-        or data.get("max_error") == 100
+        or not isinstance(data.get("max_error"), (int, float))
+        or not 0 <= data["max_error"] < 90
         or data.get("healthy") is False
     ):
         print("Unreliable charge estimate. Check the pack voltage and gauge profile.")

@@ -12,7 +12,6 @@ type PowerReply = {
 export function IdleScreen() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [idle, show] = useState(false);
-  const [message, report] = useState("");
   const [waking, wait] = useState(false);
 
   useEffect(() => {
@@ -52,20 +51,12 @@ export function IdleScreen() {
       window.dispatchEvent(new Event("sourccey:screen-idle"));
       window.dispatchEvent(new Event("sourccey:keyboard-close"));
       show(true);
-      report("");
       void power(true)
         .then((reply) => {
-          if (live && asleep)
-            report(
-              reply.hardware_dimmed
-                ? ""
-                : "Hardware dimming unavailable. Screen cover only.",
-            );
+          if (live && asleep && !reply.hardware_dimmed)
+            console.warn("Hardware dimming unavailable. Screen cover only.");
         })
-        .catch(() => {
-          if (live && asleep)
-            report("Hardware dimming unavailable. Screen cover only.");
-        });
+        .catch((error) => console.warn("Could not dim the backlight.", error));
     }
     async function wake() {
       if (busy) return;
@@ -79,10 +70,9 @@ export function IdleScreen() {
         asleep = false;
         delete document.documentElement.dataset.screenIdle;
         show(false);
-        report("");
         arm();
-      } catch {
-        if (live) report("Could not restore brightness. Touch to retry.");
+      } catch (error) {
+        console.warn("Could not restore brightness. Touch to retry.", error);
       } finally {
         busy = false;
         if (live) wait(false);
@@ -180,8 +170,7 @@ export function IdleScreen() {
       onCancel={(event) => event.preventDefault()}
     >
       <button type="button" disabled={waking}>
-        <span>{waking ? "Waking screen…" : "Touch to wake"}</span>
-        <small>{message || "The robot services remain available."}</small>
+        <span>Touch to wake</span>
       </button>
     </dialog>
   ) : null;

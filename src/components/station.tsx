@@ -328,13 +328,127 @@ export function SystemDialog({
     </Modal>
   );
 }
+type HardwareDevice = ReturnType<typeof hardwareConnections>[number];
+
+function HardwareInfo({
+  device,
+  audio,
+  close,
+}: {
+  device: HardwareDevice;
+  audio?: AudioState;
+  close: () => void;
+}) {
+  const { name, connected, icon } = device;
+  const mic = icon === "microphone";
+  const sound = mic || icon === "speaker";
+  const enabled = mic ? audio?.microphone_enabled : audio?.playback_enabled;
+  const allowed = mic ? audio?.microphone_allowed : audio?.playback_allowed;
+  const error = mic
+    ? audio?.microphone_error || audio?.listening?.error
+    : audio?.speaker_error;
+  const active = mic ? audio?.capturing : audio?.playing;
+  const status =
+    connected === undefined
+      ? "Not checked"
+      : connected
+        ? "Connected"
+        : icon === "chip"
+          ? "No sensor data"
+          : "Unavailable";
+  let explanation =
+    connected === undefined
+      ? "Waiting for a fresh reading from the robot host."
+      : connected
+        ? "The host is receiving fresh readings."
+        : "Check the device connection and refresh the hardware list.";
+  if (sound) {
+    if (error) explanation = error;
+    else if (!audio || !audio.executor_available || audio.execution_fenced)
+      explanation =
+        "The host audio service is unavailable. Check the host and refresh Audio settings.";
+    else if (allowed === false)
+      explanation = "The robot audio profile blocks this device.";
+    else if (connected === false)
+      explanation =
+        "Check the USB connection and the device selected in the robot audio profile.";
+    else if (connected && enabled === false)
+      explanation = mic
+        ? "Yellow means the microphone is connected but switched off. Turn it on in Audio settings to allow recording."
+        : "Yellow means the speakers are connected but switched off. Turn them on in Audio settings to allow playback.";
+    else if (connected && enabled)
+      explanation = mic
+        ? "The microphone is enabled. Recording starts separately."
+        : "Playback is enabled. Check the volume if you cannot hear sound.";
+  } else if (icon === "chip") {
+    explanation =
+      connected === true
+        ? "The host is receiving motion and orientation sensor readings."
+        : connected === false
+          ? "The host has no healthy motion sensor reading. Check the Pi IMU drivers (gpiod and Blinka), then the I2C connection."
+          : "Waiting for motion sensor readings from the observation host.";
+  }
+  return (
+    <Modal title={name} close={close} className="system-modal">
+      <p className="dialog-description">{explanation}</p>
+      <dl className="system-readings">
+        <div className="row">
+          <dt>Connection</dt>
+          <dd>{status}</dd>
+        </div>
+        {sound && (
+          <>
+            <div className="row">
+              <dt>{mic ? "Microphone" : "Playback"} switch</dt>
+              <dd>
+                {enabled === undefined ? "Unknown" : enabled ? "On" : "Off"}
+              </dd>
+            </div>
+            <div className="row">
+              <dt>Activity</dt>
+              <dd>
+                {active === undefined
+                  ? "Unknown"
+                  : active
+                    ? mic
+                      ? "Recording"
+                      : "Playing"
+                    : "Idle"}
+              </dd>
+            </div>
+            {!mic &&
+              audio?.volume_supported &&
+              audio.volume_percent != null && (
+                <div className="row">
+                  <dt>Volume</dt>
+                  <dd>{audio.volume_percent}%</dd>
+                </div>
+              )}
+          </>
+        )}
+      </dl>
+      {sound && (
+        <Link
+          className="action primary hardware-settings-link"
+          href="/settings/audio/"
+          prefetch={false}
+        >
+          Open Audio settings <Icon name="arrow" />
+        </Link>
+      )}
+    </Modal>
+  );
+}
+
 export function Overview() {
   const audio = usePoll<AudioState>("audioStatus", 1500);
   const state = usePoll<State>("status", 1000),
     sys = usePoll<System>("system", 10000),
     [detail, open] = useState<Detail>();
   const battery = batteryFor(state);
+  const [selected, select] = useState<string>();
   const devices = hardwareConnections(state, sys, audio),
+    current = devices.find((device) => device.name === selected),
     connected = devices.filter((device) => device.connected === true).length;
   return (
     <>
@@ -467,11 +581,17 @@ export function Overview() {
                 </strong>
               );
               return (
-                <div
+                <button
+                  type="button"
                   className="hardware-connection"
+                  aria-haspopup="dialog"
+                  data-audio={isAudio}
                   key={name}
                   data-connected={
                     connected === undefined ? "unknown" : String(connected)
+                  }
+                  onClick={() =>
+                    icon === "battery" ? open("battery") : select(name)
                   }
                 >
                   {icon === "battery" ? (
@@ -483,29 +603,23 @@ export function Overview() {
                     <Icon className="hardware-device-icon" name={icon} />
                   )}
                   <span className="hardware-device-name">{name}</span>
-                  {isAudio ? (
-                    <Link
-                      className="hardware-audio-setting"
-                      href="/settings/audio/"
-                      prefetch={false}
-                      aria-label={`${name}${issue ? (name === "Speakers" ? " need setup" : " needs setup") : disabled ? " connected but disabled" : ""}. Open Audio settings`}
-                    >
-                      {indicator}
-                    </Link>
-                  ) : (
-                    indicator
-                  )}
-                </div>
+                  {indicator}
+                </button>
               );
             })}
           </div>
-          {state?.sample.imu === false && (
-            <p className="hardware-note">
-              IMU readings unavailable. Check the IMU driver and I2C connection.
-            </p>
-          )}
+          <p className="hardware-note">
+            Tap a device for details. Yellow means connected but off.
+          </p>
         </details>
       </section>
+      {current && (
+        <HardwareInfo
+          device={current}
+          audio={audio}
+          close={() => select(undefined)}
+        />
+      )}
       {detail && (
         <SystemDialog
           detail={detail}

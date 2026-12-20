@@ -104,7 +104,7 @@ reconnect without movement resuming. Test with all cameras streaming. Measure
 cold boot and input-to-motor-write timing; the workstation test results do not
 establish Pi timings.
 
-After three idle minutes, verify physical backlight dimming to about 5%, original
+After three idle minutes, verify physical backlight dimming to about 3%, original
 brightness restoration, first-touch consumption and UI crash/restart recovery.
 Verify that unattended latched touchscreen movement stops, while remote services
 remain available.

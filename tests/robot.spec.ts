@@ -881,7 +881,7 @@ test("physically held controls count as activity and release restarts the idle t
   ).toBeVisible();
 });
 
-test("idle cover sits above existing dialogs and reports unsupported backlight control", async ({
+test("idle cover sits above existing dialogs and shows only the wake prompt without backlight control", async ({
   page,
 }) => {
   await page.addInitScript(() =>
@@ -899,9 +899,9 @@ test("idle cover sits above existing dialogs and reports unsupported backlight c
   await expect(
     page.getByRole("dialog", { name: "Screen resting" }),
   ).toBeVisible();
-  await expect(
-    page.getByText("Hardware dimming unavailable. Screen cover only."),
-  ).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Screen resting" })).toHaveText(
+    "Touch to wake",
+  );
   await page
     .getByRole("button", { name: "Touch to wake", exact: false })
     .click();
@@ -967,7 +967,12 @@ test("a slow dim request is restored in order before exposing robot controls", a
   await page
     .getByRole("button", { name: "Touch to wake", exact: false })
     .click();
-  await expect(page.getByText("Waking screen…", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Touch to wake", exact: true }),
+  ).toBeDisabled();
+  await expect(page.getByRole("dialog", { name: "Screen resting" })).toHaveText(
+    "Touch to wake",
+  );
   expect(
     await page.evaluate(() =>
       (Reflect.get(window, "actions") as { op: string; idle: boolean }[])
@@ -1164,20 +1169,20 @@ test("home shows independent yellow disabled audio indicators that open Audio", 
   await page.goto("/");
   await page.locator(".hardware-summary").click();
   for (const name of ["Microphone", "Speakers"]) {
-    const link = page.getByRole("link", {
-      name: `${name} connected but disabled. Open Audio settings`,
-    });
-    await expect(link).toBeVisible();
-    await expect(link.locator(".connection-dot")).toHaveCSS(
+    const button = page.getByRole("button", { name: name + " Off" });
+    await expect(button.locator(".connection-dot")).toHaveCSS(
       "background-color",
       "rgb(250, 204, 21)",
     );
+    await button.click();
+    const dialog = page.getByRole("dialog", { name, exact: true });
+    await expect(dialog).toContainText("connected but switched off");
+    await expect(dialog).toContainText("Idle");
+    if (name === "Speakers") await expect(dialog).toContainText("50%");
+    await dialog.getByRole("button", { name: "Close dialog" }).click();
   }
-  await page
-    .getByRole("link", {
-      name: "Microphone connected but disabled. Open Audio settings",
-    })
-    .click();
+  await page.getByRole("button", { name: "Microphone Off" }).click();
+  await page.getByRole("link", { name: "Open Audio settings" }).click();
   await expect(page).toHaveURL(/\/settings\/audio\//);
   await expect(
     page.getByRole("switch", { name: "Microphone enabled" }),
@@ -1298,6 +1303,7 @@ test("battery follows live charge and rejects uncommissioned gauge readings", as
     for (const item of [tile, header]) {
       await expect(item).toContainText(soc + "%");
       await expect(item).toContainText("Charging");
+      await expect(item.locator("svg").first().locator("path")).toHaveCount(1);
       await expect(item.locator("svg").first()).toHaveCSS("color", color);
       await expect(item.locator("rect").last()).toHaveAttribute(
         "width",
@@ -1348,8 +1354,121 @@ test("home distinguishes an ambiguous speaker from a switched off mic", async ({
   await page.goto("/");
   await page.locator(".hardware-summary").click();
   await expect(
-    page.getByRole("link", { name: /Microphone connected but disabled/ }),
+    page.getByRole("button", { name: "Microphone Off" }),
   ).toContainText("Off");
-  await page.getByRole("link", { name: /Speakers need setup/ }).click();
+  await page.getByRole("button", { name: "Speakers Check setup" }).click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "Select a stable ALSA device",
+  );
+  await page.getByRole("link", { name: "Open Audio settings" }).click();
   await expect(page.getByText(/Multiple audio outputs/)).toBeVisible();
+});
+
+test("IMU details stay current without sending control commands", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, { hardwareSample: { imu: false } }),
+  );
+  await page.goto("/");
+  await page.locator(".hardware-summary").click();
+  await page.getByRole("button", { name: "IMU No data" }).click();
+  const dialog = page.getByRole("dialog", { name: "IMU" });
+  await expect(dialog).toContainText("gpiod");
+  await page.evaluate(
+    () => Object.assign(window, { hardwareSample: { imu: true } }) && true,
+  );
+  await expect(dialog).toContainText("Connected");
+  await expect(dialog).not.toContainText("gpiod");
+  expect(
+    await page.evaluate(() =>
+      (Reflect.get(window, "actions") as { op: string }[]).filter((a) =>
+        ["remote", "drive", "audioDirection"].includes(a.op),
+      ),
+    ),
+  ).toEqual([]);
+});
+
+test("battery faults override a full gauge and audio is green only when connected and enabled", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      hardwareDevices: { audio: true, microphone: true },
+      audioState: {
+        speaker_connected: true,
+        microphone_connected: true,
+        playback_enabled: true,
+        microphone_enabled: true,
+        playback_allowed: true,
+        microphone_allowed: true,
+        executor_available: true,
+      },
+      hardwareSample: {
+        battery: {
+          voltage: 13.85,
+          state_of_charge: 100,
+          chem_id: 16899,
+          current_a: 0.2,
+          max_error: 90,
+        },
+      },
+    }),
+  );
+  await page.goto("/");
+  await page.locator(".hardware-summary").click();
+  const row = (name: string) =>
+    page
+      .locator(".hardware-connection")
+      .filter({ has: page.getByText(name, { exact: true }) });
+  for (const name of ["Speakers", "Microphone"]) {
+    await expect(row(name).locator(".connection-dot")).toHaveCSS(
+      "background-color",
+      "rgb(52, 211, 153)",
+    );
+  }
+  const tile = page.getByRole("button", { name: "Open battery details" });
+  await expect(tile).toContainText("Check gauge");
+  await expect(tile).not.toContainText("Charging");
+  await expect(row("Battery").locator(".connection-dot")).toHaveCSS(
+    "background-color",
+    "rgb(248, 113, 113)",
+  );
+  for (const item of [
+    tile,
+    row("Battery"),
+    page.getByRole("button", { name: "Battery information" }),
+  ]) {
+    await expect(item.locator("svg").first()).toHaveCSS(
+      "color",
+      "rgb(248, 113, 113)",
+    );
+  }
+  await page.evaluate(
+    () => Object.assign(window, { hardwareSample: { battery: null } }) && true,
+  );
+  await expect(row("Battery")).toContainText("Not connected");
+  await expect(tile.locator("svg").first()).toHaveCSS(
+    "color",
+    "rgb(248, 113, 113)",
+  );
+  await page.evaluate(
+    () =>
+      Object.assign(window, {
+        hardwareSample: {
+          battery: {
+            voltage: 13.85,
+            state_of_charge: 100,
+            chem_id: 16899,
+            current_a: -0.02,
+            max_error: 1,
+          },
+        },
+      }) && true,
+  );
+  await expect(tile).toContainText("100%");
+  await expect(row("Battery").locator(".connection-dot")).toHaveCSS(
+    "background-color",
+    "rgb(52, 211, 153)",
+  );
 });

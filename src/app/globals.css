@@ -372,6 +372,8 @@ button[aria-pressed="true"] {
   border-top: 1px solid var(--color-line);
 }
 .hardware-connection {
+  margin: 0;
+  text-align: left;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1227,11 +1229,6 @@ details[open] > .hardware-summary > span:before {
   font-size: 28px;
   font-weight: 500;
 }
-.idle-screen small {
-  font-size: 13px;
-  color: var(--color-subtle);
-}
-
 .idle-screen button:focus-visible {
   outline: none;
 }
@@ -1876,14 +1873,12 @@ details[open] > .hardware-summary > span:before {
   line-height: 1.7;
   padding: 0 6px;
 }
-.hardware-audio-setting {
-  display: flex;
+.hardware-settings-link {
+  margin: 16px 0 0;
+  display: inline-flex;
   align-items: center;
-  min-width: 44px;
-  min-height: 44px;
-  justify-content: flex-end;
+  gap: 8px;
   text-decoration: none;
-  border-radius: 8px;
 }
 .hardware-connection strong[data-disabled="true"] {
   color: #facc15;
@@ -2116,7 +2111,7 @@ body:has(.keyboard) .settings-workspace {
   font-size: 12px;
   color: var(--color-muted);
 }
-.hardware-audio-setting .connection-status-text {
+.hardware-connection[data-audio="true"] .connection-status-text {
   position: static;
   width: auto;
   height: auto;

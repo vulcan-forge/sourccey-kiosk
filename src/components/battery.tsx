@@ -29,9 +29,12 @@ export function batteryView(sample?: Battery | null) {
   // Broad plausibility bounds for the 4S pack, not charging or cutoff limits.
   const badVoltage = finite(b?.voltage) && (b.voltage < 6 || b.voltage > 18);
   const uncertain =
+    (!!sample && !b) ||
+    (!!b && !finite(b.voltage)) ||
     badVoltage ||
     (finite(b?.chem_id) && b.chem_id !== 0x4203) ||
-    (finite(b?.max_error) && b.max_error >= 100);
+    (b?.max_error != null &&
+      (!finite(b.max_error) || b.max_error < 0 || b.max_error >= 90));
   const voltage = !badVoltage && finite(b?.voltage) ? b.voltage : null;
   const valid = voltage !== null && !uncertain;
   const soc = b?.state_of_charge;
@@ -40,7 +43,7 @@ export function batteryView(sample?: Battery | null) {
   const full = b?.max_capacity_ah;
   const left = b?.remaining_capacity_ah;
   const capacity = valid && finite(full) && full >= 1 ? full : null;
-  const current = voltage !== null && finite(b?.current_a) ? b.current_a : null;
+  const current = valid && finite(b?.current_a) ? b.current_a : null;
   const charging = current !== null && current > 0;
   const level = percent === null ? "Unavailable" : percent + "%";
   const status =
@@ -63,11 +66,15 @@ export function batteryView(sample?: Battery | null) {
     level,
     charging,
     uncertain,
-    note: uncertain
-      ? "Unreliable gauge readings. Check pack voltage and gauge setup."
-      : !b
-        ? "Waiting for fresh battery readings."
-        : "Charging status is based on battery current.",
+    fault: uncertain || sample === null,
+    note:
+      sample === null
+        ? "No battery reading. Check the gauge connection and the I2C bus."
+        : uncertain
+          ? "Gauge readings are unreliable. Check the pack voltage and gauge setup. Charging cannot be confirmed from the cable alone."
+          : !b
+            ? "Waiting for fresh battery readings."
+            : "The lightning bolt appears when current flows into the battery. A plugged-in charger can be idle.",
     readings: {
       "Battery Life": level,
       "Charge status": status,
@@ -101,8 +108,9 @@ export function BatteryIcon({
   className?: string;
 }) {
   const { percent, charging } = view;
-  const color =
-    percent === null
+  const color = view.fault
+    ? "#f87171"
+    : percent === null
       ? "var(--color-muted)"
       : percent <= 15
         ? "#f87171"

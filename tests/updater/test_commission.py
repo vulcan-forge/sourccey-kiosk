@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -129,6 +130,16 @@ class Commission(unittest.TestCase):
         self.assertEqual(
             profile["speaker_devices"]["speaker"], "plughw:CARD=Device,DEV=0"
         )
+        self.assertEqual(
+            profile["microphone_devices"], {"microphone": "plughw:CARD=Device,DEV=0"}
+        )
+        profile["microphone_devices"] = {"microphone": "default"}
+        path.write_text(json.dumps(profile))
+        runtime_setup.configure_audio(path, self.root, self.root)
+        self.assertEqual(
+            json.loads(path.read_text())["microphone_devices"]["microphone"],
+            "plughw:CARD=Device,DEV=0",
+        )
         self.assertEqual(profile["mixer_control"], "Speaker")
         path.write_text('{"enabled":false}')
         runtime_setup.configure_audio(path, self.root, self.root)
@@ -211,3 +222,85 @@ class Commission(unittest.TestCase):
         calls = self.flash.run_flashstream_file.call_args_list
         self.assertEqual([c.kwargs["dry_run"] for c in calls], [True, False])
         self.assertTrue(all(c.kwargs["fs_file"] == firmware for c in calls))
+
+    def test_audio_mapping_uses_unique_matching_adapter(self):
+        path = self.root / "events.json"
+        for number, usb in [(0, "0c76:1203"), (1, "0c76:1203"), (2, "1234:abcd")]:
+            card = self.root / f"card{number}"
+            card.mkdir()
+            (card / "usbid").write_text(usb)
+            (card / "id").write_text(f"Device_{number}")
+        runtime_setup.configure_audio(path, self.root, self.root)
+        self.assertEqual(
+            json.loads(path.read_text())["speaker_devices"]["speaker"], "default"
+        )
+        (self.root / "card0/usbid").unlink()
+        runtime_setup.configure_audio(path, self.root, self.root)
+        profile = json.loads(path.read_text())
+        self.assertEqual(profile["mixer_card"], "Device_1")
+        self.assertEqual(
+            profile["microphone_devices"]["microphone"], "plughw:CARD=Device_1,DEV=0"
+        )
+
+    def test_cached_imu_probe_repairs_as_login_and_rechecks(self):
+        with (
+            patch.object(
+                runtime_setup.subprocess,
+                "run",
+                side_effect=[Mock(returncode=1), Mock(), Mock(), Mock()],
+            ) as run,
+            patch.object(
+                runtime_setup.subprocess, "check_output", return_value="/home/pi/uv"
+            ),
+        ):
+            runtime_setup.ensure_imu("pi", "/venv/bin/python")
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(commands[0], commands[2])
+        self.assertIn("import gpiod, board", commands[0][-1])
+        self.assertIn("gpiod==2.3.0", commands[1])
+        self.assertTrue(
+            all(cmd[:4] == ["runuser", "-u", "pi", "--"] for cmd in commands)
+        )
+        self.assertIn("check", commands[3])
+
+    def test_healthy_imu_requires_no_package_install(self):
+        with patch.object(
+            runtime_setup.subprocess, "run", return_value=Mock(returncode=0)
+        ) as run:
+            runtime_setup.ensure_imu("pi", "/venv/bin/python")
+        run.assert_called_once()
+        self.assertEqual(
+            run.call_args.kwargs["stdin"], runtime_setup.subprocess.DEVNULL
+        )
+
+    def test_default_audio_enabled_but_reinstall_preserves_switches(self):
+        path = self.root / "events.json"
+        runtime_setup.configure_audio(path, self.root, self.root)
+        profile = json.loads(path.read_text())
+        runtime_setup.seed_audio_preferences(profile, self.root)
+        db = sqlite3.connect(profile["ledger_path"])
+        self.addCleanup(db.close)
+        query = "SELECT direction, enabled FROM audio_preferences"
+        self.assertEqual(dict(db.execute(query)), {"microphone": 1, "playback": 1})
+        with db:
+            db.execute(
+                "UPDATE audio_preferences SET enabled=0 WHERE direction='microphone'"
+            )
+        runtime_setup.seed_audio_preferences(profile, self.root)
+        self.assertEqual(dict(db.execute(query)), {"microphone": 0, "playback": 1})
+
+    def test_audio_defaults_respect_profile_restrictions(self):
+        path = self.root / "events.json"
+        runtime_setup.configure_audio(path, self.root, self.root)
+        profile = json.loads(path.read_text())
+        runtime_setup.seed_audio_preferences(dict(profile, enabled=False), self.root)
+        self.assertFalse(Path(profile["ledger_path"]).exists())
+        runtime_setup.seed_audio_preferences(
+            dict(profile, microphone_allowed=False), self.root
+        )
+        db = sqlite3.connect(profile["ledger_path"])
+        self.addCleanup(db.close)
+        self.assertEqual(
+            list(db.execute("SELECT direction, enabled FROM audio_preferences")),
+            [("playback", 1)],
+        )

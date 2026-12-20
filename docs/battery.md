@@ -9,7 +9,9 @@ Run them from the kiosk repository. Use the standard GoldenMate 12.8 V 10 Ah
 Run `python3 setup/battery.py status` for the latest host sample. This is also
 the default command. It does not start a second gauge reader. The JSON contains
 raw values, including suspect readings. Check the warning below the sample
-before relying on the charge estimate.
+before relying on the charge estimate. A MaxError of 90% or more triggers a red
+warning and suppresses the charge estimate. A high error alone never triggers a
+reflash. The reported capacity is a gauge estimate, not a measured pack rating.
 
 ## Read the gauge directly
 

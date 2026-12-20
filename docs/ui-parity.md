@@ -73,7 +73,7 @@ physical Pi boot timings.
 
 After three minutes without touchscreen, mouse or keyboard activity, a top-layer
 **Touch to wake** cover dims writable Linux display backlights to approximately
-5% of their hardware range. A physically held control counts as activity; an
+3% of their hardware range. A physically held control counts as activity; an
 unattended tap-latched drive is released before the cover appears. The complete
 wake gesture is consumed, including held keyboard repeats. Waking never sends a
 robot action. Remote robot services keep running independently of the screen.
@@ -83,6 +83,6 @@ file before dimming. It restores that value on wake, page reload, normal exit or
 the user service's stop/crash recovery hook. Brightness requests are serialized
 to prevent a delayed dim operation from running after wake. The signed package
 installs a backlight-only udev rule, and full setup adds the kiosk account to
-`video`. Displays without writable backlight controls use the visual cover and
-explicitly report that hardware dimming is unavailable. A dark cover on its own
+`video`. Displays without writable backlight controls show only the wake prompt.
+Dimming failures are logged to the console. A dark cover on its own
 does not establish backlight power savings.
