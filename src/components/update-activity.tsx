@@ -1,11 +1,32 @@
 "use client";
+import { Icon } from "./icon";
 import Link from "next/link";
-import { useEffect } from "react";
+import { createContext, useContext, useEffect, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useUpdateStatus } from "./use-update-status";
 import { busyStates, stageLabels } from "./update-state";
-export function UpdateActivity() {
-  const { status } = useUpdateStatus(true, 2000);
+
+const UpdateReady = createContext(false);
+
+export function HomeUpdateLink() {
+  const ready = useContext(UpdateReady);
+  if (!ready) return null;
+  return (
+    <Link href="/setup/" prefetch={false} className="home-update">
+      <Icon name="refresh" width={16} height={16} />
+      Update ready
+      <Icon name="arrow" width={14} height={14} />
+    </Link>
+  );
+}
+
+export function UpdateActivity({ children }: { children: ReactNode }) {
+  const { status, error } = useUpdateStatus(true, 2000);
+  const ready =
+    !error &&
+    !status.development &&
+    !!status.configured &&
+    status.state === "ready";
   const pathname = usePathname();
   const working = busyStates.has(status.state);
   useEffect(() => {
@@ -15,7 +36,8 @@ export function UpdateActivity() {
     };
   }, [working]);
   return (
-    <>
+    <UpdateReady value={ready}>
+      {children}
       {status.development && (
         <span
           className="development-indicator"
@@ -34,6 +56,6 @@ export function UpdateActivity() {
           </span>
         </Link>
       )}
-    </>
+    </UpdateReady>
   );
 }

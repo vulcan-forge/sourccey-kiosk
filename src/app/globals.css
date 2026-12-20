@@ -225,6 +225,30 @@ small,
   gap: 16px;
   margin-bottom: 16px;
 }
+.home-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid #fb923c59;
+  border-radius: 24px;
+  background: #fb923c14;
+  color: var(--color-accent-soft);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.home-update:hover,
+.home-update:active {
+  background: #fb923c29;
+}
+@media (max-width: 540px) {
+  .welcome-heading {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}
 .welcome-heading h1 {
   font-size: 24px;
 }

@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { BatteryIcon, batteryView, type Battery } from "./battery";
 import { Icon } from "./icon";
+import { HomeUpdateLink } from "./update-activity";
 import { Modal } from "./modal";
 import type { AudioState } from "./audio-state";
 const NetworkPanel = lazy(() => import("./network-settings"));
@@ -465,6 +466,7 @@ export function Overview() {
             <h1>Welcome back!</h1>
             <p>Here&apos;s what&apos;s happening with sourccey today.</p>
           </div>
+          <HomeUpdateLink />
           <div className="robot-type">
             <small>Robot Type</small>
             <strong>Sourccey</strong>

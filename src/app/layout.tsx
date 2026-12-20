@@ -42,10 +42,11 @@ export default function RootLayout({
         </header>
         <div className="shell">
           <Nav />
-          <main>{children}</main>
+          <UpdateActivity>
+            <main>{children}</main>
+          </UpdateActivity>
         </div>
         <TouchKeyboard />
-        <UpdateActivity />
         <IdleScreen />
       </body>
     </html>

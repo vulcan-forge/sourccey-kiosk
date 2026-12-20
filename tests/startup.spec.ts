@@ -144,6 +144,50 @@ test("Kiosk Updates retains the Settings sidebar through navigation and reload",
   await expect(page).toHaveURL(/\/settings\/system\//);
 });
 
+test("home links to a ready update without requesting installation", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 800, height: 480 });
+  await page.addInitScript(() => {
+    const jobs: string[] = [];
+    Object.assign(window, {
+      jobs,
+      isTauri: true,
+      updateState: "up_to_date",
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command === "get_update_status")
+            return {
+              state: Reflect.get(window, "updateState"),
+              configured: true,
+              message: "Local update status",
+              version: "1.2.3",
+            };
+          if (command === "station") throw Error("Robot offline");
+          jobs.push(command);
+          return {};
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  const link = page.getByRole("link", { name: "Update ready" });
+  await expect(link).toBeHidden();
+  await page.evaluate(() => Reflect.set(window, "updateState", "ready"));
+  await expect(link).toBeInViewport({ ratio: 1 });
+  expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await page.screenshot({ path: testInfo.outputPath("home-update.png") });
+  await page.evaluate(() => Reflect.set(window, "updateState", "installed"));
+  await expect(link).toBeHidden();
+  await page.evaluate(() => Reflect.set(window, "updateState", "ready"));
+  await link.click();
+  await expect(page).toHaveURL(/\/setup\/$/);
+  await expect(
+    page.getByRole("button", { name: "Install and restart kiosk" }),
+  ).toBeDisabled();
+  expect(await page.evaluate(() => Reflect.get(window, "jobs"))).toEqual([]);
+});
+
 test("update panel handles a browser preview without calling a robot service", async ({
   page,
 }) => {
