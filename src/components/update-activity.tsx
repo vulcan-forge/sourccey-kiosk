@@ -13,7 +13,6 @@ export function HomeUpdateLink() {
   if (!ready) return null;
   return (
     <Link href="/setup/" prefetch={false} className="home-update">
-      <Icon name="refresh" width={16} height={16} />
       Update ready
       <Icon name="arrow" width={14} height={14} />
     </Link>

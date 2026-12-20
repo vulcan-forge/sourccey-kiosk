@@ -23,7 +23,7 @@ for (const viewport of [
     });
     await page.goto("/", { waitUntil: "networkidle" });
     await expect(
-      page.getByRole("heading", { name: "Welcome back!" }),
+      page.getByRole("heading", { name: "Welcome back." }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Open battery details" }),
@@ -72,7 +72,7 @@ test("home and disclosure work with JavaScript disabled", async ({
   const page = await context.newPage();
   await page.goto("http://127.0.0.1:1421/");
   await expect(
-    page.getByRole("heading", { name: "Welcome back!" }),
+    page.getByRole("heading", { name: "Welcome back." }),
   ).toBeVisible();
   await page
     .locator("summary")

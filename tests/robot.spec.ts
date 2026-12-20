@@ -497,7 +497,7 @@ test("compact Home keeps its overview visible and removes redundant actions", as
   await page.setViewportSize({ width: 1024, height: 600 });
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { name: "Welcome back!" }),
+    page.getByRole("heading", { name: "Welcome back." }),
   ).toBeVisible();
   await expect(
     page.getByRole("link", { name: "Robot controls →" }),

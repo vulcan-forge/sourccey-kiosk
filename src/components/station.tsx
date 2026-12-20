@@ -463,14 +463,10 @@ export function Overview() {
       <section className="box welcome-panel">
         <div className="welcome-heading">
           <div>
-            <h1>Welcome back!</h1>
-            <p>Here&apos;s what&apos;s happening with sourccey today.</p>
+            <h1>Welcome back.</h1>
+            <p>Here&apos;s how Sourccey is doing today.</p>
           </div>
           <HomeUpdateLink />
-          <div className="robot-type">
-            <small>Robot Type</small>
-            <strong>Sourccey</strong>
-          </div>
         </div>
         <div className="tiles">
           <button
