@@ -4,7 +4,7 @@ export default function Page() {
     <>
       <div className="page-heading">
         <small>DISPLAY</small>
-        <h2>Battery &amp; Power</h2>
+        <h2>Battery Data</h2>
         <p>Dim the touchscreen to save power when the robot is idle.</p>
       </div>
       <PowerSettings />

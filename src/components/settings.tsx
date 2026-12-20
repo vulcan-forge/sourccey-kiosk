@@ -48,10 +48,7 @@ export default function Settings() {
     <>
       <section className="box" id="password">
         <h2>Robot SSH Credentials</h2>
-        <p>
-          Use this account to connect over SSH. Changing the password also
-          changes the local login.
-        </p>
+        <p>SSH and local login use the same password.</p>
         <dl>
           <div className="row">
             <dt>IP Address</dt>
@@ -72,11 +69,11 @@ export default function Settings() {
         </div>
         {sys?.passwordChanged === false && !updated && (
           <p className="hint">
-            If unchanged, the factory password is <code>vulcan</code>. If you
-            changed it outside the kiosk, use your current password.
+            The factory default is <code>vulcan</code>. If you’ve changed it,
+            use the password you chose.
           </p>
         )}
-        {editing ? (
+        {editing && (
           <fieldset disabled={busy}>
             <label>
               Current password
@@ -119,10 +116,7 @@ export default function Settings() {
                 onChange={(e) => confirm(e.target.value)}
               />
             </label>
-            <p className="hint">
-              Use at least 12 characters. Passwords are never stored in the
-              browser.
-            </p>
+            <p className="hint">Use at least 12 characters.</p>
             <button
               className="green"
               disabled={!current || password.length < 12 || password !== repeat}
@@ -132,11 +126,6 @@ export default function Settings() {
             </button>
             <button onClick={clear}>Cancel</button>
           </fieldset>
-        ) : (
-          <p className="hint">
-            Set a replacement password for SSH access. The current password is
-            never revealed.
-          </p>
         )}
         {message && (
           <p role="status" className="feedback">

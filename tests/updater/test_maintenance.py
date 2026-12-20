@@ -76,6 +76,39 @@ class Maintenance(unittest.TestCase):
         drive.hold.accept.side_effect = accept
         return drive
 
+    def test_selected_motion_does_not_recalibrate_or_drive_other_sections(self):
+        report = Mock()
+        maintenance.run_qa(self.robot, self.imu, self.drive, report, "wheels")
+        self.assertEqual(self.directions, list("wsadzx"))
+        self.robot.left_arm.auto_calibrate.assert_not_called()
+        self.robot.send_action.assert_not_called()
+        report.assert_any_call("", section="wheels", outcome="passed")
+
+    def test_camera_roles_follow_the_robot_usb_ports(self):
+        import re
+
+        rules = Path(maintenance.__file__).with_name("99-robot-hardware-ports.rules").read_text()
+        ports = re.findall(r'ID_PATH\}=="([^"]+)".*SYMLINK\+="camera([^"]+)"', rules)
+        self.assertEqual(len(ports), 5)
+        self.assertEqual(dict(ports), {
+            "platform-xhci-hcd.0-usb-0:1:1.0": "FrontRight",
+            "platform-xhci-hcd.0-usb-0:2:1.0": "WristLeft",
+            "platform-xhci-hcd.1-usb-0:1:1.0": "WristRight",
+            "platform-xhci-hcd.1-usb-0:2:1.0": "FrontLeft",
+            "platform-1000110000.pcie-pci-0001:01:00.0-usb-0:1.2.1:1.0": "FrontBottom",
+        })
+
+    def test_lidar_skips_other_sensors_and_reports_failure(self):
+        report = Mock()
+        with patch.object(maintenance, "check_lidar", side_effect=RuntimeError("offline")):
+            with self.assertRaisesRegex(RuntimeError, "offline"):
+                maintenance.check_sensors(None, report, "lidar")
+        report.assert_any_call("", section="lidar", outcome="failed", reason="offline")
+
+    def test_imu_needs_no_robot(self):
+        maintenance.run_qa(None, self.imu, None, Mock(), "imu")
+        self.assertEqual(self.imu.read.call_count, 3)
+
     def test_all_controls_verified_and_returned_to_start(self):
         maintenance.run_qa(self.robot, self.imu, self.drive, Mock())
         self.assertEqual(
@@ -205,6 +238,30 @@ class Supervisor(unittest.TestCase):
         self.addCleanup(self.host.lock.close)
         return dict(op="maintenancePulse", session=session)
 
+    def test_invalid_section_or_unconfirmed_motion_cannot_launch(self):
+        for name in (None, "invalid", "wheels", "lift", "arms", "calibration"):
+            with self.assertRaises(ValueError):
+                self.host.handle(dict(self.request, op="qaSection", section=name, motionReady=False))
+        with self.assertRaises(ValueError):
+            self.host.handle(dict(self.request, section="battery"))
+        self.launch.assert_not_called()
+
+    def test_single_sensor_survives_handoff_and_preserves_previous_results(self):
+        self.host.qa_results["audio"] = {"result": "failed"}
+        self.observe({"actions_enabled": False})
+        self.request.update(op="qaSection", section="lidar", poseReady=False, motionReady=False,
+                            resetAcknowledged=False)
+        pulse = self.start()
+        self.child.poll.return_value = 0
+        self.host.handle(pulse)
+        self.addCleanup(self.host.channel.close)
+        self.addCleanup(self.host.lock.close)
+        self.assertEqual(self.launch.call_args.args[0][-1], "lidar")
+        self.channel.send(json.dumps(dict(stage="Complete", error="", section="lidar", outcome="passed")).encode())
+        results = self.host.status()["qa_results"]
+        self.assertEqual(results["lidar"]["result"], "passed")
+        self.assertEqual(results["audio"]["result"], "failed")
+
     def test_pose_motion_and_fresh_epoch_required(self):
         for key in (
             "confirmed",
@@ -318,7 +375,7 @@ class Supervisor(unittest.TestCase):
         self.assertNotIn(frame, json.dumps(self.host.status()))
         with self.assertRaises(ValueError):
             self.host.handle(dict(pulse, session="stale"))
-        self.assertEqual(self.host.handle(pulse), dict(image=frame))
+        self.assertEqual(self.host.handle(pulse), dict(image=frame, stage="Camera"))
         self.channel.send(json.dumps(dict(stage="Complete", error="")).encode())
         self.child.poll.return_value = 0
         self.assertEqual(self.host.status()["maintenance"]["result"], "passed")

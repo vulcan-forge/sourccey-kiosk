@@ -125,6 +125,7 @@ class DeviceTests(ReleaseFixture):
         calls = self.feed(device, folder)
         device.check()
         self.assertEqual(self.status(device)["state"], "up_to_date")
+        self.assertEqual(self.status(device)["stable_check"]["version"], "0.1.1")
         self.assertFalse(any(url.endswith(".deb") for url in calls))
 
     def test_download_failure_preserves_previous_verified_stage(self):
@@ -154,6 +155,8 @@ class DeviceTests(ReleaseFixture):
         )
         device.check()
         self.assertEqual(self.status(device)["state"], "unavailable")
+
+        self.assertIsNone(self.status(device)["stable_check"]["version"])
 
     def test_denied_stable_manifest_needs_explicit_empty_channel(self):
         device = self.device()

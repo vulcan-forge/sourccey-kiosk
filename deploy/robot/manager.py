@@ -17,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 
+from maintenance import MOTION, SECTIONS
 from station import credentials, device_id, system_info
 
 RUN = Path("/run/sourccey-host")
@@ -60,6 +61,7 @@ class Supervisor:
         self.sampled = 0.0
         self.guard = threading.RLock()
         self.maintenance = None
+        self.qa_results = {}
         self.preview = {}
         self.pulse_deadline = 0.0
         self.job_deadline = 0.0
@@ -92,6 +94,9 @@ class Supervisor:
                 if not packet:
                     break
                 update = json.loads(packet)
+                if self.mode == "qa" and update.get("section") in SECTIONS:
+                    name = update["section"]
+                    self.qa_results[name] = dict(result=update["outcome"], reason=update.get("reason", ""))
                 if update["stage"]:
                     stage = update["stage"]
                     if self.maintenance["stage"] != stage:
@@ -102,6 +107,8 @@ class Supervisor:
                     self.maintenance["detail"] = update.get("detail", "")
                 # A single in-memory preview belongs only to the leased QA screen.
                 self.preview = {key: update[key] for key in ("image", "points") if key in update} if self.mode == "qa" else {}
+                if self.preview:
+                    self.preview["stage"] = update["stage"]
                 if update["error"]:
                     self.maintenance["error"] = update["error"]
             if result is None and not self.stopping and self.expired():
@@ -113,6 +120,8 @@ class Supervisor:
                 self.maintenance["result"] = (
                     "cancelled" if self.stopping else "passed" if success else "failed"
                 )
+                if self.mode == "qa":
+                    self.finish_sections()
         if result is None:
             return
         if self.stopping:
@@ -128,6 +137,21 @@ class Supervisor:
             self.session = None
         self.channel.close()
         self.lock.close()
+
+    def begin_sections(self, section):
+        self.maintenance["section"] = section
+        if section is None:
+            self.qa_results.clear()
+        else:
+            self.qa_results[section] = dict(result="running")
+
+    def finish_sections(self):
+        outcome = self.maintenance["result"]
+        section = self.maintenance.get("section")
+        for name, entry in self.qa_results.items():
+            if entry["result"] == "running" or (name == section and outcome != "passed"):
+                self.qa_results[name] = dict(result=outcome if outcome != "passed" else "unknown",
+                                             reason=self.maintenance.get("error", ""))
 
     def status(self):
         self.refresh()
@@ -160,6 +184,8 @@ class Supervisor:
         return dict(
             protocol=1,
             maintenance=self.maintenance,
+            qa_sections=SECTIONS,
+            qa_results=self.qa_results.copy(),
             maintenance_available=True,
             maintenance_handoff=True,
             maintenance_starting=bool(
@@ -181,7 +207,7 @@ class Supervisor:
         self.control_request = request_id
         self.transition = time.monotonic()
 
-    def start(self, mode):
+    def start(self, mode, section=None):
         if self.process:
             raise ValueError("Stop the current operation first.")
         lock = LOCK.open("rb")
@@ -204,6 +230,8 @@ class Supervisor:
                 command = list(JOBS[mode])
                 if mode in MAINTENANCE:
                     command.append(str(child.fileno()))
+                    if section is not None:
+                        command.append(section)
                 if mode in ("local", "remote", "observe"):
                     command += [
                         "--control-fd",
@@ -236,6 +264,8 @@ class Supervisor:
             self.preview = {}
             self.armed = False
             self.maintenance = dict(job=mode, stage="Preparing hardware", result="running", error="")
+            if mode == "qa":
+                self.begin_sections(section)
             self.pulse_deadline = time.monotonic() + 1.5
             self.job_deadline = time.monotonic() + (600 if mode in ("qa", "full") else 120)
         self.observation_host = mode in ("observe", "remote")
@@ -255,7 +285,7 @@ class Supervisor:
     def expired(self):
         return time.monotonic() >= min(self.pulse_deadline, self.job_deadline)
 
-    def prepare_maintenance(self, job, state):
+    def prepare_maintenance(self, job, state, section=None):
         # Only a fresh, actions-off observation sample can be handed off.
         # Stop observation first. A *subsequent* live screen pulse must still
         # arrive after the child has exited before any motion worker can start.
@@ -273,6 +303,8 @@ class Supervisor:
         self.resume_observations = True
         self.session = secrets.token_hex(16)
         self.maintenance = dict(job=job, stage="Preparing hardware", result="running", error="")
+        if job == "qa":
+            self.begin_sections(section)
         if waiting:
             self.maintenance["stage"] = "Waiting for sensor startup"
         now = time.monotonic()
@@ -285,6 +317,7 @@ class Supervisor:
             self.pending_job = None
             self.session = None
             self.maintenance["result"] = "cancelled"
+            self.finish_sections()
         self.auto_observe = False
         self.epoch = secrets.token_hex(16)
         if self.process and not self.stopping:
@@ -340,6 +373,7 @@ class Supervisor:
                             self.pending_job = self.session = None
                             self.resume_observations = False
                             self.maintenance.update(result="failed", error="Observation session changed.")
+                            self.finish_sections()
                             raise ValueError("Observation session changed.")
                         if control.get("actions_enabled") is False:
                             self.awaiting_sample = False
@@ -352,10 +386,11 @@ class Supervisor:
                         return {}
                     job, self.pending_job = self.pending_job, None
                     try:
-                        self.start(job)
+                        self.start(job, self.maintenance.get("section"))
                     except (OSError, ValueError):
                         self.session = None
                         self.maintenance.update(result="failed", error="Could not acquire hardware.")
+                        self.finish_sections()
                         raise
                     self.session = request["session"]
                 if (self.mode not in MAINTENANCE or self.stopping or self.expired()
@@ -366,21 +401,29 @@ class Supervisor:
                     self.armed = True
                 self.pulse_deadline = time.monotonic() + 1.5
                 return self.preview if self.mode == "qa" else {}
+            section = None
+            if op == "qaSection":
+                section = request.get("section")
+                if section not in SECTIONS:
+                    raise ValueError("Unknown QA section.")
+                op = "qa"
+            elif "section" in request:
+                raise ValueError("Use the individual QA operation.")
             if op in JOBS:
                 if request.get("epoch") != self.epoch:
                     raise ValueError("Session changed. Confirm again.")
                 if request.get("confirmed") is not True:
                     raise ValueError("Confirm this operation.")
                 if op in MAINTENANCE:
-                    if request.get("poseReady") is not True:
+                    if (section is None or section in MOTION) and request.get("poseReady") is not True:
                         raise ValueError("Confirm the calibration pose.")
-                    if op in ("full", "qa") and (
+                    if op in ("full", "qa") and (section is None or section in MOTION) and (
                         request.get("motionReady") is not True
-                        or request.get("resetAcknowledged") is not True
+                        or (section in (None, "calibration") and request.get("resetAcknowledged") is not True)
                     ):
                         raise ValueError("Acknowledge physical movement and range replacement.")
                     if self.mode == "observe" and self.process:
-                        return self.prepare_maintenance(op, state)
+                        return self.prepare_maintenance(op, state, section)
                 if op == "remote" and self.mode == "observe" and self.process and not self.transition:
                     self.session = secrets.token_hex(16)
                     self.sequence = -1
@@ -388,7 +431,7 @@ class Supervisor:
                     self.mode = "remote"
                     self.epoch = secrets.token_hex(16)
                     return {"session": self.session}
-                return {"session": self.start(op)}
+                return {"session": self.start(op, section)}
             if (
                 op != "drive"
                 or self.mode not in ("local", "remote")

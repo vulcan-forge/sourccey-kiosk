@@ -23,11 +23,21 @@ class Progress:
     def __init__(self, path, source="download", *, resume=False, **fields):
         self.path = Path(path) if path is not None else None
         previous = {}
-        if resume and self.path is not None:
+        if self.path is not None:
             try:
                 candidate = json.loads(self.path.read_text())
-                if candidate.get("state") in BUSY:
-                    previous = candidate
+                if isinstance(candidate, dict):
+                    if resume and candidate.get("state") in BUSY:
+                        previous = candidate
+                    # A runtime repair changes progress, not the kiosk feed or
+                    # staged package. Never carry operation IDs or errors over.
+                    if isinstance(candidate.get("stable_check"), dict):
+                        fields.setdefault("stable_check", candidate["stable_check"])
+                    if source == "runtime" and not previous:
+                        if candidate.get("state") == "ready":
+                            fields["ready_version"] = candidate.get("version")
+                        elif candidate.get("source") == "runtime":
+                            fields["ready_version"] = candidate.get("ready_version")
             except (OSError, ValueError):
                 pass
         self.data = previous or {

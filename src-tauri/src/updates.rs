@@ -82,7 +82,11 @@ pub fn get_update_status() -> Value {
                 .filter(Value::is_object)
         {
             if progress_time(&setup) > progress_time(&status) {
+                let stable_check = status.get("stable_check").cloned();
                 status = setup;
+                if let Some(check) = stable_check {
+                    status["stable_check"] = check;
+                }
             }
         }
     }

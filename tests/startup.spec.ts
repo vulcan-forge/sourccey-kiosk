@@ -336,6 +336,44 @@ test("development preview identifies itself and cannot request install or runtim
   ).toBeDisabled();
 });
 
+test("runtime progress keeps the stable check separate from the installed preview", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string) => {
+          if (command !== "get_update_status") throw Error("No runtime");
+          const staged = location.search === "?staged";
+          return {
+            state: "runtime_installed",
+            source: "runtime",
+            current_version: "0.0.1-rc.20",
+            message: "Robot runtime installed.",
+            configured: true,
+            stable_check: { version: staged ? "0.1.1" : null, checked_at: 123 },
+            ready_version: staged ? "0.1.1" : undefined,
+          };
+        },
+      },
+    });
+  });
+  await page.goto("/setup/");
+  await expect(page.getByText("Latest stable", { exact: true })).toBeVisible();
+  await expect(page.locator(".versions")).toContainText(
+    "No stable release yet",
+  );
+  await expect(
+    page.getByRole("button", { name: "Install and restart kiosk" }),
+  ).toHaveCount(0);
+  await page.goto("/setup/?staged");
+  await expect(page.locator(".versions")).toContainText("v0.1.1");
+  await expect(
+    page.getByRole("button", { name: "Install and restart kiosk" }),
+  ).toBeEnabled();
+});
+
 test("an authorized update requests the fixed install job", async ({
   page,
 }) => {

@@ -8,6 +8,113 @@ import { Modal } from "./modal";
 import { call, usePoll, type State } from "./station";
 import "./maintenance.css";
 
+const sections = [
+  [
+    "calibration",
+    "Calibration",
+    "Standard → full reset → standard. Replaces saved ranges.",
+    true,
+  ],
+  [
+    "arms",
+    "Arms and grippers",
+    "Move and verify all 12 joints using saved calibration.",
+    true,
+  ],
+  ["lift", "Lift", "Move up and down and check position feedback.", true],
+  [
+    "wheels",
+    "Wheels",
+    "Send six drive commands. Watch the wheels to confirm rotation.",
+    true,
+  ],
+  ["imu", "IMU", "Check acceleration readings.", false],
+  ["battery", "Battery", "Read pack voltage from the gauge.", false],
+  [
+    "audio",
+    "Audio connections",
+    "Detect the microphone and speakers. Use Audio to test sound.",
+    false,
+  ],
+  ["lidar", "LiDAR", "Preview the front scanner’s returns.", false],
+  ["cameras", "Cameras", "Preview three front cameras and both wrists.", false],
+] as const;
+type Section = (typeof sections)[number];
+function IndividualTests({
+  state,
+  disabled,
+  select,
+}: {
+  state?: State;
+  disabled: boolean;
+  select: (section: Section) => void;
+}) {
+  const results = state?.qa_results;
+  const count = sections.filter(
+    ([key]) => results?.[key]?.result === "passed",
+  ).length;
+  return (
+    <details className="box qa-steps qa-individual">
+      <summary>
+        Individual tests{" "}
+        <small>
+          {count} of {sections.length} passed
+        </small>
+      </summary>
+      <p className="hint">
+        {state?.qa_sections
+          ? "Results reset when the host restarts or a new full QA begins."
+          : "Update the robot runtime to run individual tests."}
+      </p>
+      <ul>
+        {sections.map((section) => {
+          const [key, title, description] = section;
+          const item = results?.[key];
+          const result = item?.result ?? "unknown";
+          const label = {
+            passed: key === "wheels" ? "Commands sent" : "Passed",
+            failed: "Failed",
+            unknown: "Not tested",
+            running: "Running",
+            cancelled: "Stopped",
+          }[result];
+          return (
+            <li key={key}>
+              <div>
+                <strong>{title}</strong>
+                <small data-result={result}>
+                  <span aria-hidden="true">
+                    {result === "passed" ? (
+                      <Icon name="check" />
+                    ) : result === "failed" ? (
+                      <Icon name="close" />
+                    ) : result === "running" ? (
+                      "…"
+                    ) : result === "cancelled" ? (
+                      "■"
+                    ) : (
+                      "?"
+                    )}
+                  </span>
+                  {label}
+                </small>
+                <p>{item?.reason || description}</p>
+              </div>
+              <button
+                type="button"
+                aria-label={"Test " + title}
+                disabled={disabled || !state?.qa_sections?.includes(key)}
+                onClick={() => select(section)}
+              >
+                Test
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
 type ResetJob = "full" | "qa";
 type Job = "calibrate" | ResetJob;
 const names = {
@@ -67,12 +174,14 @@ function ShoulderDetail({ src }: { src: string }) {
 }
 
 function Confirm({
+  section,
   job,
   close,
   start,
   disabled,
 }: {
   job: ResetJob;
+  section?: Section;
   close: () => void;
   start: () => void;
   disabled: boolean;
@@ -80,13 +189,27 @@ function Confirm({
   const [ready, setReady] = useState(false);
   const full = job === "full";
   const qa = job === "qa";
+  const reset = section?.[0] === "calibration";
   return (
     <Modal
-      title={full ? "Full calibration · Experts only" : "Run robot QA?"}
+      title={
+        section
+          ? `Test ${section[1]}?`
+          : full
+            ? "Full calibration · Experts only"
+            : "Run robot QA?"
+      }
       close={close}
       className="pose-confirm"
     >
-      {full ? (
+      {section ? (
+        <p className="pose-warning">
+          {section[2]}{" "}
+          {reset
+            ? "The lift and both arms will move to their limits, one arm at a time."
+            : "The robot will move without recalibrating."}
+        </p>
+      ) : full ? (
         <p className="pose-warning">
           Only use this if you know how to recover a miscalibrated robot. The
           lift moves to its limits. The left arm calibrates first, then the
@@ -117,9 +240,11 @@ function Confirm({
           checked={ready}
           onChange={(event) => setReady(event.target.checked)}
         />
-        {qa
-          ? "I accept the reset. The robot is posed on a secure stand with wheels and travel paths clear."
-          : "I understand the reset, the robot is posed and the full travel area is clear."}
+        {section && !reset
+          ? "The robot is posed on a secure stand with wheels and travel paths clear."
+          : qa
+            ? "I accept the reset. The robot is posed on a secure stand with wheels and travel paths clear."
+            : "I understand the reset, the robot is posed and the full travel area is clear."}
       </label>
       <div className="pose-buttons">
         <button onClick={close}>Cancel</button>
@@ -128,14 +253,14 @@ function Confirm({
           disabled={!ready || disabled}
           onClick={start}
         >
-          {full ? "Reset and calibrate" : "Start QA"}
+          {section ? "Start test" : full ? "Reset and calibrate" : "Start QA"}
         </button>
       </div>
     </Modal>
   );
 }
 
-type Preview = { image?: string; points?: [number, number][] };
+type Preview = { stage?: string; image?: string; points?: [number, number][] };
 type Joint = {
   id: number;
   drive_mode: number;
@@ -278,7 +403,11 @@ export default function MaintenanceGuide({
   shoulder: string;
 }) {
   const state = usePoll<State>("status", 350);
-  const [confirm, ask] = useState<{ job: ResetJob; epoch: string }>();
+  const [confirm, ask] = useState<{
+    job: ResetJob;
+    epoch: string;
+    section?: Section;
+  }>();
   const [session, setSession] = useState("");
   const [error, fail] = useState("");
   const [frame, setFrame] = useState<Preview>({});
@@ -309,6 +438,7 @@ export default function MaintenanceGuide({
   const active = !!session && !completed;
   const canStart = !!(available && supported && !busy && !running && !active);
   const relevant = report && (running || qa === (report.job === "qa"));
+  const sectionTitle = sections.find(([key]) => key === report?.section)?.[1];
   const title = qa ? "Robot QA" : "Calibration";
 
   // Only this mounted, visible screen can renew the job it started. A stale
@@ -352,7 +482,9 @@ export default function MaintenanceGuide({
     };
   }, [session, qa, completed]);
 
-  async function run(op: Job | "stop") {
+  async function run(op: Job | "stop", section?: Section) {
+    if (section)
+      document.querySelector(".pose-card")?.scrollIntoView({ block: "start" });
     wait(true);
     fail("");
     const epoch = confirm?.epoch ?? state?.epoch;
@@ -361,14 +493,20 @@ export default function MaintenanceGuide({
     setFrame({});
     if (op !== "stop") track(epoch);
     try {
-      const response = await call<{ session?: string }>(op, {
-        epoch,
-        ...(op === "stop" && session ? { session } : {}),
-        confirmed: true,
-        poseReady: op === "calibrate" || op === confirm?.job,
-        motionReady: op === "qa" || op === "full",
-        resetAcknowledged: op === confirm?.job,
-      });
+      const response = await call<{ session?: string }>(
+        section ? "qaSection" : op,
+        {
+          ...(section ? { section: section[0] } : {}),
+          epoch,
+          ...(op === "stop" && session ? { session } : {}),
+          confirmed: true,
+          poseReady: op === "calibrate" || op === confirm?.job,
+          motionReady: section ? section[3] : op === "qa" || op === "full",
+          resetAcknowledged: section
+            ? section[0] === "calibration"
+            : op === confirm?.job,
+        },
+      );
       if (op !== "stop" && response.session) setSession(response.session);
     } catch (err) {
       fail(String(err));
@@ -396,7 +534,7 @@ export default function MaintenanceGuide({
       </div>
       <div className="pose-card">
         {qa && running && active && (frame.image || frame.points) ? (
-          <SensorView frame={frame} stage={report.stage} />
+          <SensorView frame={frame} stage={frame.stage || report.stage} />
         ) : (
           <Pose src={pose} />
         )}
@@ -404,13 +542,13 @@ export default function MaintenanceGuide({
           {running || active ? (
             <>
               <span className="pose-eyebrow">
-                {report ? names[report.job] : title}
+                {sectionTitle ?? (report ? names[report.job] : title)}
               </span>
               <h3 aria-live="polite">
                 {state?.stopping && state.mode !== "observe"
                   ? "Stopping…"
                   : running
-                    ? report.stage
+                    ? frame.stage || report.stage
                     : "Preparing hardware…"}
               </h3>
               {report?.detail && (
@@ -430,13 +568,23 @@ export default function MaintenanceGuide({
             <>
               {relevant && report.result === "passed" ? (
                 <h3 className="pose-complete" role="status">
-                  {qa ? "QA checks complete" : names[report.job] + " complete"}
+                  {sectionTitle
+                    ? sectionTitle + " test complete"
+                    : qa
+                      ? "QA checks complete"
+                      : names[report.job] + " complete"}
                 </h3>
               ) : (
                 <h3>Match this pose</h3>
               )}
               {qa && relevant && report.result === "passed" && (
-                <p>Verify wheel rotation and camera views visually.</p>
+                <p>
+                  {report.section === "wheels"
+                    ? "Commands sent. Verify wheel rotation visually."
+                    : report.section
+                      ? ""
+                      : "Verify wheel rotation and camera views visually."}
+                </p>
               )}
               <ol className="pose-steps">
                 <li>
@@ -449,11 +597,12 @@ export default function MaintenanceGuide({
               {relevant && report.result !== "passed" && (
                 <div className={"pose-result " + report.result} role="status">
                   <strong>
-                    {names[report.job]} {report.result}
+                    {sectionTitle ?? names[report.job]} {report.result}
                   </strong>
                   <p>
                     {report.stage} · {report.error || "Check service logs."}{" "}
-                    Verify calibration before restarting.
+                    {(!report.section || report.section === "calibration") &&
+                      "Verify calibration before restarting."}
                   </p>
                 </div>
               )}
@@ -487,13 +636,25 @@ export default function MaintenanceGuide({
       {confirm && (
         <Confirm
           job={confirm.job}
+          section={confirm.section}
           close={() => ask(undefined)}
-          start={() => void run(confirm.job)}
+          start={() => void run(confirm.job, confirm.section)}
           disabled={!canStart || state?.epoch !== confirm.epoch}
         />
       )}
 
       {!qa && !running && !active && <CalibrationValues />}
+      {qa && (
+        <IndividualTests
+          state={state}
+          disabled={!canStart}
+          select={(section) =>
+            section[3]
+              ? ask({ job: "qa", epoch: state!.epoch, section })
+              : void run("qa", section)
+          }
+        />
+      )}
       {qa && (
         <div className="box qa-steps">
           <h3>

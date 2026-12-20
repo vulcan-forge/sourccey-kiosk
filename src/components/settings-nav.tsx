@@ -20,7 +20,7 @@ export default function SettingsNav() {
         {(
           [
             ["/settings/", "General", "robot", "Account & pairing"],
-            ["/settings/power/", "Battery & Power", "battery", "Touch to wake"],
+            ["/settings/power/", "Battery Data", "battery", "Touch to wake"],
             ["/settings/network/", "Network", "network", "Wi-Fi & connections"],
             ["/settings/audio/", "Audio", "speaker", "Microphone & speakers"],
             ["/settings/qa/", "QA", "check", "Robot motion tests"],

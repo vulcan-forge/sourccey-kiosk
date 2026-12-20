@@ -25,8 +25,17 @@ export type State = {
   maintenance_available?: boolean;
   maintenance_handoff?: boolean;
   maintenance_starting?: boolean;
+  qa_sections?: string[];
+  qa_results?: Record<
+    string,
+    {
+      result: "passed" | "failed" | "running" | "cancelled" | "unknown";
+      reason?: string;
+    }
+  >;
   maintenance?: {
     job: "calibrate" | "full" | "qa";
+    section?: string;
     stage: string;
     detail?: string;
     history?: string[];

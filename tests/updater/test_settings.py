@@ -212,7 +212,13 @@ class Settings(ReleaseFixture):
         device = self.runtime_device()
         device.require_maintenance = Mock()
         device.user = Mock(return_value=Mock(pw_name="testrobot"))
+        check = {"version": "0.1.1", "checked_at": 123}
+        device.status("ready", "Ready", version="0.1.1", stable_check=check)
         device.repair_runtime()
+        result = json.loads((device.public / "status.json").read_text())
+        self.assertEqual(result["stable_check"], check)
+        self.assertEqual(result["ready_version"], "0.1.1")
+        self.assertNotIn("version", result)
         self.assertIn(["systemctl", "stop", "sourccey-host.service"], self.commands)
         self.assertIn(
             [

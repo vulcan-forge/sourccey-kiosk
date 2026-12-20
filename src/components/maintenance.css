@@ -312,6 +312,70 @@
   font-size: 14px;
   color: var(--color-muted);
 }
+.qa-individual summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 6px 0;
+}
+.qa-individual summary small {
+  float: right;
+  color: var(--color-muted);
+  font-weight: 400;
+}
+.qa-individual ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.qa-individual li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--color-line-strong);
+}
+.qa-individual button {
+  min-width: 74px;
+  min-height: 44px;
+}
+.qa-individual li p {
+  font-size: 14px;
+  color: var(--color-muted);
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.qa-individual [data-result] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 10px;
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.qa-individual [data-result] span {
+  display: inline-grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.qa-individual [data-result] svg {
+  width: 14px;
+  height: 14px;
+}
+.qa-individual [data-result="passed"] {
+  color: #4ade80;
+}
+.qa-individual [data-result="failed"] {
+  color: #fa7474;
+}
+.qa-individual [data-result="running"],
+.qa-individual [data-result="cancelled"] {
+  color: #f4ad60;
+}
 .qa-steps .qa-plan {
   padding: 0;
   margin: 8px 0 0;

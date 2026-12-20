@@ -5,6 +5,8 @@ import { Icon } from "./icon";
 import { useUpdateStatus } from "./use-update-status";
 import {
   busyStates,
+  latestStable,
+  readyVersion,
   stageLabels,
   stableUpdate,
   type UpdateStatus,
@@ -249,7 +251,7 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
             <h3>Kiosk app</h3>
           </div>
           <p>
-            {status.state !== "ready"
+            {!readyVersion(status)
               ? "Check for a signed touchscreen update. Robot drivers stay on their current versions."
               : stableUpdate(status)
                 ? "Finish driving or maintenance first. Active observations pause during installation and resume with motor actions off."
@@ -265,8 +267,8 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
               </p>
             </div>
             <div>
-              <small>Release</small>
-              <p>{status.version ? `v${status.version}` : "Not checked"}</p>
+              <small>Latest stable</small>
+              <p>{latestStable(status)}</p>
             </div>
           </div>
           <div className="update-actions">
@@ -276,7 +278,7 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
             >
               Check for updates
             </button>
-            {status.state === "ready" && (
+            {readyVersion(status) && (
               <button
                 className="primary"
                 disabled={

@@ -8,6 +8,21 @@ import sys
 import time
 from contextlib import ExitStack
 
+MOTION = ("calibration", "arms", "lift", "wheels")
+SENSORS = ("battery", "audio", "lidar", "cameras")
+SECTIONS = (*MOTION, "imu", *SENSORS)
+
+
+def test_section(name, test, report):
+    report("", section=name, outcome="running")
+    try:
+        test()
+    except Exception as exc:
+        report("", section=name, outcome="failed", reason=str(exc)[:160])
+        raise
+    report("", section=name, outcome="passed")
+
+
 JOINTS = (
     "shoulder_pan",
     "shoulder_lift",
@@ -230,24 +245,10 @@ def check_lidar(report):
         reader.disconnect()
 
 
-def check_sensors(config, report):
-    from lerobot_robot_sourccey.battery.battery import get_battery_data
-    from lerobot_robot_sourccey.robots.sourccey.modules.events.devices import (
-        resolve_device,
-    )
-    from pathlib import Path
-
-    failures = []
-
-    def check(label, test):
-        try:
-            test()
-        except Exception as exc:
-            failures.append(f"{label} · {exc}")
-            report(f"{label} · failed", detail=str(exc)[:120])
-            time.sleep(1)
-
+def check_sensors(config, report, section=None):
     def battery():
+        from lerobot_robot_sourccey.battery.battery import get_battery_data
+
         report("Battery · reading gauge")
         voltage = get_battery_data().voltage
         if not 6 <= voltage <= 18:
@@ -256,6 +257,9 @@ def check_sensors(config, report):
         time.sleep(1)
 
     def audio():
+        from pathlib import Path
+        from lerobot_robot_sourccey.robots.sourccey.modules.events.devices import resolve_device
+
         profile = json.loads(Path("/etc/sourccey-kiosk/events.json").read_text())
         for name, direction in (("speaker", "playback"), ("microphone", "capture")):
             device, error = resolve_device(profile[name + "_devices"][name], direction)
@@ -267,66 +271,86 @@ def check_sensors(config, report):
             )
             time.sleep(1)
 
-    check("Battery", battery)
-    check("Audio", audio)
-    check("LiDAR", lambda: check_lidar(report))
-    for name in (
-        "front_left",
-        "front_right",
-        "front_bottom",
-        "wrist_left",
-        "wrist_right",
-    ):
-        check(
-            name.replace("_", " "),
-            lambda name=name: check_camera(name, config.cameras[name], report),
-        )
+    def cameras():
+        failures = []
+        for name in ("front_left", "front_right", "front_bottom", "wrist_left", "wrist_right"):
+            try:
+                check_camera(name, config.cameras[name], report)
+            except Exception as exc:
+                failures.append(f"{name} · {exc}")
+                report(f"{name} · failed", detail=str(exc)[:120])
+                time.sleep(1)
+        if failures:
+            raise RuntimeError("; ".join(failures))
+
+    checks = dict(battery=battery, audio=audio, lidar=lambda: check_lidar(report), cameras=cameras)
+    failures = []
+    for name in (section,) if section else SENSORS:
+        try:
+            test_section(name, checks[name], report)
+        except Exception as exc:
+            failures.append(f"{name} · {exc}")
+            report(f"{name} · failed", detail=str(exc)[:120])
+            time.sleep(1)
     if failures:
         raise RuntimeError("; ".join(failures))
 
 
-def run_qa(robot, imu, drive_factory, report):
+def run_qa(robot, imu, drive_factory, report, section=None):
+    if section is not None and section not in SECTIONS:
+        raise ValueError("Unknown QA section")
+    def calibration():
+        calibrate(robot, False, lambda stage: report("1/3 · Standard · " + stage))
+        origin = encoder_pose(robot)
+        calibrate(robot, True, lambda stage: report("2/3 · Advanced · " + stage))
+        report("Verifying both arms returned to the starting pose")
+        verify_return(robot, origin)
+        calibrate(robot, False, lambda stage: report("3/3 · Standard · " + stage))
+        robot.disable_arm_torque()
+
+    def arms():
+        for side in ("left", "right"):
+            check_arm(robot, side, report)
+        robot.disable_arm_torque()
+
+    def wheels():
+        for index, (key, direction) in enumerate(DIRECTIONS.items(), 1):
+            report(f"Wheels {index}/6 · {direction}", detail="Watch the wheels to verify rotation")
+            pulse(robot, drive_factory, key, 0.18)
+            time.sleep(0.65)
+
+    def verify_imu():
+        report("Verifying IMU")
+        sample = check_imu(imu)
+        report("IMU · acceleration",
+               detail=" · ".join(f"{n:.2f}" for n in sample.accel_m_s2) + " m/s²")
+        time.sleep(1.5)
+
+    if section == "imu":
+        test_section("imu", verify_imu, report)
+        return
+    if section in SENSORS:
+        raise ValueError("Sensor tests do not use motion hardware")
     caps = robot.control_capabilities()
-    if (
-        not caps["base_ready"]
-        or not caps["lift_ready"]
-        or caps["joint_units"] != "normalized"
-    ):
+    if ((section in (None, "wheels") and not caps["base_ready"])
+        or (section in (None, "lift", "calibration") and not caps["lift_ready"])
+        or (section in (None, "arms", "calibration") and caps["joint_units"] != "normalized")):
         raise RuntimeError("Check the base, lift and arm configuration")
     report("Checking IMU")
-    check_imu(imu)
-    calibrate(robot, False, lambda stage: report("1/3 · Standard · " + stage))
-    origin = encoder_pose(robot)
-    calibrate(robot, True, lambda stage: report("2/3 · Advanced · " + stage))
-    report("Verifying both arms returned to the starting pose")
-    verify_return(robot, origin)
-    calibrate(robot, False, lambda stage: report("3/3 · Standard · " + stage))
-    robot.disable_arm_torque()
-    for side in ("left", "right"):
-        check_arm(robot, side, report)
-    robot.disable_arm_torque()
-    check_lift(robot, drive_factory, report)
-    for index, (key, direction) in enumerate(DIRECTIONS.items(), 1):
-        report(
-            f"Wheels {index}/6 · {direction}",
-            detail="Watch the wheels to verify rotation",
-        )
-        pulse(robot, drive_factory, key, 0.18)
-        time.sleep(0.65)
-    report("Verifying IMU")
-    sample = check_imu(imu)
-    report(
-        "IMU · acceleration",
-        detail=" · ".join(f"{n:.2f}" for n in sample.accel_m_s2) + " m/s²",
-    )
-    time.sleep(1.5)
+    test_section("imu", lambda: check_imu(imu), report)
+    checks = dict(calibration=calibration, arms=arms,
+                  lift=lambda: check_lift(robot, drive_factory, report), wheels=wheels)
+    for name in (section,) if section else MOTION:
+        test_section(name, checks[name], report)
+    if not section:
+        test_section("imu", verify_imu, report)
 
 
 def interrupt(*_):
     raise KeyboardInterrupt
 
 
-def main(mode, channel):
+def main(mode, channel, section=None):
     def report(stage, error="", **extra):
         channel.send(json.dumps({"stage": stage, "error": error, **extra}).encode())
 
@@ -339,14 +363,20 @@ def main(mode, channel):
         SourcceyConfig,
     )
 
-    robot = Sourccey(SourcceyConfig(id="sourccey", cameras={}))
     try:
         with ExitStack() as cleanup:
-            cleanup.callback(robot.disconnect)
-            cleanup.callback(robot.disable_arm_torque)
-            cleanup.callback(robot.stop_motion)
-            robot.connect(calibrate=False)
-            if mode == "qa":
+            robot = None
+            if section is None or section in MOTION:
+                robot = Sourccey(SourcceyConfig(id="sourccey", cameras={}))
+                cleanup.callback(robot.disconnect)
+                cleanup.callback(robot.disable_arm_torque)
+                cleanup.callback(robot.stop_motion)
+                robot.connect(calibrate=False)
+            if mode != "qa":
+                calibrate(robot, mode == "full", report)
+            elif section in SENSORS:
+                check_sensors(SourcceyConfig(id="sourccey") if section == "cameras" else None, report, section)
+            else:
                 from lerobot_robot_sourccey.sensors.imu import (
                     AdafruitLSM6DSOXLIS3MDLIMU,
                     IMUConfig,
@@ -355,10 +385,9 @@ def main(mode, channel):
                 imu = AdafruitLSM6DSOXLIS3MDLIMU(IMUConfig())
                 cleanup.callback(imu.disconnect)
                 imu.connect()
-                run_qa(robot, imu, KioskDrive, report)
-                check_sensors(SourcceyConfig(id="sourccey"), report)
-            else:
-                calibrate(robot, mode == "full", report)
+                run_qa(robot, imu, KioskDrive, report, section)
+                if section is None:
+                    check_sensors(SourcceyConfig(id="sourccey"), report)
             report("Stopping and releasing hardware")
     except Exception as exc:
         report("", str(exc)[:160] or "Hardware check failed")
@@ -367,11 +396,13 @@ def main(mode, channel):
 
 
 if __name__ == "__main__":
-    job, fd = sys.argv[1:]
+    job, fd, *args = sys.argv[1:]
+    if args and (len(args) != 1 or job != "qa" or args[0] not in SECTIONS):
+        raise SystemExit("Invalid QA section")
     if job not in {"calibrate", "full", "qa"}:
         raise SystemExit("Unknown job")
     with socket.socket(fileno=int(fd)) as channel:
         channel.settimeout(2)
         if channel.recv(1) != b"1":
             raise SystemExit("Missing operator confirmation")
-        main(job, channel)
+        main(job, channel, args[0] if args else None)

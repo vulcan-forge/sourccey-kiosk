@@ -1818,7 +1818,7 @@ test("power is a dedicated category and ethernet opens on demand", async ({
 }) => {
   await page.goto("/settings/");
   await expect(page.getByLabel("Touch to wake")).toHaveCount(0);
-  await page.getByRole("link", { name: /Battery & Power/ }).click();
+  await page.getByRole("link", { name: /Battery Data/ }).click();
   await expect(
     page.getByRole("combobox", { name: "Touch to wake" }),
   ).toBeVisible();

@@ -455,7 +455,9 @@ class Updater:
                     fetch("", folder / "update.json", 65536)
                 elif not fetch_manifest(fetch, folder, tag, base):
                     self.status(
-                        "unavailable", "No stable release has been published yet."
+                        "unavailable",
+                        "No stable release has been published yet.",
+                        stable_check={"version": None, "checked_at": int(time.time())},
                     )
                     return None
                 signature_url = ""
@@ -465,6 +467,13 @@ class Updater:
                 manifest = read_manifest(folder, self.key, stable=stable)
                 if tag and manifest["version"] != tag[1:]:
                     raise UpdateError("Signed version differs from the requested tag.")
+                # Only a verified stable manifest can replace the last result.
+                # Preview tags and offline packages have their own version.
+                if stable:
+                    self.progress.data["stable_check"] = {
+                        "version": manifest["version"],
+                        "checked_at": int(time.time()),
+                    }
                 installed = self.installed_version()
                 comparison = self.runner(
                     [

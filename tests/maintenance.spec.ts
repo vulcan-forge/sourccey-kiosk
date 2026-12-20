@@ -31,6 +31,13 @@ test.beforeEach(async ({ page }) => {
                 epoch: Reflect.get(window, "epoch") || "one",
                 sample: { control: { actions_enabled: false, owner: null } },
                 maintenance_handoff: true,
+                qa_sections: Reflect.get(window, "oldQa")
+                  ? undefined
+                  : ["wheels", "lidar", "calibration"],
+                qa_results: {
+                  battery: { result: "passed" },
+                  audio: { result: "failed", reason: "No microphone" },
+                },
                 maintenance_available: !Reflect.get(window, "legacy"),
                 maintenance: report,
               };
@@ -50,12 +57,14 @@ test.beforeEach(async ({ page }) => {
                 },
                 right: { saved: false },
               };
+            case "qaSection":
             case "qa":
             case "full":
             case "calibrate":
-              mode = input.op;
+              mode = input.op === "qaSection" ? "qa" : input.op;
               report = {
                 job: mode,
+                section: input.section,
                 stage: "Checking IMU",
                 result: "running",
                 error: "",
@@ -285,12 +294,77 @@ test("QA shows session previews and clears them on stop", async ({ page }) => {
   );
   await expect(page.getByRole("img", { name: /LiDAR returns/ })).toBeVisible();
   await page.evaluate(() =>
-    Reflect.set(window, "preview", { image: "/9j/2Q==" }),
+    Reflect.set(window, "preview", {
+      image: "/9j/2Q==",
+      stage: "Camera · Wrist Left",
+    }),
   );
+  await expect(
+    page.getByRole("heading", { name: "Camera · Wrist Left" }),
+  ).toBeVisible();
   await expect(page.locator(".sensor-preview img")).toHaveAttribute(
     "src",
     /^data:image.jpeg/,
   );
   await page.getByRole("button", { name: "Stop now" }).click();
   await expect(page.locator(".sensor-preview")).toHaveCount(0);
+});
+
+test("individual sensor tests show results and skip motion", async ({
+  page,
+}) => {
+  await page.goto("/settings/qa/");
+  await page.getByText("Individual tests", { exact: false }).first().click();
+  const panel = page.locator(".qa-individual");
+  await expect(panel.getByText("Passed", { exact: true })).toBeVisible();
+  await expect(panel.getByText("No microphone")).toBeVisible();
+  await expect(panel.getByText("Not tested").first()).toBeVisible();
+  await panel.getByRole("button", { name: "Test LiDAR" }).click();
+  await expect(page.getByRole("button", { name: "Stop now" })).toBeInViewport();
+  const calls = await page.evaluate(() =>
+    Reflect.get(window, "actions").filter((x: { op: string }) =>
+      x.op.startsWith("qa"),
+    ),
+  );
+  expect(calls).toEqual([
+    expect.objectContaining({
+      op: "qaSection",
+      section: "lidar",
+      motionReady: false,
+      resetAcknowledged: false,
+    }),
+  ]);
+});
+test("individual wheel test requires motion consent without a reset", async ({
+  page,
+}) => {
+  await page.goto("/settings/qa/");
+  await page.locator(".qa-individual summary").click();
+  await page.getByRole("button", { name: "Test Wheels" }).click();
+  const button = page.getByRole("button", { name: "Start test" });
+  await expect(button).toBeDisabled();
+  await page.getByRole("checkbox").check();
+  await button.click();
+  await expect(page.getByRole("button", { name: "Stop now" })).toBeInViewport();
+  expect(
+    await page.evaluate(() =>
+      Reflect.get(window, "actions").find(
+        (x: { op: string }) => x.op === "qaSection",
+      ),
+    ),
+  ).toMatchObject({
+    section: "wheels",
+    motionReady: true,
+    resetAcknowledged: false,
+  });
+});
+test("old hosts cannot interpret an individual test as full QA", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Reflect.set(window, "oldQa", true);
+  });
+  await page.goto("/settings/qa/");
+  await page.locator(".qa-individual summary").click();
+  await expect(page.getByRole("button", { name: "Test LiDAR" })).toBeDisabled();
 });
