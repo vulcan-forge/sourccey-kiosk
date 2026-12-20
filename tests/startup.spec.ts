@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { version } from "../package.json";
 
 for (const viewport of [
   { width: 1280, height: 800 },
@@ -31,6 +32,12 @@ for (const viewport of [
     await expect(
       page.getByRole("link", { name: "Robot controls →" }),
     ).toHaveCount(0);
+    const badge = page.getByLabel("Kiosk version");
+    await expect(badge).toHaveText(`v${version}`);
+    await expect(badge).toBeInViewport();
+    const bounds = await badge.boundingBox();
+    expect(bounds!.x + bounds!.width).toBeGreaterThan(viewport.width - 32);
+    expect(bounds!.y + bounds!.height).toBeGreaterThan(viewport.height - 32);
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
     expect(
       await page.evaluate(
