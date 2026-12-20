@@ -7,7 +7,7 @@ import { Icon } from "./icon";
 import { HomeUpdateLink } from "./update-activity";
 import { Modal } from "./modal";
 import type { AudioState } from "./audio-state";
-const NetworkPanel = lazy(() => import("./network-settings"));
+const NetworkPanel = lazy(() => import("./wifi-picker"));
 import { usePathname } from "next/navigation";
 export async function call<T>(
   op: string,
@@ -329,50 +329,75 @@ export function SystemDialog({
       close={close}
     >
       {detail === "network" ? (
-        <Suspense fallback={<p>Loading network settings…</p>}>
-          <NetworkPanel networkOnly />
+        <Suspense
+          fallback={
+            <p className="wifi-loading" role="status">
+              <span className="update-spinner" />
+              Scanning for Wi-Fi…
+            </p>
+          }
+        >
+          <NetworkPanel />
         </Suspense>
+      ) : detail === "battery" ? (
+        <div className="battery-panel">
+          <div className="battery-overview">
+            <BatteryIcon view={battery} />
+            <strong style={{ color: battery.color }}>{battery.level}</strong>
+            <span>{battery.status}</span>
+          </div>
+          <p
+            className={
+              battery.capacityWarning || battery.uncertain
+                ? "battery-warning"
+                : "dialog-description"
+            }
+          >
+            {battery.note}
+          </p>
+          <Readings values={battery.readings} />
+          {Object.keys(battery.diagnostics).length > 0 && (
+            <details open={battery.uncertain}>
+              <summary>Gauge details</summary>
+              <Readings values={battery.diagnostics} />
+            </details>
+          )}
+        </div>
       ) : (
         <>
           <p className="dialog-description">
-            {detail === "battery"
-              ? battery.note
-              : "Processor temperature and active fan readings."}
+            Processor temperature and active fan readings.
           </p>
-          <dl className="system-readings">
-            {Object.entries(
-              detail === "battery"
-                ? battery.readings
-                : {
-                    Temperature:
-                      thermal?.temperature_celsius != null
-                        ? thermal.temperature_celsius.toFixed(1) + " °C"
-                        : "Unavailable",
-                    "Fan Speed":
-                      thermal?.fan_speed_rpm != null
-                        ? thermal.fan_speed_rpm + " RPM"
-                        : "Unavailable",
-                  },
-            ).map(([name, value]) => (
-              <div className="row" key={name}>
-                <dt>{name}</dt>
-                <dd
-                  style={
-                    name === "Battery Life"
-                      ? { color: battery.color }
-                      : undefined
-                  }
-                >
-                  {value}
-                </dd>
-              </div>
-            ))}
-          </dl>
+          <Readings
+            values={{
+              Temperature:
+                thermal?.temperature_celsius != null
+                  ? thermal.temperature_celsius.toFixed(1) + " °C"
+                  : "Unavailable",
+              "Fan Speed":
+                thermal?.fan_speed_rpm != null
+                  ? thermal.fan_speed_rpm + " RPM"
+                  : "Unavailable",
+            }}
+          />
         </>
       )}
     </Modal>
   );
 }
+function Readings({ values }: { values: Record<string, string> }) {
+  return (
+    <dl className="system-readings">
+      {Object.entries(values).map(([name, value]) => (
+        <div className="row" key={name}>
+          <dt>{name}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 type HardwareDevice = ReturnType<typeof hardwareConnections>[number];
 
 function HardwareInfo({

@@ -18,11 +18,7 @@ export type Network = {
     savedSSID: string;
   };
 };
-export default function NetworkSettings({
-  networkOnly = false,
-}: {
-  networkOnly?: boolean;
-}) {
+export default function NetworkSettings() {
   const [net, set] = useState<Network>(),
     [busy, wait] = useState(false),
     [message, say] = useState(""),
@@ -101,101 +97,98 @@ export default function NetworkSettings({
           {message}
         </p>
       )}
-      {!networkOnly && (
-        <section className="box" id="hotspot">
-          <h2>Robot Wi-Fi Router</h2>
-          <p>
-            Broadcast a private Wi-Fi network for nearby controllers. This
-            temporarily replaces the robot&apos;s current Wi-Fi connection.
-          </p>
-          <fieldset disabled={!enabled || busy}>
-            <div className="row control-toggle">
-              <div>
-                <strong>Broadcast Robot Wi-Fi</strong>
-                <p>
-                  {!net?.hotspot
-                    ? "Status unavailable"
-                    : net.hotspot.active
-                      ? "On — broadcasting " +
-                        (net.hotspot.ssid || "robot Wi-Fi")
-                      : "Off — using normal Wi-Fi"}
-                </p>
-              </div>
-              <input
-                type="checkbox"
-                role="switch"
-                aria-label="Broadcast Robot Wi-Fi"
-                checked={net?.hotspot?.active === true}
-                disabled={
-                  !net?.hotspot ||
-                  busy ||
-                  !enabled ||
-                  (!net.hotspot.active && !validAP)
-                }
-                onChange={() =>
-                  void run(
-                    net?.hotspot?.active ? "wifiMode" : "hotspot",
-                    apSSID,
-                    apPassword,
-                  )
-                }
-              />
-            </div>
-            {net?.hotspot?.active && (
-              <p className="notice">
-                Robot address: {net.ip || "No address assigned"}. Join this
-                network, then use local discovery.
+      <section className="box" id="hotspot">
+        <h2>Robot Wi-Fi Router</h2>
+        <p>
+          Broadcast a private Wi-Fi network for nearby controllers. This
+          temporarily replaces the robot&apos;s current Wi-Fi connection.
+        </p>
+        <fieldset disabled={!enabled || busy}>
+          <div className="row control-toggle">
+            <div>
+              <strong>Broadcast Robot Wi-Fi</strong>
+              <p>
+                {!net?.hotspot
+                  ? "Status unavailable"
+                  : net.hotspot.active
+                    ? "On — broadcasting " + (net.hotspot.ssid || "robot Wi-Fi")
+                    : "Off — using normal Wi-Fi"}
               </p>
-            )}
-            <label>
-              Robot Network Name (SSID)
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label="Broadcast Robot Wi-Fi"
+              checked={net?.hotspot?.active === true}
+              disabled={
+                !net?.hotspot ||
+                busy ||
+                !enabled ||
+                (!net.hotspot.active && !validAP)
+              }
+              onChange={() =>
+                void run(
+                  net?.hotspot?.active ? "wifiMode" : "hotspot",
+                  apSSID,
+                  apPassword,
+                )
+              }
+            />
+          </div>
+          {net?.hotspot?.active && (
+            <p className="notice">
+              Robot address: {net.ip || "No address assigned"}. Join this
+              network, then use local discovery.
+            </p>
+          )}
+          <label>
+            Robot Network Name (SSID)
+            <input
+              autoComplete="off"
+              maxLength={32}
+              value={apSSID}
+              onChange={(e) => apName(e.target.value)}
+            />
+          </label>
+          <label>
+            Robot Network Password
+            <div className="input-actions">
               <input
+                aria-label="Robot Network Password"
+                type={visible ? "text" : "password"}
                 autoComplete="off"
-                maxLength={32}
-                value={apSSID}
-                onChange={(e) => apName(e.target.value)}
+                maxLength={63}
+                value={apPassword}
+                placeholder={
+                  net?.hotspot?.configured
+                    ? "Saved — enter a replacement or show the saved password"
+                    : "8–63 characters"
+                }
+                onChange={(e) => apSecret(e.target.value)}
               />
-            </label>
-            <label>
-              Robot Network Password
-              <div className="input-actions">
-                <input
-                  aria-label="Robot Network Password"
-                  type={visible ? "text" : "password"}
-                  autoComplete="off"
-                  maxLength={63}
-                  value={apPassword}
-                  placeholder={
-                    net?.hotspot?.configured
-                      ? "Saved — enter a replacement or show the saved password"
-                      : "8–63 characters"
-                  }
-                  onChange={(e) => apSecret(e.target.value)}
-                />
-                <button
-                  type="button"
-                  aria-label={
-                    visible
-                      ? "Hide robot network password"
-                      : "Show robot network password"
-                  }
-                  onClick={() => void reveal()}
-                >
-                  {visible ? "Hide" : "Show"}
-                </button>
-              </div>
-            </label>
-            <button
-              className="green"
-              disabled={!validAP}
-              onClick={() => void run("saveHotspot", apSSID, apPassword)}
-            >
-              Save Credentials
-            </button>
-          </fieldset>
-        </section>
-      )}
-      <section className={networkOnly ? "" : "box"} id="network">
+              <button
+                type="button"
+                aria-label={
+                  visible
+                    ? "Hide robot network password"
+                    : "Show robot network password"
+                }
+                onClick={() => void reveal()}
+              >
+                {visible ? "Hide" : "Show"}
+              </button>
+            </div>
+          </label>
+          <button
+            className="green"
+            disabled={!validAP}
+            onClick={() => void run("saveHotspot", apSSID, apPassword)}
+          >
+            Save Credentials
+          </button>
+        </fieldset>
+      </section>
+      <section className="box" id="network">
         <div className="card-heading">
           <div>
             <h2>Wi-Fi & Ethernet</h2>

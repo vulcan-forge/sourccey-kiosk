@@ -170,7 +170,12 @@ test.beforeEach(async ({ page }) => {
             case "calibration":
               return { left: { saved: true }, right: { saved: true } };
             case "network":
-              return network();
+              if (Reflect.get(window, "pauseWifi")) {
+                await new Promise<void>((resolve) =>
+                  Object.assign(window, { finishWifi: resolve }),
+                );
+              }
+              return { ...network(), ...Reflect.get(window, "networkData") };
             case "saveHotspot":
               savedSSID = String(input.name);
               savedPassword = String(input.password);
@@ -557,6 +562,7 @@ for (const viewport of [
       name: "Network Settings",
       exact: true,
     });
+    await network.getByRole("button", { name: "Other network" }).click();
     await expect(
       network.getByLabel("Network name", { exact: true }),
     ).toBeVisible();
@@ -707,7 +713,7 @@ test("the touch keyboard works inside the header network dialog", async ({
   await dialog
     .getByRole("button", { name: "Join network", exact: true })
     .click();
-  await expect(input).toHaveValue("");
+  await expect(input).toHaveCount(0);
   const join = await page.evaluate(() =>
     (
       Reflect.get(window, "actions") as {
@@ -1357,6 +1363,17 @@ test("battery follows live charge and rejects uncommissioned gauge readings", as
   await expect(dialog).toContainText("Check gauge calibration");
   await expect(dialog).toContainText("10 Ah · 128 Wh");
   await expect(dialog).not.toContainText("19.10");
+  await expect(dialog).not.toContainText("Unavailable");
+  await expect(dialog).not.toContainText("Estimated charge");
+  await dialog.screenshot({ path: test.info().outputPath("battery.png") });
+  await update({
+    voltage: 13.1,
+    current_a: -0.7,
+    state_of_charge: 65,
+    remaining_capacity_ah: 6.5,
+    max_capacity_ah: 10,
+  });
+  await expect(dialog).toContainText("6.50 / 10.00 Ah");
   await update({
     voltage: 0.747,
     state_of_charge: 100,
@@ -1680,4 +1697,76 @@ test("Never keeps the display on without extending latched drive", async ({
   await expect(
     page.getByRole("dialog", { name: "Screen resting" }),
   ).toHaveCount(0);
+});
+test("Wi-Fi scan keeps the active connection visible while scrolling every result", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 480 });
+  await page.goto("/");
+  await page.evaluate(
+    () =>
+      Object.assign(window, {
+        pauseWifi: true,
+        networkData: {
+          devices: [["wlan0", "wifi", "connected", "Auto home"]],
+          wifi: [
+            ["Home", "78", "WPA2", "*"],
+            ["Home", "90", "WPA2", ""],
+            ["Workshop", "15", "WPA2", ""],
+            ["Workshop", "82", "WPA2", ""],
+            ["Guest", "85", "", ""],
+            ...Array.from({ length: 38 }, (_, i) => [
+              "Network " + i,
+              String(60 - i),
+              "WPA3",
+              "",
+            ]),
+          ],
+          ip: "192.168.1.141",
+        },
+      }) && true,
+  );
+  await page.getByRole("button", { name: "Open network settings" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("status")).toContainText("Scanning");
+  await page.waitForFunction(
+    () => typeof Reflect.get(window, "finishWifi") === "function",
+  );
+  await page.evaluate(() => Reflect.get(window, "finishWifi")());
+  const current = dialog.locator(".wifi-current");
+  await expect(current).toContainText("Home");
+  await expect(current).toContainText("WPA2 · 78% signal · 192.168.1.141");
+  await expect(current).toContainText("Connected");
+  const list = dialog.getByRole("region", { name: "Available networks" });
+  await expect(
+    dialog.getByRole("heading", { name: "Available networks (40)" }),
+  ).toBeVisible();
+  await expect(list.getByRole("button")).toHaveCount(40);
+  await expect(list.getByRole("button").first()).toContainText("Guest");
+  await expect(list.getByRole("button", { name: /Workshop/ })).toContainText(
+    "82% signal",
+  );
+  await dialog.screenshot({ path: test.info().outputPath("wifi.png") });
+  const pinned = await current.boundingBox();
+  await list.getByRole("button").last().scrollIntoViewIfNeeded();
+  await expect(list.getByRole("button").last()).toBeInViewport({ ratio: 1 });
+  expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  expect(await current.boundingBox()).toEqual(pinned);
+  await list.getByRole("button", { name: /Guest/ }).click();
+  await expect(dialog.getByLabel("Network password")).toHaveCount(0);
+  await expect(
+    dialog.getByRole("button", { name: "Join network" }),
+  ).toBeEnabled();
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await page.evaluate(
+    () =>
+      Object.assign(window, {
+        pauseWifi: false,
+        networkData: { wifi: [], wifiEnabled: false },
+      }) && true,
+  );
+  await dialog.getByRole("button", { name: "Refresh" }).click();
+  await expect(
+    dialog.getByRole("button", { name: "Turn on Wi-Fi" }),
+  ).toBeVisible();
 });

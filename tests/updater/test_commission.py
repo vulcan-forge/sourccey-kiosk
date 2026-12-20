@@ -166,6 +166,55 @@ class Commission(unittest.TestCase):
         runtime_setup.configure_audio(path, self.root, self.root)
         self.assertEqual(json.loads(path.read_text()), {"enabled": False})
 
+    def test_survey_via_cli_keeps_the_host_in_charge(self):
+        with (
+            patch.object(cli.sys.stdin, "isatty", return_value=True),
+            patch.object(cli, "host_status") as host,
+            patch.object(cli.learning, "ROOT", self.root),
+            patch.object(cli.learning, "survey") as survey,
+            patch.object(cli.learning, "Gauge") as direct,
+            patch.object(cli, "require_stopped") as stopped,
+            patch.object(battery, "reflash") as flash,
+        ):
+            cli.main(["learn"])
+            survey.assert_called_once_with(host, self.root)
+            stopped.assert_not_called()
+            direct.assert_not_called()
+            flash.assert_not_called()
+            with self.assertRaises(ValueError):
+                cli.main(["export"])
+            with (
+                patch.object(cli.sys.stdin, "isatty", return_value=False),
+                self.assertRaises(ValueError),
+            ):
+                cli.main(["learn"])
+
+    def test_bench_commands_require_stopped_host_and_lock(self):
+        lock = self.root / "motion.lock"
+        lock.touch()
+        unit = self.root / "account.conf"
+        unit.write_text(f"User=kiosk\nEnvironment=KIOSK_PYTHON={sys.executable}\n")
+        with (
+            patch.object(cli, "UNIT", unit),
+            patch.object(cli, "LOCK", lock),
+            patch.object(cli.os, "geteuid", return_value=1000),
+            patch.object(cli.pwd, "getpwuid", return_value=Mock(pw_name="kiosk")),
+            patch.object(cli.subprocess, "check_output", return_value="active"),
+            patch.object(cli.learning, "Gauge") as direct,
+            patch.object(battery, "reflash") as flash,
+        ):
+            for argv in (
+                ["learn", "--bench"],
+                ["backup"],
+                ["calibrate", "--reference-ma=-2000", "--reference-mv=13000"],
+            ):
+                with self.assertRaisesRegex(ValueError, "Stop the robot host"):
+                    cli.main(argv)
+            with cli.motion_lock(lock), self.assertRaises(cli.UpdateError):
+                cli.main(["learn", "--bench"])
+            direct.assert_not_called()
+            flash.assert_not_called()
+
     def test_live_status_does_not_open_gauge(self):
         with (
             patch.object(cli.socket, "AF_UNIX", 1, create=True),

@@ -289,7 +289,7 @@ def network():
         savedSSID=stored.get("ssid", "Sourccey"),
     )
     wifi = (
-        rows(nm("-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list"))
+        rows(nm("-f", "SSID,SIGNAL,SECURITY,IN-USE", "device", "wifi", "list"))
         if not hotspot["active"] and any(d[1] == "wifi" for d in devices)
         else []
     )

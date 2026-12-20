@@ -22,10 +22,10 @@ The shared-runtime source changes are in `lerobot-robot-sourccey`, prepared as
 Require `audio_state.capabilities.schema_versions` to include 4, and
 `continuous_listening: true` before offering Listen in Inkling.
 
-**Source revision:** `deploy/robot/runtime.json` now pins the pushed runtime
+The first runtime revision with these audio features was
 commit `d8bb529e962763cbdaa2971c485046991e93de1d`. This is the 0.2.18 source
-version, with no release tag or PyPI publication yet. The kiosk can install this
-immutable Git revision through full setup or runtime repair. UI-only updates
+version, with no release tag or PyPI publication yet. Full setup and runtime repair install
+the revision selected by `deploy/robot/runtime.json`. UI-only updates
 still do not upgrade the robot runtime; install the pinned runtime before
 commissioning Audio or Inkling Listen/Stop.
 

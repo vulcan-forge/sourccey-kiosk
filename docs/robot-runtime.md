@@ -289,6 +289,18 @@ Zero wheel velocity is an ordinary motor action, not a special release message.
 Stopping a lift jog targets its measured position. The action/observation cadence
 remains approximately 30 Hz; port 5557 carries separate supported one-time events.
 
+## Camera reconnection
+
+The kiosk observation host retries cameras missing at startup and reopens a
+camera after 0.5 seconds of continuous read failures. Each camera is retried in
+the background using its configured USB alias. Failed attempts wait two seconds
+before another try. The camera stays offline until it returns a fresh frame.
+Other cameras and the current motor control state are left alone.
+
+Reconnect each camera to its original USB port. Moving it to a different port
+can change its role. A device that never appears in Linux still needs a USB
+connection check.
+
 ## Which runtime setup installs
 
 The kiosk and robot runtime have independent release tags. The kiosk installs

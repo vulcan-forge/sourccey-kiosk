@@ -824,16 +824,200 @@ input:not([type="checkbox"]) {
   text-align: right;
   overflow-wrap: anywhere;
 }
-.network-modal .card-heading h2 {
-  font-size: 16px;
+.battery-overview,
+.wifi-current,
+.wifi-heading,
+.wifi-footer,
+.wifi-list button,
+.wifi-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
-.network-modal .card-heading p {
-  margin: 4px 0 0;
-  font-size: 13px;
+.battery-overview {
+  margin-bottom: 10px;
 }
-.network-modal h3 {
-  margin: 16px 0 8px;
+.battery-overview svg {
+  width: 42px;
+  height: 34px;
+}
+.battery-overview strong {
+  font-size: 28px;
+  line-height: 1.2;
+}
+.battery-overview span {
+  margin-left: auto;
+  color: var(--color-muted);
+}
+.battery-warning {
+  color: var(--color-accent-soft);
   font-size: 14px;
+  margin: 0;
+}
+.battery-panel .system-readings {
+  gap: 0;
+  margin: 10px 0 0;
+}
+.battery-panel .row {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--color-line);
+  border-radius: 0;
+  padding: 10px 0;
+}
+.battery-panel dt {
+  color: var(--color-muted);
+}
+.battery-panel dd {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.battery-panel summary {
+  color: var(--color-muted);
+  font-size: 14px;
+  padding: 14px 0 4px;
+}
+.wifi-picker {
+  display: flex;
+  flex-direction: column;
+  max-height: min(540px, calc(100dvh - 154px));
+  gap: 8px;
+}
+.wifi-loading {
+  justify-content: center;
+  min-height: 120px;
+  color: var(--color-muted);
+}
+.wifi-current {
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-raised);
+  border-radius: 12px;
+  padding: 12px 16px;
+}
+.wifi-current > div,
+.wifi-list button span,
+.wifi-heading strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wifi-current strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wifi-current span,
+.wifi-footer a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: #34d399;
+}
+.wifi-current small,
+.wifi-list small,
+.wifi-join small {
+  color: var(--color-muted);
+  font-size: 13px;
+  display: block;
+  font-weight: 400;
+}
+.wifi-heading,
+.wifi-footer {
+  justify-content: space-between;
+}
+.wifi-heading h3 {
+  font-size: 15px;
+}
+.wifi-heading h3 span {
+  font-weight: 400;
+  color: var(--color-muted);
+}
+.wifi-picker button {
+  margin: 0;
+}
+.wifi-heading .icon-heading,
+.wifi-footer button {
+  background: transparent;
+  border-color: transparent;
+  padding: 8px;
+  color: var(--color-accent-soft);
+}
+.wifi-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  border-block: 1px solid var(--color-line);
+}
+.wifi-list button {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  padding: 10px;
+  min-height: 48px;
+  width: 100%;
+  font-size: 15px;
+}
+.wifi-list button + button {
+  border-top: 1px solid var(--color-line);
+}
+.wifi-list svg,
+.wifi-list p {
+  color: var(--color-muted);
+}
+.wifi-list p {
+  padding: 12px;
+  font-size: 14px;
+}
+.wifi-footer a {
+  color: var(--color-muted);
+  min-height: 44px;
+  margin-left: auto;
+}
+.wifi-join fieldset {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.wifi-join button {
+  margin: 0;
+}
+@media (max-height: 520px) {
+  .network-modal .modal-body {
+    padding-block: 10px;
+  }
+  .wifi-picker {
+    gap: 4px;
+    max-height: calc(100dvh - 126px);
+  }
+  .wifi-current {
+    padding-block: 7px;
+  }
+}
+@media (max-width: 480px) {
+  .wifi-current {
+    padding: 10px;
+    gap: 6px;
+  }
+  .wifi-current > svg,
+  .wifi-current span svg,
+  .wifi-footer svg {
+    display: none;
+  }
+  .wifi-footer {
+    gap: 4px;
+  }
+  .wifi-footer a,
+  .wifi-footer button {
+    font-size: 13px;
+  }
+  .wifi-current small {
+    white-space: normal;
+  }
 }
 dialog:not(.modal):not(.idle-screen) {
   margin: auto;

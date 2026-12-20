@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect or restore the GoldenMate 12.8 V 10 Ah 4S LiFePO4 gauge on an installed Pi."""
+"""Inspect, qualify or restore the GoldenMate 12.8 V 10 Ah 4S LiFePO4 gauge on an installed Pi."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
+import battery_learning as learning
 import battery_setup as battery
 from updater import UpdateError, motion_lock
 
@@ -20,7 +21,7 @@ LOCK = Path("/run/sourccey-motion.lock")
 CONTROL = "/run/sourccey-host/control"
 
 
-def live_status():
+def host_status():
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(3)
         client.connect(CONTROL)
@@ -28,7 +29,11 @@ def live_status():
         reply = json.loads(client.makefile("rb").readline(65536))
     if "error" in reply:
         raise ValueError(reply["error"])
-    battery.report(reply["data"]["sample"].get("battery"))
+    return reply["data"]
+
+
+def live_status():
+    battery.report(host_status()["sample"].get("battery"))
     print("Live host sample. Use diagnose with the host stopped for Update Status.")
 
 
@@ -44,6 +49,13 @@ def require_stopped():
         )
 
 
+def run_lock():
+    path = learning.ROOT / "session.lock"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.touch(mode=0o600, exist_ok=True)
+    return motion_lock(path)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="action")
@@ -53,6 +65,38 @@ def main(argv=None):
     commands.add_parser(
         "diagnose", help="Read gauge identity, Update Status and raw measurements"
     )
+    commands.add_parser(
+        "backup", help="Save calibration, settings and learned blocks for review"
+    )
+    check = commands.add_parser(
+        "calibrate",
+        allow_abbrev=False,
+        help="Check calibration against independent measurements (read only)",
+    )
+    check.add_argument(
+        "--reference-ma",
+        type=int,
+        required=True,
+        help="Signed meter current in mA (negative for discharge)",
+    )
+    check.add_argument(
+        "--reference-mv", type=int, required=True, help="Meter voltage in mV"
+    )
+    learn = commands.add_parser(
+        "learn",
+        allow_abbrev=False,
+        help="Guided robot load check, or supervise a prepared bench cycle",
+    )
+    learn.add_argument(
+        "--bench",
+        action="store_true",
+        help="Monitor a prepared 0x04 gauge with external cutoff and separately powered logger",
+    )
+    commands.add_parser(
+        "progress",
+        help="Show latest stored sample and phase, without accessing the gauge",
+    )
+    commands.add_parser("export", help="Package a completed bench run for review")
     flash = commands.add_parser(
         "reflash",
         help="Restore the learned profile, including on an already learned gauge",
@@ -77,6 +121,16 @@ def main(argv=None):
         live_status()
         return
 
+    if args.action == "progress":
+        return learning.progress(learning.ROOT)
+    if args.action == "export":
+        return learning.export(learning.ROOT)
+    if args.action == "learn" and not args.bench:
+        if not sys.stdin.isatty():
+            raise ValueError("Run the guided load check in an interactive terminal.")
+        with run_lock():
+            return learning.survey(host_status, learning.ROOT)
+
     config = UNIT.read_text()
     python = re.search(r"^Environment=KIOSK_PYTHON=(/\S+)$", config, re.M)
     user = re.search(r"^User=(\S+)$", config, re.M)
@@ -98,7 +152,16 @@ def main(argv=None):
         require_stopped()
         if args.action == "diagnose":
             battery.diagnose()
-        else:
+        elif args.action == "backup":
+            learning.backup(learning.Gauge(), learning.ROOT)
+        elif args.action == "calibrate":
+            learning.calibrate(
+                learning.Gauge(), learning.ROOT, args.reference_ma, args.reference_mv
+            )
+        elif args.action == "learn" and args.bench:
+            with run_lock():
+                learning.monitor(learning.Gauge(), learning.ROOT)
+        elif args.action == "reflash":
             battery.reflash(
                 battery.gauge_state(), firmware=args.firmware, dry_run=args.dry_run
             )
@@ -107,6 +170,10 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         main()
+    except (EOFError, KeyboardInterrupt):
+        sys.exit(
+            "Interrupted. Check charger and load connections. Software cannot disconnect them."
+        )
     except (
         OSError,
         ValueError,

@@ -95,23 +95,25 @@ export function batteryView(sample?: Battery | null) {
         : uncertain
           ? "Gauge readings are unreliable. Check the pack voltage and gauge setup. Charging cannot be confirmed from the cable alone."
           : capacityWarning
-            ? "Check gauge calibration. Capacity is inconsistent with the 10 Ah pack. The charge percentage may be inaccurate."
+            ? "Check gauge calibration. The capacity estimate conflicts with the 10 Ah rating, so the percentage is approximate."
             : !b
               ? "Waiting for fresh battery readings."
-              : "The lightning bolt appears when current flows into the battery. A plugged-in charger can be idle.",
+              : "The lightning bolt shows when current flows into the battery.",
+    status,
     readings: {
-      "Battery Life": level,
-      "Charge status": status,
-      Voltage: voltage === null ? "Unavailable" : voltage.toFixed(2) + " V",
-      Current:
-        current === null ? "Unavailable" : Math.abs(current).toFixed(3) + " A",
+      ...(voltage !== null ? { Voltage: voltage.toFixed(2) + " V" } : {}),
+      ...(current !== null
+        ? { Current: Math.abs(current).toFixed(3) + " A" }
+        : {}),
       "Rated capacity": "10 Ah · 128 Wh",
-      "Remaining estimate":
-        capacity !== null && finite(left) && left >= 0 && left <= capacity
-          ? left.toFixed(2) + " Ah"
-          : "Unavailable",
-      "Full charge estimate":
-        capacity === null ? "Unavailable" : capacity.toFixed(2) + " Ah",
+      ...(capacity !== null && finite(left) && left >= 0 && left <= capacity
+        ? {
+            "Estimated charge":
+              left.toFixed(2) + " / " + capacity.toFixed(2) + " Ah",
+          }
+        : {}),
+    },
+    diagnostics: {
       ...(finite(b?.max_error) && b.max_error >= 0 && b.max_error <= 100
         ? { "Gauge MaxError": b.max_error + "%" }
         : {}),
