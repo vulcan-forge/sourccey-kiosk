@@ -380,10 +380,13 @@ def field(data, key):
     return value
 
 
+ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
+
+
 def complete_calibration(value):
     if not isinstance(value, dict):
         return False
-    for joint in ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"):
+    for joint in ARM_JOINTS:
         motor = value.get(joint)
         if not isinstance(motor, dict) or not all(
             type(motor.get(field)) is int
@@ -414,6 +417,11 @@ def _handle(data):
                     else None
                 )
                 result[side] = {"saved": complete_calibration(value)}
+                if result[side]["saved"] and data.get("include_values") is True:
+                    result[side]["joints"] = {
+                        name: {field: value[name][field] for field in ("id", "drive_mode", "homing_offset", "range_min", "range_max")}
+                        for name in ARM_JOINTS
+                    }
             except (OSError, ValueError):
                 result[side] = {"saved": False}
         return result

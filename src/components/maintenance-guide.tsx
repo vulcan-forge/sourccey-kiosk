@@ -89,19 +89,22 @@ function Confirm({
       {full ? (
         <p className="pose-warning">
           Only use this if you know how to recover a miscalibrated robot. The
-          lift and both arms will move to their mechanical limits and overwrite
-          the saved ranges.
+          lift moves to its limits. The right arm starts three seconds after the
+          left. Both arms move together and overwrite saved ranges.
         </p>
       ) : (
         <>
           <p className="pose-warning">
-            <strong>Full reset included.</strong> After standard calibration,
-            both arms and the lift move to their mechanical limits and overwrite
-            saved ranges.
+            <strong>Full reset included.</strong> Standard calibration, full
+            reset with both arms moving together, then standard calibration
+            again. The last pass replaces measured arm ranges with the packaged
+            ones.
           </p>
           <p>
-            QA then tests each joint, both grippers, lift travel, every drive
-            direction and the IMU. Watch the wheels to verify rotation.
+            QA moves all joints, grippers and lift, then commands six wheel
+            directions. Watch the wheels to verify rotation. It checks the IMU,
+            battery, audio connections and LiDAR, then previews all five cameras
+            locally.
           </p>
         </>
       )}
@@ -133,6 +136,139 @@ function Confirm({
   );
 }
 
+type Preview = { image?: string; points?: [number, number][] };
+type Joint = {
+  id: number;
+  drive_mode: number;
+  homing_offset: number;
+  range_min: number;
+  range_max: number;
+};
+
+function CalibrationValues() {
+  const [open, setOpen] = useState(false);
+  const [values, update] =
+    useState<Record<string, { joints?: Record<string, Joint> }>>();
+  const [error, fail] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void call<Record<string, { joints?: Record<string, Joint> }>>(
+      "calibration",
+      { include_values: true },
+    )
+      .then((data) => {
+        if (live) update(data);
+      })
+      .catch(() => {
+        if (live) fail(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [open]);
+  return (
+    <details
+      className="box saved-values"
+      onToggle={(e) => {
+        setOpen(e.currentTarget.open);
+        update(undefined);
+        fail(false);
+      }}
+    >
+      <summary>Saved calibration values</summary>
+      {open &&
+        (error ? (
+          <p role="alert">Could not read saved calibration.</p>
+        ) : !values ? (
+          <p>Loading…</p>
+        ) : (
+          <>
+            <p>Saved encoder values in ticks. These are not live positions.</p>
+            {["left", "right"].map((side) => {
+              const joints = values[side]?.joints;
+              return (
+                <div key={side}>
+                  <h3>{side === "left" ? "Left" : "Right"} arm</h3>
+                  {joints ? (
+                    <table>
+                      <thead>
+                        <tr>
+                          {["Joint", "ID", "Mode", "Offset", "Min", "Max"].map(
+                            (k) => (
+                              <th key={k}>{k}</th>
+                            ),
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.entries(joints).map(([joint, m]) => (
+                          <tr key={joint}>
+                            <th scope="row">{joint.replaceAll("_", " ")}</th>
+                            <td>{m.id}</td>
+                            <td>{m.drive_mode}</td>
+                            <td>{m.homing_offset}</td>
+                            <td>{m.range_min}</td>
+                            <td>{m.range_max}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p>No complete calibration saved.</p>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        ))}
+    </details>
+  );
+}
+
+function SensorView({ frame, stage }: { frame: Preview; stage: string }) {
+  if (frame.image)
+    return (
+      <div className="pose-panel sensor-preview">
+        <Image
+          unoptimized
+          width={240}
+          height={180}
+          alt={stage}
+          src={"data:image/jpeg;base64," + frame.image}
+        />
+      </div>
+    );
+  return (
+    <div className="pose-panel sensor-preview">
+      <svg
+        aria-label="LiDAR returns within five metres"
+        role="img"
+        viewBox="-110 -110 220 220"
+      >
+        {[20, 40, 60, 80, 100].map((r) => (
+          <circle key={r} r={r} fill="none" stroke="#ffffff30" />
+        ))}
+        <path d="M0 -100V100 M-100 0H100" stroke="#ffffff30" />
+        <path d="M0 -6l4 9 -4 -2 -4 2Z" fill="#fb923c" />
+        {frame.points?.map(
+          ([angle, metres], i) =>
+            metres <= 5 && (
+              <circle
+                key={i}
+                cx={20 * metres * Math.sin((angle * Math.PI) / 180)}
+                cy={-20 * metres * Math.cos((angle * Math.PI) / 180)}
+                r="1.7"
+                fill="#5ee6b6"
+              />
+            ),
+        )}
+      </svg>
+      <small>1 metre per ring</small>
+    </div>
+  );
+}
+
 export default function MaintenanceGuide({
   qa,
   pose,
@@ -146,6 +282,9 @@ export default function MaintenanceGuide({
   const [confirm, ask] = useState<{ job: ResetJob; epoch: string }>();
   const [session, setSession] = useState("");
   const [error, fail] = useState("");
+  const [frame, setFrame] = useState<Preview>({});
+  const [started, track] = useState<string>();
+
   const [pending, wait] = useState(false);
   const report = state?.maintenance;
   const running = report?.result === "running";
@@ -161,14 +300,21 @@ export default function MaintenanceGuide({
       state.sample.control?.actions_enabled === false &&
       !state.sample.control.owner);
   const busy = pending || state?.stopping;
-  const canStart = !!(available && supported && !busy && !running && !session);
+  const completed = !!(
+    report &&
+    !running &&
+    state?.epoch !== started &&
+    available
+  );
+  const active = !!session && !completed;
+  const canStart = !!(available && supported && !busy && !running && !active);
   const relevant = report && (running || qa === (report.job === "qa"));
   const title = qa ? "Robot QA" : "Calibration";
 
   // Only this mounted, visible screen can renew the job it started. A stale
   // window, navigation or loss of IPC cannot resume an interrupted run.
   useEffect(() => {
-    if (!session) return;
+    if (!session || completed) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     function end() {
@@ -179,7 +325,8 @@ export default function MaintenanceGuide({
     async function pulse() {
       if (!live || document.hidden) return end();
       try {
-        await call("maintenancePulse", { session });
+        const next = await call<Preview>("maintenancePulse", { session });
+        if (live && qa) setFrame(next ?? {});
         if (live) timer = setTimeout(pulse, 250);
       } catch {
         if (live) end();
@@ -203,14 +350,16 @@ export default function MaintenanceGuide({
       window.removeEventListener("blur", end);
       window.removeEventListener("sourccey:screen-idle", end);
     };
-  }, [session]);
+  }, [session, qa, completed]);
 
   async function run(op: Job | "stop") {
     wait(true);
     fail("");
     const epoch = confirm?.epoch ?? state?.epoch;
     ask(undefined);
-    if (op === "stop") setSession("");
+    setSession("");
+    setFrame({});
+    if (op !== "stop") track(epoch);
     try {
       const response = await call<{ session?: string }>(op, {
         epoch,
@@ -246,9 +395,13 @@ export default function MaintenanceGuide({
         )}
       </div>
       <div className="pose-card">
-        <Pose src={pose} />
+        {qa && running && active && (frame.image || frame.points) ? (
+          <SensorView frame={frame} stage={report.stage} />
+        ) : (
+          <Pose src={pose} />
+        )}
         <div className="pose-content">
-          {running || session ? (
+          {running || active ? (
             <>
               <span className="pose-eyebrow">
                 {report ? names[report.job] : title}
@@ -260,6 +413,9 @@ export default function MaintenanceGuide({
                     ? report.stage
                     : "Preparing hardware…"}
               </h3>
+              {report?.detail && (
+                <p className="sensor-detail">{report.detail}</p>
+              )}
               <p>Stay on this screen. Keep clear until all motion stops.</p>
               <button
                 className="pose-danger"
@@ -272,7 +428,16 @@ export default function MaintenanceGuide({
             </>
           ) : (
             <>
-              <h3>Match this pose</h3>
+              {relevant && report.result === "passed" ? (
+                <h3 className="pose-complete" role="status">
+                  {qa ? "QA checks complete" : names[report.job] + " complete"}
+                </h3>
+              ) : (
+                <h3>Match this pose</h3>
+              )}
+              {qa && relevant && report.result === "passed" && (
+                <p>Verify wheel rotation and camera views visually.</p>
+              )}
               <ol className="pose-steps">
                 <li>
                   <ShoulderDetail src={shoulder} />
@@ -281,29 +446,15 @@ export default function MaintenanceGuide({
                 <li>Align each gripper with its arm.</li>
               </ol>
               {!qa && <p>Support the arms when torque releases. Keep clear.</p>}
-              {relevant && (
+              {relevant && report.result !== "passed" && (
                 <div className={"pose-result " + report.result} role="status">
                   <strong>
-                    {names[report.job]}{" "}
-                    {report.result === "passed"
-                      ? qa
-                        ? "checks complete"
-                        : "complete"
-                      : report.result}
+                    {names[report.job]} {report.result}
                   </strong>
-                  {report.result !== "passed" ? (
-                    <p>
-                      {report.stage} · {report.error || "Check service logs."}{" "}
-                      Verify calibration before restarting.
-                    </p>
-                  ) : (
-                    qa && (
-                      <p>
-                        Verify wheel rotation visually. Drive commands have no
-                        encoder feedback.
-                      </p>
-                    )
-                  )}
+                  <p>
+                    {report.stage} · {report.error || "Check service logs."}{" "}
+                    Verify calibration before restarting.
+                  </p>
                 </div>
               )}
               {blocked && <p className="pose-warning">{blocked}</p>}
@@ -340,6 +491,36 @@ export default function MaintenanceGuide({
           start={() => void run(confirm.job)}
           disabled={!canStart || state?.epoch !== confirm.epoch}
         />
+      )}
+
+      {!qa && !running && !active && <CalibrationValues />}
+      {qa && (
+        <div className="box qa-steps">
+          <h3>
+            {report?.job === "qa" && report.history?.length
+              ? "QA activity"
+              : "QA sequence"}
+          </h3>
+          {report?.job === "qa" && report.history?.length ? (
+            <ol reversed>
+              {[...report.history].reverse().map((entry, i) => (
+                <li key={i}>{entry}</li>
+              ))}
+            </ol>
+          ) : (
+            <ol>
+              <li>
+                Standard calibration → advanced reset → standard calibration
+              </li>
+              <li>Both arms, grippers and lift</li>
+              <li>
+                Forward, backward, strafe left and right, turn left and right
+              </li>
+              <li>IMU, battery, audio connections and LiDAR</li>
+              <li>Five local camera previews</li>
+            </ol>
+          )}
+        </div>
       )}
     </section>
   );

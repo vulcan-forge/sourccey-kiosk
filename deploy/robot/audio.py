@@ -28,12 +28,29 @@ class AudioSettings:
             )
         operation = request.get("op")
         command = {"operation": "audio_status"}
-        if operation in ("audioDirection", "audioVolume"):
+        if operation in ("audioDirection", "audioVolume", "audioTest"):
             if request.get("session_id") != identity.get("session_id"):
                 raise ValueError(
                     "Audio session changed. Refresh settings and try again."
                 )
-            if operation == "audioDirection":
+            if operation == "audioTest":
+                if request.get("direction") == "microphone":
+                    command = dict(
+                        operation="record_microphone",
+                        device_id="microphone",
+                        duration_ms=1800,
+                        max_duration_ms=3500,
+                        level_only=True,
+                    )
+                elif request.get("direction") == "playback":
+                    command = dict(
+                        operation="test_speaker",
+                        device_id="speaker",
+                        max_duration_ms=3000,
+                    )
+                else:
+                    raise ValueError("Invalid test direction")
+            elif operation == "audioDirection":
                 if (
                     request.get("direction") not in ("microphone", "playback")
                     or type(request.get("enabled")) is not bool
@@ -61,7 +78,7 @@ class AudioSettings:
             schema_version=4,
             kind="audio_event",
             request_id=uuid.uuid4().hex,
-            ttl_ms=2000,
+            ttl_ms=600 if operation == "audioTest" else 2000,
             command=command,
             **{key: identity[key] for key in ("session_id", "robot_id", "profile_id")},
         )
@@ -81,6 +98,13 @@ class AudioSettings:
             )
         if result.get("status") != "completed":
             raise ValueError(result.get("detail", "Audio request failed"))
+        if operation == "audioTest":
+            if request["direction"] == "microphone":
+                level = result.get("level_dbfs")
+                if type(level) is not int or not -100 <= level <= 0:
+                    raise ValueError("Microphone level unavailable")
+                return {"level": level}
+            return {"played": True}
         audio = result.get("audio_state")
         if (
             not isinstance(audio, dict)
@@ -109,7 +133,8 @@ class Client:
         self.socket.connect("tcp://127.0.0.1:5557")
 
     def request(self, event):
-        deadline, next_send = time.monotonic() + 2.5, 0
+        testing = event["command"]["operation"] in ("test_speaker", "record_microphone")
+        deadline, next_send = time.monotonic() + (5 if testing else 2.5), 0
         while time.monotonic() < deadline:
             if time.monotonic() >= next_send:
                 try:

@@ -2,6 +2,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { call } from "./station";
+import WifiPicker from "./wifi-picker";
+import { Modal } from "./modal";
 import { Icon } from "./icon";
 const subscribeNative = () => () => {};
 export type Network = {
@@ -22,8 +24,8 @@ export default function NetworkSettings() {
   const [net, set] = useState<Network>(),
     [busy, wait] = useState(false),
     [message, say] = useState(""),
-    [ssid, name] = useState(""),
-    [password, secret] = useState(""),
+    [panel, open] = useState<"wifi" | "wired" | "manage">(),
+    [forget, select] = useState<string[]>(),
     [apSSID, apName] = useState(""),
     [apPassword, apSecret] = useState(""),
     [visible, show] = useState(false);
@@ -52,7 +54,7 @@ export default function NetworkSettings() {
     try {
       const value = await call<Network>(op, { name, password });
       set(value);
-      secret("");
+      select(undefined);
       apSecret("");
       show(false);
       say(
@@ -96,6 +98,171 @@ export default function NetworkSettings() {
         <p className="feedback" role="status">
           {message}
         </p>
+      )}
+      <section className="box" id="network">
+        <div className="card-heading">
+          <div>
+            <h2>Wi-Fi &amp; Ethernet</h2>
+            <p>
+              {net?.ip ||
+                (net ? "No address assigned" : "Checking connections…")}
+            </p>
+          </div>
+          <button
+            aria-label="Refresh connections"
+            disabled={busy || !native}
+            onClick={() => void run("network")}
+          >
+            <Icon name="refresh" />
+          </button>
+        </div>
+        {(["wifi", "wired"] as const).map((kind) => {
+          const wifi = kind === "wifi";
+          const device = net?.devices.find(
+            (d) => d[1] === (wifi ? "wifi" : "ethernet"),
+          );
+          const info =
+            wifi && net?.hotspot?.active
+              ? "Broadcasting robot Wi-Fi"
+              : wifi && net?.wifiEnabled === false
+                ? "Wi-Fi is off"
+                : device?.[2] === "connected"
+                  ? device[3] || "Connected"
+                  : device?.[2] || (net ? "Not connected" : "Loading…");
+          return (
+            <button
+              className="connection-link"
+              key={kind}
+              disabled={busy || !native}
+              onClick={() => open(kind)}
+            >
+              <Icon name={wifi ? "network" : "ethernet"} />
+              <span>
+                <strong>{wifi ? "Wi-Fi" : "Ethernet"}</strong>
+                <small>{info}</small>
+              </span>
+              <Icon name="arrow" />
+            </button>
+          );
+        })}
+        <button
+          className="connection-link"
+          disabled={!enabled || busy}
+          onClick={() => open("manage")}
+        >
+          <Icon name="settings" />
+          <span>Saved connections &amp; Wi-Fi radio</span>
+          <Icon name="arrow" />
+        </button>
+      </section>
+      {panel && (
+        <Modal
+          title={
+            panel === "wifi"
+              ? "Wi-Fi"
+              : panel === "wired"
+                ? "Ethernet"
+                : "Manage connections"
+          }
+          className={
+            panel === "wifi"
+              ? "system-modal network-modal"
+              : "connection-dialog"
+          }
+          close={() => {
+            open(undefined);
+            select(undefined);
+          }}
+        >
+          {panel === "wifi" ? (
+            <WifiPicker onChange={set} />
+          ) : (
+            <fieldset disabled={busy || !enabled}>
+              {message && <p role="status">{message}</p>}
+              {panel === "manage" && (
+                <div className="row control-toggle">
+                  <span>Wi-Fi radio</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label="Enable Wi-Fi"
+                    checked={net?.wifiEnabled === true}
+                    disabled={
+                      net?.wifiEnabled === undefined || net.hotspot?.active
+                    }
+                    onChange={() =>
+                      void run("radio", net?.wifiEnabled ? "off" : "on")
+                    }
+                  />
+                </div>
+              )}
+              {net?.devices
+                .filter(
+                  (d) => d[1] === (panel === "wired" ? "ethernet" : "wifi"),
+                )
+                .map(([id, type, state, profile]) => (
+                  <div className="row" key={id}>
+                    <span>
+                      {profile || id} · {state}
+                    </span>
+                    {state === "connected" ? (
+                      <button
+                        disabled={type === "wifi" && net.hotspot?.active}
+                        onClick={() => void run("disconnect", id)}
+                      >
+                        Disconnect
+                      </button>
+                    ) : type === "ethernet" ? (
+                      <button onClick={() => void run("ethernet", id)}>
+                        Connect Ethernet
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              {panel === "wired" &&
+                !net?.devices.some((d) => d[1] === "ethernet") && (
+                  <p>No Ethernet interface detected.</p>
+                )}
+              {panel === "manage" && (
+                <>
+                  <h3>Saved connections</h3>
+                  {!net?.saved.length && <p>No saved connections.</p>}
+                  {net?.saved.map(([id, title]) => (
+                    <div key={id} className="row">
+                      <span>
+                        {forget?.[0] === id ? "Forget " + title + "?" : title}
+                      </span>
+                      <div>
+                        {forget?.[0] === id ? (
+                          <>
+                            <button onClick={() => select(undefined)}>
+                              Cancel
+                            </button>
+                            <button
+                              className="danger"
+                              onClick={() => void run("forget", id)}
+                            >
+                              Forget
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button onClick={() => void run("activate", id)}>
+                              Connect
+                            </button>
+                            <button onClick={() => select([id, title])}>
+                              Forget
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
+            </fieldset>
+          )}
+        </Modal>
       )}
       <section className="box" id="hotspot">
         <h2>Robot Wi-Fi Router</h2>
@@ -185,123 +352,6 @@ export default function NetworkSettings() {
             onClick={() => void run("saveHotspot", apSSID, apPassword)}
           >
             Save Credentials
-          </button>
-        </fieldset>
-      </section>
-      <section className="box" id="network">
-        <div className="card-heading">
-          <div>
-            <h2>Wi-Fi & Ethernet</h2>
-            <p>{net?.ip || "No address available"}</p>
-          </div>
-          <button
-            onClick={() => void run("network")}
-            disabled={busy || !native}
-            className="icon-heading"
-          >
-            <Icon name="refresh" />
-            Refresh
-          </button>
-        </div>
-        <fieldset disabled={!enabled || busy}>
-          <div className="row control-toggle">
-            <span>Wi-Fi radio</span>
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label="Enable Wi-Fi"
-              checked={net?.wifiEnabled === true}
-              disabled={net?.wifiEnabled === undefined || !enabled || busy}
-              onChange={() =>
-                void run("radio", net?.wifiEnabled ? "off" : "on")
-              }
-            />
-          </div>
-          {net?.devices
-            .filter((d) => ["wifi", "ethernet"].includes(d[1]))
-            .map(([id, type, state, profile]) => (
-              <div className="row" key={id}>
-                <span>
-                  {id} · {profile} · {state}
-                </span>
-                {state === "connected" ? (
-                  <button onClick={() => void run("disconnect", id)}>
-                    Disconnect
-                  </button>
-                ) : type === "ethernet" ? (
-                  <button onClick={() => void run("ethernet", id)}>
-                    Connect Ethernet
-                  </button>
-                ) : null}
-              </div>
-            ))}
-          <h3>Saved connections</h3>
-          {net && !net.saved.length && (
-            <p className="hint">No saved connections.</p>
-          )}
-          {net?.saved.map(([id, title]) => (
-            <div className="row" key={id}>
-              <span>{title}</span>
-              <div>
-                <button onClick={() => void run("activate", id)}>
-                  Connect
-                </button>
-                <button
-                  className="danger"
-                  onClick={() => {
-                    if (window.confirm("Forget " + title + "?"))
-                      void run("forget", id);
-                  }}
-                >
-                  Forget
-                </button>
-              </div>
-            </div>
-          ))}
-          <h3>Nearby Wi-Fi</h3>
-          {net?.hotspot?.active && (
-            <p>Disable Robot Wi-Fi Router to scan and join another network.</p>
-          )}
-          {net?.wifi
-            .filter(
-              ([s], i, all) => s && all.findIndex((a) => a[0] === s) === i,
-            )
-            .map(([s, signal, security]) => (
-              <button
-                key={s}
-                onClick={() => {
-                  name(s);
-                  secret("");
-                }}
-              >
-                {s} · {signal}% · {security || "Open"}
-              </button>
-            ))}
-          <div className="form-grid">
-            <label>
-              Network name
-              <input
-                autoComplete="off"
-                value={ssid}
-                onChange={(e) => name(e.target.value)}
-              />
-            </label>
-            <label>
-              Network password
-              <input
-                type="password"
-                autoComplete="off"
-                value={password}
-                onChange={(e) => secret(e.target.value)}
-              />
-            </label>
-          </div>
-          <button
-            className="blue"
-            disabled={!ssid || net?.hotspot?.active}
-            onClick={() => void run("join", ssid, password)}
-          >
-            Join network
           </button>
         </fieldset>
       </section>

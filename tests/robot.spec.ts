@@ -78,6 +78,10 @@ test.beforeEach(async ({ page }) => {
           if (!input) return {};
           actions.push(input);
           switch (input.op) {
+            case "audioTest":
+              return input.direction === "playback"
+                ? { played: true }
+                : { level: -22 };
             case "audioStatus":
               if (Reflect.get(window, "audioFailure"))
                 throw Error("Audio service disconnected");
@@ -258,17 +262,16 @@ test("touch keyboard edits a network password without persisting it", async ({
   page,
 }) => {
   await page.goto("/settings/network/");
+  await page.getByRole("button", { name: /^Wi-Fi / }).click();
   await page.getByRole("button", { name: /Workshop/ }).click();
   const input = page
-    .locator("#network")
+    .getByRole("dialog")
     .getByLabel("Network password", { exact: true });
   await input.click();
   for (const name of ["a", "b", "⌫", "c", "Done"])
     await page.getByRole("button", { name, exact: true }).click();
   await expect(input).toHaveValue("ac");
-  await expect(
-    page.locator("#network").getByLabel("Network name", { exact: true }),
-  ).toHaveValue("Workshop");
+  await expect(page.getByRole("dialog")).toContainText("Workshop");
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
 });
 test("offline controls stay disabled", async ({ page }) => {
@@ -686,8 +689,11 @@ test("custom environment and log controls persist through their native operation
   await expect(page.getByRole("status")).toContainText("Environment saved");
   await page.goto("/settings/logs/");
   await expect(page.getByLabel("Service log output")).toContainText("Fixture");
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Clear Logs", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Clear logs" })
+    .click();
   await expect(page.getByLabel("Service log output")).toHaveText(
     "No logs available.",
   );
@@ -1345,6 +1351,7 @@ test("battery follows live charge and rejects uncommissioned gauge readings", as
   await tile.click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("Discharging");
+  await expect(dialog).not.toContainText(/lightning bolt/i);
   await update({
     voltage: 13.84,
     current_a: 0.02,
@@ -1648,7 +1655,7 @@ test("touch to wake timeout applies immediately and persists after reload", asyn
 }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 600 });
   await page.clock.install();
-  await page.goto("/settings/");
+  await page.goto("/settings/power/");
   const delay = page.getByRole("combobox", { name: "Touch to wake" });
   const cover = page.getByRole("dialog", { name: "Screen resting" });
   await expect(delay).toHaveValue("3");
@@ -1672,7 +1679,7 @@ test("Never keeps the display on without extending latched drive", async ({
   page,
 }) => {
   await page.clock.install();
-  await page.goto("/settings/");
+  await page.goto("/settings/power/");
   const delay = page.getByRole("combobox", { name: "Touch to wake" });
   await delay.selectOption("0");
   await page.reload();
@@ -1770,4 +1777,52 @@ test("Wi-Fi scan keeps the active connection visible while scrolling every resul
   await expect(
     dialog.getByRole("button", { name: "Turn on Wi-Fi" }),
   ).toBeVisible();
+});
+
+test("audio tests require an enabled device and show measured results", async ({
+  page,
+}) => {
+  await page.goto("/settings/audio/");
+  for (const [name, label] of [
+    ["microphone", "Microphone"],
+    ["speakers", "Speakers"],
+  ]) {
+    const testButton = page.getByRole("button", { name: "Test " + name });
+    await expect(testButton).toBeDisabled();
+    await page.getByRole("switch", { name: label + " enabled" }).click();
+    await testButton.click();
+    await expect(
+      page.getByText(
+        name === "microphone" ? /Sound detected.*-22/ : /Two notes played/,
+      ),
+    ).toBeVisible();
+  }
+});
+test("clear logs requires a local dialog and honors cancellation", async ({
+  page,
+}) => {
+  await page.goto("/settings/logs/");
+  const clear = page.getByRole("button", { name: "Clear Logs", exact: true });
+  await clear.click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByLabel("Service log output")).toContainText("Fixture:");
+  await clear.click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Clear logs" })
+    .click();
+  await expect(page.getByText("Logs cleared.")).toBeVisible();
+});
+test("power is a dedicated category and ethernet opens on demand", async ({
+  page,
+}) => {
+  await page.goto("/settings/");
+  await expect(page.getByLabel("Touch to wake")).toHaveCount(0);
+  await page.getByRole("link", { name: /Battery & Power/ }).click();
+  await expect(
+    page.getByRole("combobox", { name: "Touch to wake" }),
+  ).toBeVisible();
+  await page.goto("/settings/network/");
+  await page.getByRole("button", { name: /^Ethernet/ }).click();
+  await expect(page.getByRole("dialog", { name: "Ethernet" })).toBeVisible();
 });

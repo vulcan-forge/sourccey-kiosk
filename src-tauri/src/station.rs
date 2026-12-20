@@ -13,12 +13,12 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
     let mut output = Vec::new();
     let audio = matches!(
         input["op"].as_str(),
-        Some("audioStatus" | "audioDirection" | "audioVolume")
+        Some("audioStatus" | "audioDirection" | "audioVolume" | "audioTest")
     );
     match input["op"].as_str().unwrap_or_default() {
         "status" | "observe" | "disarm" | "remote" | "local" | "stop" | "drive" | "calibrate"
         | "full" | "qa" | "maintenancePulse" | "untorque" | "audioStatus" | "audioDirection"
-        | "audioVolume" => {
+        | "audioVolume" | "audioTest" => {
             let mut socket = UnixStream::connect(if audio {
                 "/run/sourccey-host/audio-control"
             } else {
@@ -26,7 +26,7 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
             })
             .map_err(|_| "Robot service unavailable")?;
             socket
-                .set_read_timeout(Some(Duration::from_secs(if audio { 3 } else { 1 })))
+                .set_read_timeout(Some(Duration::from_secs(if audio { 6 } else { 1 })))
                 .map_err(|_| "Socket unavailable")?;
             socket.write_all(&bytes).map_err(|_| "Robot disconnected")?;
             socket

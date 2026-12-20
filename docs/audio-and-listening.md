@@ -258,3 +258,13 @@ Real Pi capture quality, USB removal, mixer support, actual speaker loudness,
 LAN latency, long-session sample continuity and Inkling transcription remain
 physical integration checks. Desktop browser timings and asset budgets do not
 measure native startup or physical Pi boot time.
+
+
+## Local sound checks
+
+In Settings → Audio, enable the direction you want to test. Test microphone
+measures about two seconds of input and reports the loudest 100 ms window in
+dBFS. It indicates sound level, without identifying speech or saving an audio
+clip. Test speakers plays two notes at the current output volume. Confirm by
+listening. Both use the existing audio owner, session checks and device policy.
+They are independent of QA's connection checks and require the bundled runtime.

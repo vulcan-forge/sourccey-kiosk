@@ -7,7 +7,7 @@ export default function Page() {
       <div className="page-heading">
         <small>YOUR ROBOT</small>
         <h2>General</h2>
-        <p>Display, SSH credentials and Vulcan pairing.</p>
+        <p>SSH credentials and Vulcan pairing.</p>
       </div>
       <Settings />
       <Pairing />

@@ -11,6 +11,7 @@ export default function AudioSettings() {
   const [busy, setBusy] = useState(false);
   const [volume, setVolume] = useState<number>();
   const [message, setMessage] = useState("");
+  const [test, setTest] = useState<{ direction: string; message: string }>();
   const pending = useRef(false);
   const live = useRef(false);
   const reading = useRef(false);
@@ -54,6 +55,7 @@ export default function AudioSettings() {
     setBusy(true);
     setError("");
     setMessage("");
+    setTest(undefined);
     try {
       const value = await call<AudioState>(op, {
         session_id: audio.session_id,
@@ -73,6 +75,45 @@ export default function AudioSettings() {
     } finally {
       pending.current = false;
       if (live.current) setBusy(false);
+    }
+  }
+  async function testDevice(direction: string) {
+    if (!audio || pending.current) return;
+    const mic = direction === "microphone";
+    pending.current = true;
+    revision.current += 1;
+    setBusy(true);
+    setMessage("");
+    setTest({ direction, message: mic ? "Speak now…" : "Playing two notes…" });
+    try {
+      const result = await call<{ level?: number; played?: boolean }>(
+        "audioTest",
+        { session_id: audio.session_id, direction },
+      );
+      if (live.current)
+        setTest({
+          direction,
+          message: mic
+            ? typeof result.level === "number"
+              ? (result.level > -48
+                  ? "Sound detected"
+                  : "Very quiet · try speaking closer") +
+                " (" +
+                result.level +
+                " dBFS)"
+              : "No level returned"
+            : result.played
+              ? "Two notes played. Did you hear them?"
+              : "Playback not confirmed.",
+        });
+    } catch (e) {
+      if (live.current) setTest({ direction, message: String(e) });
+    } finally {
+      pending.current = false;
+      if (live.current) {
+        setBusy(false);
+        void refresh();
+      }
     }
   }
   const supported = audio?.capabilities?.independent_switches === true;
@@ -299,6 +340,35 @@ export default function AudioSettings() {
                   </p>
                 </>
               )}
+              <div className="audio-test">
+                <button
+                  disabled={
+                    busy ||
+                    !healthy ||
+                    !enabled ||
+                    !allowed ||
+                    connected !== true ||
+                    audio?.playing ||
+                    audio?.capturing ||
+                    (direction === "playback" && audio?.volume_percent === 0)
+                  }
+                  onClick={() => void testDevice(direction)}
+                >
+                  <Icon
+                    name={direction === "microphone" ? "microphone" : "play"}
+                  />{" "}
+                  Test {direction === "microphone" ? "microphone" : "speakers"}
+                </button>
+                <p className="hint" role="status">
+                  {test?.direction === direction
+                    ? test.message
+                    : direction === "microphone"
+                      ? "Speak for two seconds. No audio is saved."
+                      : audio?.volume_percent === 0
+                        ? "Turn up the volume to test."
+                        : "Listen for two notes."}
+                </p>
+              </div>
             </section>
           ),
         )}

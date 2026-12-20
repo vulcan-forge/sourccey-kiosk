@@ -8,6 +8,8 @@ import sys
 import tempfile
 import time
 import unittest
+import threading
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
@@ -43,6 +45,13 @@ class Maintenance(unittest.TestCase):
         robot.z_actuator.read_position.side_effect = lambda: self.position
         self.imu = Mock()
         self.imu.read.return_value.valid = True
+        self.imu.read.return_value.accel_m_s2 = (0, 0, 9.8)
+        self.enterContext(patch.object(maintenance, "ARM_DELAY", 0))
+        for arm in (robot.left_arm, robot.right_arm):
+            arm.calibration = {
+                j: SimpleNamespace(homing_offset=0) for j in maintenance.JOINTS
+            }
+            arm.bus.sync_read.return_value = dict.fromkeys(maintenance.JOINTS, 2047)
         self.now = 0
 
         def advance(delta):
@@ -73,9 +82,9 @@ class Maintenance(unittest.TestCase):
         maintenance.run_qa(self.robot, self.imu, self.drive, Mock())
         self.assertEqual(
             self.directions,
-            ["q", "e", "w", "s", "a", "d", "wa", "sd", "wd", "sa", "z", "x"],
+            ["q", "e", "w", "s", "a", "d", "z", "x"],
         )
-        self.assertEqual(self.robot.stop_motion.call_count, 12)
+        self.assertEqual(self.robot.stop_motion.call_count, 8)
         self.assertEqual(self.imu.read.call_count, 6)
         for side, joints in self.positions.items():
             self.assertEqual(set(joints.values()), {0})
@@ -90,9 +99,56 @@ class Maintenance(unittest.TestCase):
                 getattr(self.robot, side + "_arm").auto_calibrate.call_args_list,
                 [
                     call(reverse=side == "right", full_reset=full)
-                    for full in (False, True)
+                    for full in (False, True, False)
                 ],
             )
+
+    def test_failed_return_blocks_rehoming_and_drive(self):
+        arm = self.robot.right_arm
+        origin = arm.bus.sync_read.return_value
+        arm.bus.sync_read.side_effect = [origin, dict(origin, gripper=2300)]
+        with self.assertRaisesRegex(RuntimeError, "gripper did not return"):
+            maintenance.run_qa(self.robot, self.imu, self.drive, Mock())
+        self.assertEqual(arm.auto_calibrate.call_count, 2)
+        self.robot.send_action.assert_not_called()
+        self.assertFalse(self.directions)
+
+    def test_pose_compares_physical_angles_across_recenter(self):
+        origin = maintenance.encoder_pose(self.robot)
+        arm = self.robot.right_arm
+        arm.calibration["shoulder_lift"].homing_offset = 123
+        arm.bus.sync_read.return_value["shoulder_lift"] -= 123
+        maintenance.verify_return(self.robot, origin)
+
+    def test_overlap_and_peer_cancellation(self):
+        left, right = self.robot.left_arm, self.robot.right_arm
+        ready = threading.Event()
+        released = threading.Event()
+
+        def first(**kwargs):
+            ready.set()
+            try:
+                while not released.wait(0.01):
+                    left.calibrator.checkpoint("homing")
+            finally:
+                released.set()
+
+        def second(**kwargs):
+            self.assertTrue(ready.wait(1))
+            raise OSError("bus fault")
+
+        left.auto_calibrate.side_effect = first
+        right.auto_calibrate.side_effect = second
+        with self.assertRaisesRegex(RuntimeError, "Right arm.*bus fault"):
+            maintenance.paired_reset(self.robot, Mock())
+        self.assertTrue(released.is_set())
+
+    def test_left_failure_during_stagger_never_starts_right(self):
+        self.robot.left_arm.auto_calibrate.side_effect = OSError("bus")
+        with patch.object(maintenance, "ARM_DELAY", 3):
+            with self.assertRaisesRegex(RuntimeError, "Left arm"):
+                maintenance.paired_reset(self.robot, Mock())
+        self.robot.right_arm.auto_calibrate.assert_not_called()
 
     def test_no_motion_on_invalid_imu_or_stalled_arm(self):
         self.imu.read.return_value.valid = False
@@ -254,6 +310,23 @@ class Supervisor(unittest.TestCase):
         self.child.send_signal.assert_called_once_with(signal.SIGINT)
         self.child.poll.return_value = 0
         self.assertEqual(self.host.status()["maintenance"]["result"], "cancelled")
+
+    def test_qa_frames_only_go_to_leased_screen(self):
+        pulse = self.start()
+        self.host.handle(pulse)
+        self.channel.recv(1)
+        frame = "x" * 18000
+        self.channel.send(
+            json.dumps(dict(stage="Camera", error="", image=frame)).encode()
+        )
+        self.assertNotIn(frame, json.dumps(self.host.status()))
+        with self.assertRaises(ValueError):
+            self.host.handle(dict(pulse, session="stale"))
+        self.assertEqual(self.host.handle(pulse), dict(image=frame))
+        self.channel.send(json.dumps(dict(stage="Complete", error="")).encode())
+        self.child.poll.return_value = 0
+        self.assertEqual(self.host.status()["maintenance"]["result"], "passed")
+        self.assertFalse(self.host.preview)
 
     def test_pass_requires_completion_and_clean_exit(self):
         self.start()

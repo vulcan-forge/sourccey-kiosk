@@ -19,7 +19,8 @@ export default function SettingsNav() {
       <nav aria-label="Settings categories">
         {(
           [
-            ["/settings/", "General", "robot", "Display & account"],
+            ["/settings/", "General", "robot", "Account & pairing"],
+            ["/settings/power/", "Battery & Power", "battery", "Touch to wake"],
             ["/settings/network/", "Network", "network", "Wi-Fi & connections"],
             ["/settings/audio/", "Audio", "speaker", "Microphone & speakers"],
             ["/settings/qa/", "QA", "check", "Robot motion tests"],
@@ -40,7 +41,7 @@ export default function SettingsNav() {
               aria-current={selected ? "page" : undefined}
             >
               <span
-                className={`settings-category-icon category-${title.toLowerCase()}`}
+                className={`settings-category-icon category-${icon === "battery" ? "power" : title.toLowerCase()}`}
               >
                 <Icon name={icon} />
               </span>

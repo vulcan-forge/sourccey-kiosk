@@ -27,7 +27,7 @@ for (const viewport of [
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Open battery details" }),
-    ).toContainText("Unavailable");
+    ).toContainText("Loading…");
     await expect(
       page.getByRole("link", { name: "Robot controls →" }),
     ).toHaveCount(0);
@@ -93,6 +93,7 @@ test("Settings categories fill the screen and preserve navigation", async ({
 }) => {
   for (const path of [
     "/settings/",
+    "/settings/power/",
     "/settings/network/",
     "/settings/audio/",
     "/settings/system/",

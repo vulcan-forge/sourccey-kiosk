@@ -17,7 +17,14 @@ test.beforeEach(async ({ page }) => {
           if (!input) return {};
           actions.push(input);
           switch (input.op) {
+            case "maintenancePulse":
+              return Reflect.get(window, "preview") || {};
             case "status":
+              if (Reflect.get(window, "finished") && report) {
+                report.result = "passed";
+                mode = "idle";
+                Reflect.set(window, "epoch", "new-session");
+              }
               return {
                 mode: Reflect.get(window, "mode") || mode,
                 protocol: 1,
@@ -28,7 +35,21 @@ test.beforeEach(async ({ page }) => {
                 maintenance: report,
               };
             case "calibration":
-              return { left: { saved: true }, right: { saved: false } };
+              return {
+                left: {
+                  saved: true,
+                  joints: {
+                    shoulder_pan: {
+                      id: 1,
+                      drive_mode: 0,
+                      homing_offset: 1234,
+                      range_min: 600,
+                      range_max: 3100,
+                    },
+                  },
+                },
+                right: { saved: false },
+              };
             case "qa":
             case "full":
             case "calibrate":
@@ -228,3 +249,48 @@ for (const route of ["/robot/calibrate/", "/settings/qa/"]) {
     },
   );
 }
+
+test("calibration completion releases the button and values can be inspected", async ({
+  page,
+}) => {
+  await page.goto("/robot/calibrate/");
+  const start = page.getByRole("button", { name: "Calibrate", exact: true });
+  await start.click();
+  await expect(page.getByRole("button", { name: "Stop now" })).toBeEnabled();
+  await page.evaluate(() => Reflect.set(window, "finished", true));
+  await expect(
+    page.getByText("Calibration complete", { exact: true }),
+  ).toBeVisible();
+  await page.getByText("Saved calibration values").click();
+  await expect(page.getByRole("cell", { name: "1234" })).toBeVisible();
+  await page.evaluate(() => Reflect.set(window, "finished", false));
+  await start.click();
+  await expect(page.getByRole("button", { name: "Stop now" })).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () =>
+        Reflect.get(window, "actions").filter(
+          (a: { op: string }) => a.op === "calibrate",
+        ).length,
+    ),
+  ).toBe(2);
+});
+test("QA shows session previews and clears them on stop", async ({ page }) => {
+  await page.goto("/settings/qa/");
+  await page.getByRole("button", { name: "Run QA" }).click();
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Start QA" }).click();
+  await page.evaluate(() =>
+    Reflect.set(window, "preview", { points: [[20, 1.4]] }),
+  );
+  await expect(page.getByRole("img", { name: /LiDAR returns/ })).toBeVisible();
+  await page.evaluate(() =>
+    Reflect.set(window, "preview", { image: "/9j/2Q==" }),
+  );
+  await expect(page.locator(".sensor-preview img")).toHaveAttribute(
+    "src",
+    /^data:image.jpeg/,
+  );
+  await page.getByRole("button", { name: "Stop now" }).click();
+  await expect(page.locator(".sensor-preview")).toHaveCount(0);
+});

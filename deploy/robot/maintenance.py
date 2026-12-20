@@ -1,5 +1,8 @@
 """Exclusive maintenance worker. Only the supervisor selects and starts a job."""
 
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import threading
 import json
 import signal
 import socket
@@ -15,25 +18,119 @@ JOINTS = (
     "wrist_roll",
     "gripper",
 )
-DIRECTIONS = ("w", "s", "a", "d", "wa", "sd", "wd", "sa", "z", "x")
+DIRECTIONS = {
+    "w": "Forward",
+    "s": "Backward",
+    "a": "Strafe left",
+    "d": "Strafe right",
+    "z": "Turn left",
+    "x": "Turn right",
+}
+ARM_DELAY = 3.0
+
+
+class PairedStop(BaseException):
+    """Unwind through driver retry handlers on cancellation."""
+
+
+def calibrate_side(robot, side, full):
+    arm = getattr(robot, side + "_arm")
+    arm.auto_calibrate(reverse=side == "right", full_reset=full)
+    if not arm.is_calibrated:
+        raise RuntimeError(
+            f"{side.capitalize()} arm calibration did not match the motors"
+        )
+
+
+def paired_reset(robot, report):
+    # One worker per independent serial bus. Keep the hardware lease until both
+    # have left the driver's torque-release finally block, including on SIGINT.
+    arms = {"left": robot.left_arm, "right": robot.right_arm}
+    if arms["left"].bus is arms["right"].bus or any(
+        not callable(getattr(a.calibrator, "checkpoint", None)) for a in arms.values()
+    ):
+        raise RuntimeError("Install the bundled runtime before advanced calibration")
+    stop = threading.Event()
+    stages = {"left": "starting", "right": "waiting"}
+    guard = threading.Lock()
+    errors = []
+
+    def checkpoint(side, stage):
+        if stop.is_set():
+            raise PairedStop
+        with guard:
+            if stages[side] != stage:
+                stages[side] = stage
+                report(f"Left · {stages['left']} / Right · {stages['right']}")
+        if stop.is_set():
+            raise PairedStop
+
+    def worker(side):
+        driver = arms[side].calibrator
+        previous = driver.checkpoint
+        try:
+            driver.checkpoint = lambda stage: checkpoint(side, stage)
+            checkpoint(side, "homing")
+            calibrate_side(robot, side, True)
+            checkpoint(side, "verified")
+        except PairedStop:
+            return
+        except BaseException as exc:
+            errors.append((side, exc))
+            stop.set()
+        finally:
+            driver.checkpoint = previous
+
+    report("Full reset · left arm first, right in 3 seconds")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            left = pool.submit(worker, "left")
+            if not stop.wait(ARM_DELAY):
+                right = pool.submit(worker, "right")
+                right.result()
+            left.result()
+        finally:
+            stop.set()
+    if errors:
+        side, exc = errors[0]
+        raise RuntimeError(f"{side.capitalize()} arm · {exc}") from exc
 
 
 def calibrate(robot, full, report):
-    # Run one side at a time so cancellation cannot leave background limit
-    # searches running after the supervisor has released the hardware lock.
     if not robot.control_capabilities()["lift_ready"]:
         raise RuntimeError("Lift unavailable. Check the actuator and position sensor.")
     report("Finding lift limits" if full else "Checking lift calibration")
     if robot.z_actuator.calibrator.auto_calibrate(full_reset=full) is None:
         raise RuntimeError("Lift calibration failed")
+    if full:
+        paired_reset(robot, report)
+    else:
+        for side in ("left", "right"):
+            report(f"Standard calibration · {side} arm")
+            calibrate_side(robot, side, False)
+
+
+def encoder_pose(robot):
+    # Remove the homing offset before comparing poses. The shoulder frame
+    # can change between passes even though the physical pose is identical.
+    result = {}
     for side in ("left", "right"):
-        report(("Full reset" if full else "Standard calibration") + f" · {side} arm")
         arm = getattr(robot, side + "_arm")
-        arm.auto_calibrate(reverse=side == "right", full_reset=full)
-        if not arm.is_calibrated:
-            raise RuntimeError(
-                f"{side.capitalize()} arm calibration did not match the motors"
-            )
+        positions = arm.bus.sync_read("Present_Position", normalize=False)
+        for joint in JOINTS:
+            raw = positions[joint]
+            if type(raw) is not int or not 0 <= raw < 4096:
+                raise RuntimeError(f"Invalid {side} {joint} encoder reading")
+            result[side, joint] = (raw + arm.calibration[joint].homing_offset) % 4096
+    return result
+
+
+def verify_return(robot, start):
+    current = encoder_pose(robot)
+    for joint, origin in start.items():
+        # Allow a small settling error, never re-home an arm left mid-sweep.
+        if abs((current[joint] - origin + 2048) % 4096 - 2048) > 45:
+            raise RuntimeError(f"{' '.join(joint)} did not return to the starting pose")
 
 
 def read_joint(arm, joint):
@@ -114,9 +211,122 @@ def check_lift(robot, drive_factory, report):
 
 def check_imu(imu):
     for _ in range(3):
-        if not imu.read().valid:
+        sample = imu.read()
+        if not sample.valid:
             raise RuntimeError("Invalid IMU sample")
         time.sleep(0.05)
+    return sample
+
+
+def check_camera(name, config, report):
+    import cv2
+
+    label = name.replace("_", " ").title()
+    report(f"Camera · {label}")
+    cap = cv2.VideoCapture(str(config.index_or_path), cv2.CAP_V4L2)
+    try:
+        if not cap.isOpened():
+            raise RuntimeError(f"Cannot open {label} camera")
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.height)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        start = time.monotonic()
+        frames = 0
+        while time.monotonic() - start < 3:
+            ok, frame = cap.read()
+            if not ok or frame is None or not frame.size:
+                raise RuntimeError(f"No frame from {label} camera")
+            thumb = cv2.resize(frame, (240, 180), interpolation=cv2.INTER_AREA)
+            ok, jpeg = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, 60])
+            if not ok or jpeg.size > 42000:
+                raise RuntimeError("Cannot encode camera preview")
+            frames += 1
+            report(f"Camera · {label}", image=base64.b64encode(jpeg).decode("ascii"))
+            time.sleep(0.18)
+        if frames < 3:
+            raise RuntimeError(f"Insufficient frames from {label}")
+    finally:
+        cap.release()
+
+
+def check_lidar(report):
+    from lerobot_robot_sourccey.sensors.lidar.ld19 import LD19Reader
+
+    report("LiDAR · reading front scanner")
+    reader = LD19Reader()
+    try:
+        reader.connect()
+        for _ in range(10):
+            scan = reader.read_scan(timeout_s=1)
+            points = scan.valid_points
+            if not points:
+                raise RuntimeError("No valid LiDAR returns")
+            report(
+                "LiDAR · front scanner",
+                detail=f"{len(points)} returns · {scan.rotation_hz:.1f} Hz",
+                points=[
+                    [round(p.angle_deg, 1), round(p.distance_m, 3)]
+                    for p in points[:: max(1, len(points) // 150)]
+                ],
+            )
+            time.sleep(0.2)
+    finally:
+        reader.disconnect()
+
+
+def check_sensors(config, report):
+    from lerobot_robot_sourccey.battery.battery import get_battery_data
+    from lerobot_robot_sourccey.robots.sourccey.modules.events.devices import (
+        resolve_device,
+    )
+    from pathlib import Path
+
+    failures = []
+
+    def check(label, test):
+        try:
+            test()
+        except Exception as exc:
+            failures.append(f"{label} · {exc}")
+            report(f"{label} · failed", detail=str(exc)[:120])
+            time.sleep(1)
+
+    def battery():
+        report("Battery · reading gauge")
+        voltage = get_battery_data().voltage
+        if not 6 <= voltage <= 18:
+            raise RuntimeError("Invalid pack voltage")
+        report("Battery · pack voltage", detail=f"{voltage:.2f} V")
+        time.sleep(1)
+
+    def audio():
+        profile = json.loads(Path("/etc/sourccey-kiosk/events.json").read_text())
+        for name, direction in (("speaker", "playback"), ("microphone", "capture")):
+            device, error = resolve_device(profile[name + "_devices"][name], direction)
+            if not device:
+                raise RuntimeError(error or f"Missing {name}")
+            report(
+                f"Audio · {name} connected",
+                detail="Device check only · use Audio to test sound",
+            )
+            time.sleep(1)
+
+    check("Battery", battery)
+    check("Audio", audio)
+    check("LiDAR", lambda: check_lidar(report))
+    for name in (
+        "front_left",
+        "front_right",
+        "front_bottom",
+        "wrist_left",
+        "wrist_right",
+    ):
+        check(
+            name.replace("_", " "),
+            lambda name=name: check_camera(name, config.cameras[name], report),
+        )
+    if failures:
+        raise RuntimeError("; ".join(failures))
 
 
 def run_qa(robot, imu, drive_factory, report):
@@ -129,17 +339,31 @@ def run_qa(robot, imu, drive_factory, report):
         raise RuntimeError("Check the base, lift and arm configuration")
     report("Checking IMU")
     check_imu(imu)
-    calibrate(robot, False, report)
-    calibrate(robot, True, report)
+    calibrate(robot, False, lambda stage: report("1/3 · Standard · " + stage))
+    origin = encoder_pose(robot)
+    calibrate(robot, True, lambda stage: report("2/3 · Advanced · " + stage))
+    report("Verifying both arms returned to the starting pose")
+    verify_return(robot, origin)
+    calibrate(robot, False, lambda stage: report("3/3 · Standard · " + stage))
+    robot.disable_arm_torque()
     for side in ("left", "right"):
         check_arm(robot, side, report)
+    robot.disable_arm_torque()
     check_lift(robot, drive_factory, report)
-    for key in DIRECTIONS:
-        report("Drive · " + key.upper())
+    for index, (key, direction) in enumerate(DIRECTIONS.items(), 1):
+        report(
+            f"Wheels {index}/6 · {direction}",
+            detail="Watch the wheels to verify rotation",
+        )
         pulse(robot, drive_factory, key, 0.18)
-        time.sleep(0.25)
+        time.sleep(0.65)
     report("Verifying IMU")
-    check_imu(imu)
+    sample = check_imu(imu)
+    report(
+        "IMU · acceleration",
+        detail=" · ".join(f"{n:.2f}" for n in sample.accel_m_s2) + " m/s²",
+    )
+    time.sleep(1.5)
 
 
 def interrupt(*_):
@@ -147,8 +371,8 @@ def interrupt(*_):
 
 
 def main(mode, channel):
-    def report(stage, error=""):
-        channel.send(json.dumps({"stage": stage, "error": error}).encode())
+    def report(stage, error="", **extra):
+        channel.send(json.dumps({"stage": stage, "error": error, **extra}).encode())
 
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
@@ -176,6 +400,7 @@ def main(mode, channel):
                 cleanup.callback(imu.disconnect)
                 imu.connect()
                 run_qa(robot, imu, KioskDrive, report)
+                check_sensors(SourcceyConfig(id="sourccey"), report)
             else:
                 calibrate(robot, mode == "full", report)
             report("Stopping and releasing hardware")

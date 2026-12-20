@@ -20,6 +20,13 @@ export default function Page() {
               "Open Kiosk Update",
             ],
             [
+              "/settings/developer/#maintenance",
+              "Robot maintenance",
+              "Manage observations, calibration and arm torque.",
+              "robot",
+              "Open Robot maintenance",
+            ],
+            [
               "/settings/logs/",
               "Logs",
               "Review local app and robot service logs.",
@@ -29,7 +36,7 @@ export default function Page() {
             [
               "/settings/developer/",
               "Developer Settings",
-              "Cloud environments, endpoints and robot maintenance.",
+              "Cloud environments and connection endpoints.",
               "tools",
               "Open Developer Settings",
             ],

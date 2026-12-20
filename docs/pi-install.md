@@ -407,7 +407,7 @@ and [Raspberry Pi Touch Display 2 brightness documentation](https://www.raspberr
 
 Install the signed UI and matching robot runtime together for these controls.
 A UI-only upgrade can require **Repair robot runtime** before a job can start.
-Use **Robot → Calibrate** to see the pose. Tap **grommet strips** for an overhead
+Use **Robot → Calibrate** to see the pose. Tap **arm insert** for an overhead
 view of the holder. Align each shoulder pan with its grommet strips, rest both
 arms straight down. Turn each gripper so the line across its fingers follows the same 45° angle as the grommet strip on that side.
 The illustrations use Sourccey v1.1 Fusion URDF meshes and are visual guides only.
@@ -415,21 +415,29 @@ The amber indicator flags missing or incomplete calibration files, or an arm
 that is unavailable during active control.
 
 - **Calibrate** sets arm references from the pose and applies the packaged
-  ranges while preserving lift limits.
+  ranges while preserving lift limits. After completion, use **Calibrate** again
+  to repeat or expand **Saved calibration values** to inspect the last saved arm files.
 - **Advanced** physically seeks limits on the lift and both arms and overwrites
-  stored ranges. Reserve this procedure for trained operators.
+  stored ranges. After the lift, the left arm starts first and the right arm
+  follows three seconds later. Reserve this procedure for trained operators.
 - **Settings → QA** is a supervised bench test. Use a secure stand with all wheels
   clear, allow full travel, support the arms against drops, and keep everyone
   outside the motion area. Keep a physical power cutoff within reach.
   Review the [OSHA guidance on robot testing and safeguarding](https://www.osha.gov/otm/section-4-safety-hazards/chapter-4)
   when planning the test area.
 
-QA checks the IMU, runs standard calibration followed by a full reset, checks
-feedback on each of the twelve arm and gripper joints, tests lift travel in both
-directions (Q/E), then pulses W/S, A/D, WA/SD, WD/SA and Z/X at the lowest
-drive setting and rechecks the IMU. Observe each wheel response in person.
-There is no wheel encoder feedback. Camera, audio, LiDAR and battery commissioning
-are separate checks.
+QA checks the IMU before motion, runs standard calibration, then a full reset.
+It compares both arms with the starting pose using raw encoder positions and
+offsets. A discrepancy over 45 ticks stops QA. Otherwise standard calibration
+runs again automatically, replacing the measured arm ranges with packaged
+ranges. QA then tests all twelve joints, both lift directions, and the six
+wheel commands W/S, A/D and Z/X at the lowest drive setting. Verify wheel
+rotation visually because the base has no encoder feedback.
+
+The screen shows a stage history, IMU readings, battery voltage, audio device
+availability, a front LiDAR scan and live previews of all five cameras. Only
+the active QA screen receives previews. The service does not store frames.
+Use Settings → Audio for the optional microphone and speaker tests.
 
 Stay on the screen and supervise motion. **Stop now** interrupts the job.
 Losing the screen heartbeat also requests a stop. Software cancellation depends

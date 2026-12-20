@@ -39,7 +39,9 @@ function networks(net: Network) {
   };
 }
 
-export default function WifiPicker() {
+export default function WifiPicker({
+  onChange,
+}: { onChange?: (net: Network) => void } = {}) {
   const [net, setNet] = useState<Network>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -84,6 +86,7 @@ export default function WifiPicker() {
             : {};
       const data = await call<Network>(op, args);
       setNet(data);
+      onChange?.(data);
       choose(null);
     } catch (e) {
       setError(String(e));
@@ -252,9 +255,11 @@ export default function WifiPicker() {
               Other network
             </button>
           )}
-          <Link href="/settings/network/">
-            All network settings <Icon name="arrow" />
-          </Link>
+          {!onChange && (
+            <Link href="/settings/network/">
+              All network settings <Icon name="arrow" />
+            </Link>
+          )}
         </div>
       )}
     </div>

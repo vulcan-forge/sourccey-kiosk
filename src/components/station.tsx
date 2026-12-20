@@ -27,6 +27,8 @@ export type State = {
   maintenance?: {
     job: "calibrate" | "full" | "qa";
     stage: string;
+    detail?: string;
+    history?: string[];
     result: "running" | "passed" | "failed" | "cancelled";
     error: string;
   } | null;
@@ -346,13 +348,15 @@ export function SystemDialog({
             <strong style={{ color: battery.color }}>{battery.level}</strong>
             <span>{battery.status}</span>
           </div>
-          <p
-            className={
-              battery.uncertain ? "battery-warning" : "dialog-description"
-            }
-          >
-            {battery.note}
-          </p>
+          {battery.note && (
+            <p
+              className={
+                battery.uncertain ? "battery-warning" : "dialog-description"
+              }
+            >
+              {battery.note}
+            </p>
+          )}
           <Readings values={battery.readings} />
           {Object.keys(battery.diagnostics).length > 0 && (
             <details open={battery.uncertain}>

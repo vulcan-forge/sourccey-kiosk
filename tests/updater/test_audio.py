@@ -47,6 +47,26 @@ class AudioSettingsTests(unittest.TestCase):
         self.supervisor.handle.assert_not_called()
         self.client.close.assert_called_once()
 
+    def test_audio_tests_are_session_bound_and_return_no_samples(self):
+        request = dict(op="audioTest", direction="microphone", session_id="active")
+        with self.assertRaises(ValueError):
+            self.adapter.handle(dict(request, session_id="old"))
+        self.client.request.return_value = dict(status="completed", level_dbfs=-24)
+        self.assertEqual(self.adapter.handle(request), {"level": -24})
+        cmd = self.client.request.call_args.args[0]["command"]
+        self.assertTrue(cmd["level_only"])
+        self.assertEqual(cmd["duration_ms"], 1800)
+        self.assertEqual(
+            self.adapter.handle(dict(request, direction="playback")), {"played": True}
+        )
+        self.assertEqual(
+            self.client.request.call_args.args[0]["command"]["operation"],
+            "test_speaker",
+        )
+        self.client.request.return_value = dict(status="rejected", detail="disabled")
+        with self.assertRaisesRegex(ValueError, "disabled"):
+            self.adapter.handle(request)
+
     def test_atomic_switch_changes_only_the_requested_direction(self):
         self.adapter.handle(
             {

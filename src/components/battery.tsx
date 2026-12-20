@@ -64,10 +64,16 @@ export function batteryView(sample?: Battery | null) {
   const current = valid && finite(b?.current_a) ? b.current_a : null;
   const charging = current !== null && current > 0;
   const level =
-    percent === null ? "Unavailable" : (approximate ? "≈" : "") + percent + "%";
+    percent === null
+      ? sample === undefined
+        ? "Loading…"
+        : "Unavailable"
+      : (approximate ? "≈" : "") + percent + "%";
   const status =
     current === null
-      ? "Unknown"
+      ? sample === undefined
+        ? "Reading battery"
+        : "Unknown"
       : charging
         ? "Charging"
         : current < 0
@@ -93,7 +99,7 @@ export function batteryView(sample?: Battery | null) {
           ? "Gauge readings are unreliable. Check the pack voltage and gauge setup. Charging cannot be confirmed from the cable alone."
           : !b
             ? "Waiting for fresh battery readings."
-            : "The lightning bolt shows when current flows into the battery.",
+            : "",
     status,
     readings: {
       ...(voltage !== null ? { Voltage: voltage.toFixed(2) + " V" } : {}),

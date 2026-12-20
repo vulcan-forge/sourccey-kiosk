@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
-import { call, usePoll, type State } from "./station";
+import { useEffect, useState } from "react";
+import { call, label, usePoll, type State } from "./station";
 import { Modal } from "./modal";
 
 const jobs = {
@@ -14,8 +14,18 @@ type Job = keyof typeof jobs;
 
 export default function RobotMaintenance() {
   const [open, show] = useState(false);
+  useEffect(() => {
+    if (location.hash === "#maintenance") {
+      const panel = document.querySelector<HTMLDetailsElement>("#maintenance");
+      if (panel) {
+        panel.open = true;
+        panel.scrollIntoView();
+      }
+    }
+  }, []);
   return (
     <details
+      id="maintenance"
       className="box"
       onToggle={(event) => show(event.currentTarget.open)}
     >
@@ -47,12 +57,24 @@ function Maintenance() {
     <>
       <div className="control-section">
         <h3>Observation host</h3>
-        <p>Stop the host before releasing arm torque.</p>
+        <p className="maintenance-state" role="status">
+          {state ? label(state) : "Checking robot…"}
+        </p>
+        <p>
+          Observations power the cameras and sensors. Stop the host before
+          releasing torque or repairing the runtime.
+        </p>
         <button disabled={!idle || busy} onClick={() => void run("observe")}>
           Start observations only
         </button>
         <button
-          disabled={!state || idle || state.stopping || busy}
+          disabled={
+            !state ||
+            idle ||
+            state.stopping ||
+            busy ||
+            state.maintenance?.result === "running"
+          }
           onClick={() => void run("stop")}
         >
           Stop robot host
@@ -60,6 +82,10 @@ function Maintenance() {
       </div>
       <div className="control-section">
         <h3>Calibration & Arm Torque</h3>
+        <p>
+          Use the guide to set the resting pose. Support both arms before
+          releasing torque.
+        </p>
         <CalibrationStatus />
         <Link href="/robot/calibrate/" prefetch={false} className="action">
           Calibration guide

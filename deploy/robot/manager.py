@@ -60,6 +60,7 @@ class Supervisor:
         self.sampled = 0.0
         self.guard = threading.RLock()
         self.maintenance = None
+        self.preview = {}
         self.pulse_deadline = 0.0
         self.job_deadline = 0.0
         self.armed = False
@@ -84,20 +85,29 @@ class Supervisor:
         if self.mode in MAINTENANCE and self.maintenance is not None:
             while True:
                 try:
-                    packet = self.channel.recv(4096)
+                    packet = self.channel.recv(65536)
                 except BlockingIOError:
                     break
                 if not packet:
                     break
                 update = json.loads(packet)
                 if update["stage"]:
-                    self.maintenance["stage"] = update["stage"]
+                    stage = update["stage"]
+                    if self.maintenance["stage"] != stage:
+                        history = self.maintenance.setdefault("history", [])
+                        history.append(stage)
+                        del history[:-128]
+                    self.maintenance["stage"] = stage
+                    self.maintenance["detail"] = update.get("detail", "")
+                # A single in-memory preview belongs only to the leased QA screen.
+                self.preview = {key: update[key] for key in ("image", "points") if key in update} if self.mode == "qa" else {}
                 if update["error"]:
                     self.maintenance["error"] = update["error"]
             if result is None and not self.stopping and self.expired():
                 self.maintenance["error"] = "Screen disconnected or operation timed out."
                 self.stop()
             if result is not None:
+                self.preview = {}
                 success = result == 0 and self.maintenance["stage"] == "Complete"
                 self.maintenance["result"] = (
                     "cancelled" if self.stopping else "passed" if success else "failed"
@@ -217,6 +227,7 @@ class Supervisor:
             self.maintenance = None
         if mode in MAINTENANCE:
             self.auto_observe = False
+            self.preview = {}
             self.armed = False
             self.maintenance = dict(job=mode, stage="Preparing hardware", result="running", error="")
             self.pulse_deadline = time.monotonic() + 1.5
@@ -327,7 +338,7 @@ class Supervisor:
                     self.channel.send(b"1")
                     self.armed = True
                 self.pulse_deadline = time.monotonic() + 1.5
-                return {}
+                return self.preview if self.mode == "qa" else {}
             if op in JOBS:
                 if request.get("epoch") != self.epoch:
                     raise ValueError("Session changed. Confirm again.")

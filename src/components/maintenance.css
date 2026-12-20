@@ -272,3 +272,56 @@
     font-size: 14px;
   }
 }
+
+.pose-complete,
+.sensor-detail {
+  color: #5ee0ae !important;
+}
+.saved-values,
+.qa-steps {
+  margin-top: 14px;
+  overflow-x: auto;
+}
+.saved-values summary {
+  font-weight: 600;
+  cursor: pointer;
+  padding: 6px 0;
+}
+.saved-values h3 {
+  margin: 14px 0 6px;
+  text-transform: capitalize;
+}
+.saved-values table {
+  width: 100%;
+  font-size: 14px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.saved-values th:first-child {
+  text-align: left;
+  text-transform: capitalize;
+}
+.saved-values td,
+.saved-values th {
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--color-line-strong);
+}
+.qa-steps ol {
+  padding-left: 22px;
+  line-height: 1.7;
+  font-size: 14px;
+  color: var(--color-muted);
+}
+.qa-steps ol[reversed] li:first-child {
+  color: var(--color-text);
+}
+.sensor-preview img,
+.sensor-preview svg {
+  width: 100%;
+  height: auto;
+  max-height: 245px;
+  border-radius: 10px;
+}
+.sensor-preview small {
+  color: var(--color-muted);
+}

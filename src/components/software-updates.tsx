@@ -250,7 +250,7 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
           </div>
           <p>
             {status.state !== "ready"
-              ? "Verified releases for your touchscreen."
+              ? "Check for a signed touchscreen update. Robot drivers stay on their current versions."
               : stableUpdate(status)
                 ? "Finish driving or maintenance first. Active observations pause during installation and resume with motor actions off."
                 : "Preview releases require administrator installation."}
@@ -320,7 +320,8 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
               <h3>Robot runtime</h3>
             </div>
             <p>
-              The tested LeRobot and Sourccey code bundled with this release.
+              Drivers for the motors, cameras and sensors. Compare the installed
+              versions with this release.
             </p>
             <dl className="update-revisions">
               {Object.entries(status.runtime_target || {}).map(
@@ -348,9 +349,14 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
               )}
             </dl>
             <p className="hint">
-              App updates preserve the runtime. Install its bundled revision
-              separately, or use full setup. Motor actions stay off after
-              runtime installation.
+              {status.runtime_target &&
+              Object.keys(status.runtime_target).length > 0 &&
+              Object.entries(status.runtime_target).every(
+                ([k, v]) => status.runtime_installed?.[k] === v,
+              )
+                ? "Drivers match this release."
+                : "Install the bundled runtime to use this release’s drivers."}{" "}
+              Motor actions stay off after installation.
             </p>
             <button
               className="primary"
