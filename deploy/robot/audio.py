@@ -38,9 +38,9 @@ class AudioSettings:
                     command = dict(
                         operation="record_microphone",
                         device_id="microphone",
-                        duration_ms=1800,
-                        max_duration_ms=3500,
-                        level_only=True,
+                        duration_ms=3000,
+                        max_duration_ms=8500,
+                        replay_device_id="speaker",
                     )
                 elif request.get("direction") == "playback":
                     command = dict(
@@ -134,7 +134,7 @@ class Client:
 
     def request(self, event):
         testing = event["command"]["operation"] in ("test_speaker", "record_microphone")
-        deadline, next_send = time.monotonic() + (5 if testing else 2.5), 0
+        deadline, next_send = time.monotonic() + (10 if testing else 2.5), 0
         while time.monotonic() < deadline:
             if time.monotonic() >= next_send:
                 try:

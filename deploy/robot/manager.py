@@ -65,6 +65,7 @@ class Supervisor:
         self.job_deadline = 0.0
         self.armed = False
         self.pending_job = None
+        self.awaiting_sample = False
         self.resume_observations = False
         self.observation_host = False
         self.transition = 0.0
@@ -161,6 +162,11 @@ class Supervisor:
             maintenance=self.maintenance,
             maintenance_available=True,
             maintenance_handoff=True,
+            maintenance_starting=bool(
+                self.mode == "observe" and self.process and not self.stopping
+                and self.maintenance and self.maintenance["result"] == "passed"
+                and not self.transition and self.control_request is None and not sample
+            ),
             runtime=runtime_identity(),
             epoch=self.epoch,
             mode=self.mode,
@@ -254,14 +260,21 @@ class Supervisor:
         # Stop observation first. A *subsequent* live screen pulse must still
         # arrive after the child has exited before any motion worker can start.
         control = state["sample"].get("control", {})
-        if (self.transition or self.stopping or not self.observation_host
+        waiting = state["maintenance_starting"]
+        if not waiting and (self.transition or self.stopping or not self.observation_host
                 or control.get("actions_enabled") is not False or control.get("owner")):
             raise ValueError("Wait for observations with actions off.")
-        self.stop()
+        # Accept a repeat tap while observations warm up. A live pulse must
+        # still verify fresh, unowned control before stopping that process.
+        if not waiting:
+            self.stop()
+        self.awaiting_sample = waiting
         self.pending_job = job
         self.resume_observations = True
         self.session = secrets.token_hex(16)
         self.maintenance = dict(job=job, stage="Preparing hardware", result="running", error="")
+        if waiting:
+            self.maintenance["stage"] = "Waiting for sensor startup"
         now = time.monotonic()
         self.pulse_deadline = now + 1.5
         self.job_deadline = now + 20
@@ -320,6 +333,20 @@ class Supervisor:
                 if self.pending_job:
                     if not self.session or request.get("session") != self.session or self.expired():
                         raise ValueError("Maintenance session ended.")
+                    if self.awaiting_sample:
+                        control = state["sample"].get("control", {})
+                        if (not self.process or self.mode != "observe" or self.transition
+                                or self.stopping or control.get("owner") or control.get("actions_enabled")):
+                            self.pending_job = self.session = None
+                            self.resume_observations = False
+                            self.maintenance.update(result="failed", error="Observation session changed.")
+                            raise ValueError("Observation session changed.")
+                        if control.get("actions_enabled") is False:
+                            self.awaiting_sample = False
+                            self.stopping = True
+                            self.epoch = secrets.token_hex(16)
+                            self.process.send_signal(signal.SIGTERM)
+                            self.maintenance["stage"] = "Preparing hardware"
                     if self.process:
                         self.pulse_deadline = time.monotonic() + 1.5
                         return {}

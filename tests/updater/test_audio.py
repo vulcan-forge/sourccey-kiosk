@@ -54,8 +54,8 @@ class AudioSettingsTests(unittest.TestCase):
         self.client.request.return_value = dict(status="completed", level_dbfs=-24)
         self.assertEqual(self.adapter.handle(request), {"level": -24})
         cmd = self.client.request.call_args.args[0]["command"]
-        self.assertTrue(cmd["level_only"])
-        self.assertEqual(cmd["duration_ms"], 1800)
+        self.assertEqual(cmd["replay_device_id"], "speaker")
+        self.assertEqual(cmd["duration_ms"], 3000)
         self.assertEqual(
             self.adapter.handle(dict(request, direction="playback")), {"played": True}
         )

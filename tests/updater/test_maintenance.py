@@ -8,7 +8,6 @@ import sys
 import tempfile
 import time
 import unittest
-import threading
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -46,7 +45,6 @@ class Maintenance(unittest.TestCase):
         self.imu = Mock()
         self.imu.read.return_value.valid = True
         self.imu.read.return_value.accel_m_s2 = (0, 0, 9.8)
-        self.enterContext(patch.object(maintenance, "ARM_DELAY", 0))
         for arm in (robot.left_arm, robot.right_arm):
             arm.calibration = {
                 j: SimpleNamespace(homing_offset=0) for j in maintenance.JOINTS
@@ -120,34 +118,17 @@ class Maintenance(unittest.TestCase):
         arm.bus.sync_read.return_value["shoulder_lift"] -= 123
         maintenance.verify_return(self.robot, origin)
 
-    def test_overlap_and_peer_cancellation(self):
-        left, right = self.robot.left_arm, self.robot.right_arm
-        ready = threading.Event()
-        released = threading.Event()
+    def test_reset_completes_left_before_right(self):
+        order = []
+        self.robot.left_arm.auto_calibrate.side_effect = lambda **kw: order.append("left")
+        self.robot.right_arm.auto_calibrate.side_effect = lambda **kw: order.append("right")
+        maintenance.calibrate(self.robot, True, Mock())
+        self.assertEqual(order, ["left", "right"])
 
-        def first(**kwargs):
-            ready.set()
-            try:
-                while not released.wait(0.01):
-                    left.calibrator.checkpoint("homing")
-            finally:
-                released.set()
-
-        def second(**kwargs):
-            self.assertTrue(ready.wait(1))
-            raise OSError("bus fault")
-
-        left.auto_calibrate.side_effect = first
-        right.auto_calibrate.side_effect = second
-        with self.assertRaisesRegex(RuntimeError, "Right arm.*bus fault"):
-            maintenance.paired_reset(self.robot, Mock())
-        self.assertTrue(released.is_set())
-
-    def test_left_failure_during_stagger_never_starts_right(self):
-        self.robot.left_arm.auto_calibrate.side_effect = OSError("bus")
-        with patch.object(maintenance, "ARM_DELAY", 3):
-            with self.assertRaisesRegex(RuntimeError, "Left arm"):
-                maintenance.paired_reset(self.robot, Mock())
+    def test_failed_left_verification_never_starts_right(self):
+        self.robot.left_arm.is_calibrated = False
+        with self.assertRaisesRegex(RuntimeError, "Left arm"):
+            maintenance.calibrate(self.robot, True, Mock())
         self.robot.right_arm.auto_calibrate.assert_not_called()
 
     def test_no_motion_on_invalid_imu_or_stalled_arm(self):
@@ -244,6 +225,21 @@ class Supervisor(unittest.TestCase):
             json.dumps(dict(pid=100, at=time.monotonic(), control=control))
         )
         self.request["epoch"] = self.host.epoch
+
+    def test_repeat_during_restart_requires_fresh_control_and_pulse(self):
+        self.observe({"actions_enabled": False})
+        (manager.RUN / "sample").unlink()
+        self.host.maintenance = dict(job="calibrate", result="passed")
+        self.assertTrue(self.host.status()["maintenance_starting"])
+        pulse = self.start()
+        self.host.handle(pulse)
+        self.child.send_signal.assert_not_called()
+        (manager.RUN / "sample").write_text(
+            json.dumps(dict(pid=100, at=time.monotonic(), control={"actions_enabled": False}))
+        )
+        self.host.handle(pulse)
+        self.child.send_signal.assert_called_once_with(signal.SIGTERM)
+        self.launch.assert_called_once()
 
     def test_handoff_requires_live_pulse_after_observation_release(self):
         self.observe({"actions_enabled": False, "owner": None})

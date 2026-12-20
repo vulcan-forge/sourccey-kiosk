@@ -1,8 +1,6 @@
 """Exclusive maintenance worker. Only the supervisor selects and starts a job."""
 
 import base64
-from concurrent.futures import ThreadPoolExecutor
-import threading
 import json
 import signal
 import socket
@@ -26,11 +24,6 @@ DIRECTIONS = {
     "z": "Turn left",
     "x": "Turn right",
 }
-ARM_DELAY = 3.0
-
-
-class PairedStop(BaseException):
-    """Unwind through driver retry handlers on cancellation."""
 
 
 def calibrate_side(robot, side, full):
@@ -42,72 +35,35 @@ def calibrate_side(robot, side, full):
         )
 
 
-def paired_reset(robot, report):
-    # One worker per independent serial bus. Keep the hardware lease until both
-    # have left the driver's torque-release finally block, including on SIGINT.
-    arms = {"left": robot.left_arm, "right": robot.right_arm}
-    if arms["left"].bus is arms["right"].bus or any(
-        not callable(getattr(a.calibrator, "checkpoint", None)) for a in arms.values()
-    ):
-        raise RuntimeError("Install the bundled runtime before advanced calibration")
-    stop = threading.Event()
-    stages = {"left": "starting", "right": "waiting"}
-    guard = threading.Lock()
-    errors = []
-
-    def checkpoint(side, stage):
-        if stop.is_set():
-            raise PairedStop
-        with guard:
-            if stages[side] != stage:
-                stages[side] = stage
-                report(f"Left · {stages['left']} / Right · {stages['right']}")
-        if stop.is_set():
-            raise PairedStop
-
-    def worker(side):
-        driver = arms[side].calibrator
-        previous = driver.checkpoint
-        try:
-            driver.checkpoint = lambda stage: checkpoint(side, stage)
-            checkpoint(side, "homing")
-            calibrate_side(robot, side, True)
-            checkpoint(side, "verified")
-        except PairedStop:
-            return
-        except BaseException as exc:
-            errors.append((side, exc))
-            stop.set()
-        finally:
-            driver.checkpoint = previous
-
-    report("Full reset · left arm first, right in 3 seconds")
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        try:
-            left = pool.submit(worker, "left")
-            if not stop.wait(ARM_DELAY):
-                right = pool.submit(worker, "right")
-                right.result()
-            left.result()
-        finally:
-            stop.set()
-    if errors:
-        side, exc = errors[0]
-        raise RuntimeError(f"{side.capitalize()} arm · {exc}") from exc
-
-
 def calibrate(robot, full, report):
     if not robot.control_capabilities()["lift_ready"]:
         raise RuntimeError("Lift unavailable. Check the actuator and position sensor.")
     report("Finding lift limits" if full else "Checking lift calibration")
     if robot.z_actuator.calibrator.auto_calibrate(full_reset=full) is None:
         raise RuntimeError("Lift calibration failed")
-    if full:
-        paired_reset(robot, report)
-    else:
-        for side in ("left", "right"):
-            report(f"Standard calibration · {side} arm")
+    for side in ("left", "right"):
+        name = "Full reset" if full else "Standard calibration"
+        report(f"{name} · {side} arm")
+        if not full:
             calibrate_side(robot, side, False)
+            continue
+        driver = getattr(robot, side + "_arm").calibrator
+        previous = driver.checkpoint
+        last_stage = None
+
+        def checkpoint(stage):
+            nonlocal last_stage
+            if stage != last_stage:
+                report(f"Full reset · {side} arm · {stage}")
+                last_stage = stage
+
+        try:
+            driver.checkpoint = checkpoint
+            calibrate_side(robot, side, True)
+        except Exception as exc:
+            raise RuntimeError(f"{side.capitalize()} arm · {exc}") from exc
+        finally:
+            driver.checkpoint = previous
 
 
 def encoder_pose(robot):

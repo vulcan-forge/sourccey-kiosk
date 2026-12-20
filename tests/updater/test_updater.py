@@ -442,9 +442,10 @@ class DeviceTests(ReleaseFixture):
             {**self.live, "sample": {}},
             self.live,
         ]
-        with patch("update_host.time.sleep") as sleep:
+        with patch("update_host.time") as clock:
+            clock.monotonic.return_value = 0
             device.apply(touchscreen=True)
-        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(clock.sleep.call_args_list, [call(0.2), call(1)])
         self.assertIn("Observations restored", self.status(device)["message"])
 
     def test_touchscreen_blocks_legacy_controller(self):

@@ -89,16 +89,15 @@ function Confirm({
       {full ? (
         <p className="pose-warning">
           Only use this if you know how to recover a miscalibrated robot. The
-          lift moves to its limits. The right arm starts three seconds after the
-          left. Both arms move together and overwrite saved ranges.
+          lift moves to its limits. The left arm calibrates first, then the
+          right. This overwrites saved ranges.
         </p>
       ) : (
         <>
           <p className="pose-warning">
             <strong>Full reset included.</strong> Standard calibration, full
-            reset with both arms moving together, then standard calibration
-            again. The last pass replaces measured arm ranges with the packaged
-            ones.
+            reset one arm at a time, then standard calibration again. The last
+            pass replaces measured arm ranges with the packaged ones.
           </p>
           <p>
             QA moves all joints, grippers and lift, then commands six wheel
@@ -296,6 +295,7 @@ export default function MaintenanceGuide({
     (!watching || state.maintenance_handoff);
   const available =
     idle ||
+    (watching && state.maintenance_starting) ||
     (watching &&
       state.sample.control?.actions_enabled === false &&
       !state.sample.control.owner);
@@ -508,16 +508,34 @@ export default function MaintenanceGuide({
               ))}
             </ol>
           ) : (
-            <ol>
-              <li>
-                Standard calibration → advanced reset → standard calibration
-              </li>
-              <li>Both arms, grippers and lift</li>
-              <li>
-                Forward, backward, strafe left and right, turn left and right
-              </li>
-              <li>IMU, battery, audio connections and LiDAR</li>
-              <li>Five local camera previews</li>
+            <ol className="qa-plan">
+              {[
+                [
+                  "Calibration",
+                  "Standard → full reset → standard. Left arm first, then right.",
+                ],
+                [
+                  "Arms and lift",
+                  "Check all 12 joints including grippers, then raise and lower the lift.",
+                ],
+                [
+                  "Wheels",
+                  "Forward and back, strafe both ways, turn both ways.",
+                ],
+                [
+                  "Sensors and audio",
+                  "Check IMU, battery and audio connections. View the live LiDAR scan.",
+                ],
+                ["Cameras", "Preview the three front cameras and both wrists."],
+              ].map(([title, detail], i) => (
+                <li key={title}>
+                  <span aria-hidden="true">{i + 1}</span>
+                  <div>
+                    <strong>{title}</strong>
+                    <p>{detail}</p>
+                  </div>
+                </li>
+              ))}
             </ol>
           )}
         </div>

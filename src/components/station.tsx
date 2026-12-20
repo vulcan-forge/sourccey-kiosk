@@ -24,6 +24,7 @@ export type State = {
   stopping: boolean;
   maintenance_available?: boolean;
   maintenance_handoff?: boolean;
+  maintenance_starting?: boolean;
   maintenance?: {
     job: "calibrate" | "full" | "qa";
     stage: string;
@@ -740,6 +741,19 @@ export function Overview() {
           </p>
         </details>
       </section>
+      {sys?.passwordChanged === false && (
+        <Link
+          className="ssh-reminder"
+          href="/settings/#password"
+          prefetch={false}
+        >
+          <span>
+            <strong>Secure your robot</strong>
+            <small>Still using the default SSH password? Change it here.</small>
+          </span>
+          <Icon name="arrow" />
+        </Link>
+      )}
       {current && (
         <HardwareInfo
           device={current}

@@ -26,7 +26,7 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
             })
             .map_err(|_| "Robot service unavailable")?;
             socket
-                .set_read_timeout(Some(Duration::from_secs(if audio { 6 } else { 1 })))
+                .set_read_timeout(Some(Duration::from_secs(if audio { 11 } else { 1 })))
                 .map_err(|_| "Socket unavailable")?;
             socket.write_all(&bytes).map_err(|_| "Robot disconnected")?;
             socket

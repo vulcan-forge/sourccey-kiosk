@@ -56,13 +56,13 @@ function Maintenance() {
   return (
     <>
       <div className="control-section">
-        <h3>Observation host</h3>
+        <h3>Cameras and sensors</h3>
         <p className="maintenance-state" role="status">
           {state ? label(state) : "Checking robot…"}
         </p>
         <p>
-          Observations power the cameras and sensors. Stop the host before
-          releasing torque or repairing the runtime.
+          Start observations to monitor hardware with motor actions off. Stop
+          the host before releasing torque or repairing the runtime.
         </p>
         <button disabled={!idle || busy} onClick={() => void run("observe")}>
           Start observations only
@@ -81,10 +81,10 @@ function Maintenance() {
         </button>
       </div>
       <div className="control-section">
-        <h3>Calibration & Arm Torque</h3>
+        <h3>Arm calibration and torque</h3>
         <p>
-          Use the guide to set the resting pose. Support both arms before
-          releasing torque.
+          Open the guide to calibrate. To move the arms by hand, stop the host
+          and support both arms before releasing torque.
         </p>
         <CalibrationStatus />
         <Link href="/robot/calibrate/" prefetch={false} className="action">
@@ -119,9 +119,9 @@ function CalibrationStatus() {
   );
   return (
     <details className="calibration-status">
-      <summary>Calibration Configuration</summary>
+      <summary>Saved calibration status</summary>
       <p className="hint">
-        Saved files are checked here. Motor readiness is verified when enabling
+        These results check saved files. The robot checks motors when you enable
         actions.
       </p>
       {["left", "right"].map((side) => (

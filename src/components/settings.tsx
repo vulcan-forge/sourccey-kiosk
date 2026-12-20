@@ -3,6 +3,7 @@ import { useState } from "react";
 import { call, usePoll, type System } from "./station";
 export default function Settings() {
   const sys = usePoll<System & { username?: string }>("system", 10000);
+  const [updated, setUpdated] = useState(false);
   const [editing, edit] = useState(false),
     [visible, show] = useState(false),
     [current, old] = useState(""),
@@ -35,6 +36,7 @@ export default function Settings() {
     try {
       await call("password", { current, password });
       clear();
+      setUpdated(true);
       say("Robot account password updated.");
     } catch (e) {
       say(String(e));
@@ -68,6 +70,12 @@ export default function Settings() {
             </button>
           )}
         </div>
+        {sys?.passwordChanged === false && !updated && (
+          <p className="hint">
+            If unchanged, the factory password is <code>vulcan</code>. If you
+            changed it outside the kiosk, use your current password.
+          </p>
+        )}
         {editing ? (
           <fieldset disabled={busy}>
             <label>

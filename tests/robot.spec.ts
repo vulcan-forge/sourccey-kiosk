@@ -511,8 +511,8 @@ test("compact Home keeps its overview visible and removes redundant actions", as
     page.getByRole("link", { name: "Robot controls →" }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("link", { name: /Review the robot account password/ }),
-  ).toHaveCount(0);
+    page.getByRole("link", { name: /Secure your robot/ }),
+  ).toHaveAttribute("href", "/settings/#password");
   await expect(page.locator("main > .strip")).toHaveCount(0);
   await expect(
     page.getByRole("heading", { name: "Register Robot", exact: true }),
@@ -1784,8 +1784,8 @@ test("audio tests require an enabled device and show measured results", async ({
 }) => {
   await page.goto("/settings/audio/");
   for (const [name, label] of [
-    ["microphone", "Microphone"],
     ["speakers", "Speakers"],
+    ["microphone", "Microphone"],
   ]) {
     const testButton = page.getByRole("button", { name: "Test " + name });
     await expect(testButton).toBeDisabled();

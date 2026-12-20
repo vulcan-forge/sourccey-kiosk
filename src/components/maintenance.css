@@ -312,6 +312,44 @@
   font-size: 14px;
   color: var(--color-muted);
 }
+.qa-steps .qa-plan {
+  padding: 0;
+  margin: 8px 0 0;
+  list-style: none;
+}
+.qa-plan li {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  line-height: 1.4;
+  padding: 12px 0;
+}
+.qa-plan li + li,
+.qa-steps ol[reversed] li + li {
+  border-top: 1px solid var(--color-line-strong);
+}
+.qa-plan li > span {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  background: rgba(117, 150, 255, 0.15);
+  color: var(--color-text);
+  font-weight: 600;
+}
+.qa-plan strong {
+  color: var(--color-text);
+  font-size: 16px;
+}
+.qa-plan li p {
+  margin: 2px 0 0;
+  font-size: 14px;
+}
+.qa-steps ol[reversed] li {
+  padding: 6px 0;
+}
 .qa-steps ol[reversed] li:first-child {
   color: var(--color-text);
 }

@@ -84,7 +84,10 @@ export default function AudioSettings() {
     revision.current += 1;
     setBusy(true);
     setMessage("");
-    setTest({ direction, message: mic ? "Speak now…" : "Playing two notes…" });
+    setTest({
+      direction,
+      message: mic ? "Speak for 3 seconds, then listen…" : "Playing two notes…",
+    });
     try {
       const result = await call<{ level?: number; played?: boolean }>(
         "audioTest",
@@ -96,7 +99,7 @@ export default function AudioSettings() {
           message: mic
             ? typeof result.level === "number"
               ? (result.level > -48
-                  ? "Sound detected"
+                  ? "Sound detected and played back"
                   : "Very quiet · try speaking closer") +
                 " (" +
                 result.level +
@@ -116,6 +119,11 @@ export default function AudioSettings() {
       }
     }
   }
+  const replayReady =
+    audio?.speaker_connected &&
+    audio.playback_enabled &&
+    audio.playback_allowed &&
+    audio.volume_percent !== 0;
   const supported = audio?.capabilities?.independent_switches === true;
   const healthy =
     !!audio && audio.executor_available && !audio.execution_fenced;
@@ -350,7 +358,9 @@ export default function AudioSettings() {
                     connected !== true ||
                     audio?.playing ||
                     audio?.capturing ||
-                    (direction === "playback" && audio?.volume_percent === 0)
+                    (direction === "microphone"
+                      ? !replayReady
+                      : audio?.volume_percent === 0)
                   }
                   onClick={() => void testDevice(direction)}
                 >
@@ -363,7 +373,9 @@ export default function AudioSettings() {
                   {test?.direction === direction
                     ? test.message
                     : direction === "microphone"
-                      ? "Speak for two seconds. No audio is saved."
+                      ? replayReady
+                        ? "Speak for 3 seconds. You’ll hear it once. No clip is saved."
+                        : "Connect and enable speakers, then turn up the volume."
                       : audio?.volume_percent === 0
                         ? "Turn up the volume to test."
                         : "Listen for two notes."}
