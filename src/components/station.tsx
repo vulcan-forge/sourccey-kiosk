@@ -17,6 +17,7 @@ export async function call<T>(
   return invoke<T>("station", { input: { op, ...args } });
 }
 export type State = {
+  pair_prompt?: string | null;
   protocol: number;
   epoch: string;
   mode: string;
@@ -583,6 +584,25 @@ export function Overview() {
   const battery = batteryFor(state);
   const [selected, select] = useState<string>();
   const [pairOpen, setPairOpen] = useState(false);
+  const prompt = state?.pair_prompt;
+  useEffect(() => {
+    if (!prompt || document.hidden || document.querySelector("dialog[open]"))
+      return;
+    if (!state || (state.mode !== "idle" && state.mode !== "observe")) return;
+    if (
+      state.stopping ||
+      state.sample.control?.actions_enabled ||
+      state.sample.control?.owner
+    )
+      return;
+    if (sessionStorage.getItem("lastPairPrompt") === prompt) return;
+    const timer = setTimeout(() => {
+      if (document.hidden || document.querySelector("dialog[open]")) return;
+      sessionStorage.setItem("lastPairPrompt", prompt);
+      setPairOpen(true);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [prompt, state]);
   const devices = hardwareConnections(state, sys, audio),
     current = devices.find((device) => device.name === selected),
     connected = devices.filter((device) => device.connected === true).length;
@@ -883,7 +903,7 @@ function RobotCode({
           <p>
             {check
               ? "Confirm only if the same characters appear in your Vulcan app. This links the robot to that workspace."
-              : "In Vulcan, select Enter robot pairing code and type these characters."}
+              : "Enter this code in Vulcan on your computer."}
           </p>
           <strong>{check || code.match(/.{4}/g)?.join("-")}</strong>
           <p>
@@ -935,7 +955,7 @@ export function Pairing({
       show(result);
     } catch {
       fail(
-        "Could not get a code. Check the network and pairing server, or enter an app code in Settings.",
+        "Could not get a code. Check the network and pairing server, then try again.",
       );
     } finally {
       wait(false);
@@ -976,7 +996,7 @@ export function Pairing({
       {!quick && (
         <h2 className="icon-heading">
           <Icon name="cloud" />
-          {developer ? "Cloud environment" : "Register Robot"}
+          {developer ? "Cloud environment" : "Pair robot"}
         </h2>
       )}
       {developer ? (
@@ -998,13 +1018,11 @@ export function Pairing({
         </>
       ) : (
         <>
-          <p>
-            {info?.status === "claimed"
-              ? "Paired with " + info.portal
-              : "Pair directly with Vulcan. Local controls work offline."}
-          </p>
-          {!quick && !info?.status && (
-            <p>{info?.portal || "Select the cloud environment in Settings."}</p>
+          {info?.status === "claimed" ? (
+            <p>Paired with {info.portal}</p>
+          ) : (
+            !quick &&
+            !attempt && <p>Show a code to connect this robot to Vulcan.</p>
           )}
           {attempt ? (
             <RobotCode
@@ -1017,45 +1035,25 @@ export function Pairing({
             />
           ) : (
             <>
-              <button disabled={busy || !info} onClick={start}>
-                {busy ? "Getting code…" : "Show pairing code"}
+              <button
+                className="primary"
+                disabled={busy || !info}
+                onClick={start}
+              >
+                {busy
+                  ? "Please wait…"
+                  : info?.status === "claimed"
+                    ? "Show new code"
+                    : "Show pairing code"}
               </button>
               {info?.status === "claimed" && (
                 <p>
                   Confirming a new pairing replaces the current registration.
                 </p>
               )}
-              {!quick && (
-                <form
-                  method="post"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const form = event.currentTarget;
-                    const code = String(new FormData(form).get("code") || "");
-                    void run("pair", code).then((ok) => {
-                      if (ok) form.reset();
-                    });
-                  }}
-                >
-                  <label>
-                    Vulcan pairing code
-                    <input
-                      name="code"
-                      required
-                      maxLength={32}
-                      autoComplete="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                    />
-                  </label>
-                  <button disabled={busy || !info} type="submit">
-                    Pair robot
-                  </button>
-                </form>
-              )}
               {info?.status === "claimed" && (
                 <button disabled={busy} onClick={() => run("pair")}>
-                  Check registration
+                  Check connection
                 </button>
               )}
             </>

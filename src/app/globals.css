@@ -739,15 +739,14 @@ input:not([type="checkbox"]) {
 .registration {
   border-color: var(--color-line);
 }
-.registration .card-heading svg {
-  color: #7dd3fc;
+.registration .icon-heading svg {
+  color: var(--color-accent);
 }
-.registration form {
-  margin-top: 16px;
+.registration p {
+  margin: 10px 0 14px;
 }
-.registration input {
-  font-family: var(--font-mono);
-  max-width: 560px;
+.registration button + button {
+  margin-left: 10px;
 }
 .icon-heading {
   display: inline-flex;

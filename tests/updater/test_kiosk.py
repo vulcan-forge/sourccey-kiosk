@@ -29,6 +29,31 @@ class Kiosk(ReleaseFixture):
         self.progress_env.start()
         self.addCleanup(self.progress_env.stop)
 
+    def test_prompt_requires_saved_local_peer_and_idle_robot(self):
+        with patch.object(station, "SETTINGS", self.root), patch.object(station, "CACHE", self.root):
+            p = manager.PairPrompt()
+            host = manager.Supervisor()
+            peer = "192.168.5.10"
+            self.assertIsNone(p.offer(peer))
+            station.handle(dict(op="environment",name="local",api="http://192.168.5.10:8791",portal="http://localhost:3001"))
+            self.assertIsNone(p.offer("192.168.5.11"))
+            for _ in range(14):
+                p.offer(peer)
+            token = p.offer(peer)
+            self.assertLessEqual(len(p.tokens), 12)
+            self.assertTrue(token)
+            p.request(peer, "invalid", host)
+            self.assertIsNone(host.pair_prompt)
+            p.request(peer, token, host)
+            self.assertTrue(host.pair_prompt)
+            self.assertNotIn(token, str(host.status()))
+            self.assertFalse(p.tokens)
+            host.mode="observe"
+            self.assertFalse(host.can_prompt({"control":{"actions_enabled":True}}))
+            self.assertFalse(host.can_prompt({"control":{"actions_enabled":False,"owner":"lan"}}))
+            station.save(station.credentials(), {"version": 2})
+            self.assertIsNone(p.offer(peer))
+
     def test_runtime_installer_imports_with_isolated_python(self):
         import subprocess
 

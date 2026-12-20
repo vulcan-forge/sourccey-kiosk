@@ -119,6 +119,7 @@ test.beforeEach(async ({ page }) => {
                 };
               return {
                 protocol: 1,
+                pair_prompt: Reflect.get(window, "pairPrompt"),
                 mode,
                 epoch: "fixture",
                 message: "",
@@ -337,25 +338,48 @@ test("home pairing waits for a matching confirmation on the robot", async ({
   ).toBeVisible();
   await expect(page.getByText("DEF012")).toHaveCount(0);
 });
-test("Vulcan pairing submits the app code only through native IPC and clears the input", async ({
+test("General shows a robot code without a reverse pairing form", async ({
   page,
 }) => {
   await page.goto("/settings/");
-  const code = page.getByLabel("Vulcan pairing code");
-  await code.fill("a".repeat(32));
-  await page.getByRole("button", { name: "Pair robot", exact: true }).click();
   await expect(
-    page.getByText("Paired with app.vulcanrobotics.ai"),
+    page.getByRole("heading", { name: "Pair robot", exact: true }),
   ).toBeVisible();
-  await expect(code).toHaveValue("");
-  const pair = await page.evaluate(() =>
-    (Reflect.get(window, "actions") as { op: string; name: string }[]).find(
-      (a) => a.op === "pair",
-    ),
+  await expect(page.getByLabel("Vulcan pairing code")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show pairing code" }).click();
+  await expect(page.getByText("ABCD-1234-EF56")).toBeVisible();
+});
+test("a local prompt opens once on Home and never confirms itself", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, { pairPrompt: "prompt-1" }),
   );
-  expect(pair?.name).toBe("a".repeat(32));
-  expect(new URL(page.url()).search).toBe("");
-  expect(await page.evaluate(() => localStorage.length)).toBe(0);
+  await page.goto("/");
+  await expect(page.getByText("ABCD-1234-EF56")).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog" }).click();
+  await page.reload();
+  await expect(page.getByText("Welcome back.")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+test("pairing requests stay hidden during control", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => sessionStorage.setItem("fixtureMode", "remote"));
+  await page.addInitScript(() =>
+    Object.assign(window, { pairPrompt: "prompt-1" }),
+  );
+  await page.reload();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          Reflect.get(window, "actions").filter(
+            (a: { op: string }) => a.op === "status",
+          ).length,
+      ),
+    )
+    .toBeGreaterThan(1);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("Robot has one action toggle and live logs, and stopping preserves observations", async ({
@@ -543,7 +567,7 @@ test("compact Home keeps its overview visible and removes redundant actions", as
   ).toHaveAttribute("href", "/settings/#password");
   await expect(page.locator("main > .strip")).toHaveCount(0);
   await expect(
-    page.getByRole("heading", { name: "Register Robot", exact: true }),
+    page.getByRole("heading", { name: "Pair robot", exact: true }),
   ).toHaveCount(0);
   await expect(page.getByText("About this kiosk", { exact: true })).toHaveCount(
     0,

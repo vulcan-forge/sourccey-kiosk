@@ -113,6 +113,21 @@ def request(url, data=None, token=None):
         return json.loads(raw) if raw else {}
 
 
+def pairing_peer(address):
+    # Only the PC explicitly selected in Developer Settings can ask an unpaired
+    # robot to display a code. No address or server is accepted from the packet.
+    try:
+        info = environment_info()
+        return (
+            info["environment"] == "local"
+            and urlparse(origin(info["api"])).hostname == address
+            and private_host(address)
+            and not credentials().exists()
+        )
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def kiosk_version():
     try:
         version = subprocess.check_output(

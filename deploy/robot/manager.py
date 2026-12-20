@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from maintenance import MOTION, SECTIONS
-from station import credentials, device_id, kiosk_version, system_info
+from station import credentials, device_id, kiosk_version, system_info, pairing_peer
 
 RUN = Path("/run/sourccey-host")
 LOCK = Path("/run/sourccey-motion.lock")
@@ -52,6 +52,8 @@ class Supervisor:
     def __init__(self):
         self.process = None
         self.mode = "idle"
+        self.pair_prompt = None
+        self.pair_until = 0.0
         self.message = "Choose a control mode."
         self.session = None
         self.sequence = -1
@@ -183,6 +185,7 @@ class Supervisor:
                 pass
         return dict(
             protocol=1,
+            pair_prompt=self.pair_prompt if time.monotonic() < self.pair_until and self.can_prompt(sample) else None,
             maintenance=self.maintenance,
             qa_sections=SECTIONS,
             qa_results=self.qa_results.copy(),
@@ -199,6 +202,15 @@ class Supervisor:
             stopping=self.stopping,
             message=self.message,
             sample=sample,
+        )
+
+    def can_prompt(self, sample):
+        if self.stopping or self.transition or (self.maintenance or {}).get("result") == "running":
+            return False
+        control = sample.get("control") or {}
+        return self.mode == "idle" or (
+            self.mode == "observe" and control.get("actions_enabled") is False
+            and control.get("owner") is None
         )
 
     def request_actions(self, enabled):
@@ -517,13 +529,47 @@ def idle_battery():
         time.sleep(8)
 
 
+class PairPrompt:
+    """One-use display requests for the selected LAN API host. Never includes a code."""
+    def __init__(self):
+        self.tokens = {}
+        self.next_allowed = 0.0
+
+    def offer(self, peer):
+        if not pairing_peer(peer):
+            return None
+        now = time.monotonic()
+        self.tokens = {k: v for k, v in self.tokens.items() if v > now}
+        if len(self.tokens) >= 12:
+            self.tokens.pop(next(iter(self.tokens)))
+        token = secrets.token_hex(16)
+        self.tokens[token] = now + 120
+        return token
+
+    def request(self, peer, token, supervisor):
+        now = time.monotonic()
+        if now < self.next_allowed or self.tokens.get(token, 0) <= now or not pairing_peer(peer):
+            return
+        self.tokens.clear()
+        with supervisor.guard:
+            state = supervisor.status()
+            if supervisor.can_prompt(state["sample"]):
+                supervisor.pair_prompt = secrets.token_hex(8)
+                supervisor.pair_until = now + 5
+                self.next_allowed = now + 15
+
+
 def discovery():
+    prompts = PairPrompt()
     next_check = 0
     version = None
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind(("", 42111))
         while True:
             data, peer = udp.recvfrom(1024)
+            if data.startswith(b"SOURCCEY_SHOW_PAIR_CODE_V1 "):
+                prompts.request(peer[0], data.split(b" ", 1)[1].decode("ascii", "replace"), manager)
+                continue
             if data.strip() != MAGIC.encode():
                 continue
             with manager.guard:
@@ -534,6 +580,7 @@ def discovery():
                 next_check = time.monotonic() + 30
             payload = dict(
                 kiosk_version=version,
+                pair_prompt_token=prompts.offer(peer[0]),
                 discovery_magic=MAGIC,
                 protocol="sourccey-lan/v1",
                 id=device_id(),
