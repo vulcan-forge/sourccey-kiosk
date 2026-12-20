@@ -14,12 +14,11 @@ import tempfile
 from pathlib import Path
 
 from progress import Progress
-
 from updater import (
     UpdateError,
-    cached_archives,
     Updater,
     atomic_json,
+    cached_archives,
     motion_lock,
     read_manifest,
     release_base,
@@ -39,6 +38,7 @@ def main() -> None:
     )
     parser.add_argument("--kiosk-user", required=True)
     parser.add_argument("--runtime", action="store_true")
+    parser.add_argument("--skip-battery", action="store_true")
     parser.add_argument("--development", action="store_true")
     parser.add_argument(
         "--offline", action="store_true", help="Use cached OS packages only"
@@ -67,16 +67,50 @@ def main() -> None:
             args.public_key = stage / "key"
             for name in ("update.json", "update.sig"):
                 shutil.copyfile(args.release_directory / name, stage / name)
-            name = read_manifest(stage, args.public_key, stable=False)["package"]["file"]
+            name = read_manifest(stage, args.public_key, stable=False)["package"][
+                "file"
+            ]
             shutil.copyfile(args.release_directory / name, stage / name)
             args.release_directory = stage
             progress = install(args)
+            if args.runtime and not args.skip_battery:
+                try:
+                    commission_battery(args.kiosk_user, progress)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    progress.set(
+                        "error",
+                        f"Battery setup failed. Check the gauge before use. {exc}",
+                    )
+                    raise
         # As in runtime repair, release the motion lock before starting the host.
         try:
             activate(progress, args.runtime)
         except (OSError, subprocess.SubprocessError) as exc:
-            progress.set("error", f"Kiosk installed but service activation failed. {exc}")
+            progress.set(
+                "error", f"Kiosk installed but service activation failed. {exc}"
+            )
             raise
+
+
+def commission_battery(user, progress):
+    if not Path("/dev/i2c-1").exists():
+        print("Battery setup deferred. Enable I2C and rerun full setup after reboot.")
+        return
+    # Use the installed release's interpreter, always as its unprivileged owner.
+    unit = Path("/etc/systemd/system/sourccey-host.service.d/account.conf")
+    match = re.search(r"^Environment=KIOSK_PYTHON=(/[^\s]+)$", unit.read_text(), re.M)
+    if not match:
+        raise ValueError("Cannot identify the installed robot interpreter.")
+    progress.set(
+        "repairing_runtime",
+        "Checking the GoldenMate battery gauge. Keep power connected.",
+    )
+    subprocess.run(
+        ["runuser", "-u", user, "--", match[1], "-I", "-", "--commission"],
+        input=Path(__file__).with_name("battery_setup.py").read_bytes(),
+        cwd="/",
+        check=True,
+    )
 
 
 def display_in_use():
@@ -88,7 +122,17 @@ def display_in_use():
                 continue
             session = line.split()[0]
             details = run(
-                ["loginctl", "show-session", session, "-p", "Class", "-p", "Type", "-p", "Service"]
+                [
+                    "loginctl",
+                    "show-session",
+                    session,
+                    "-p",
+                    "Class",
+                    "-p",
+                    "Type",
+                    "-p",
+                    "Service",
+                ]
             ).stdout.splitlines()
             if {"Class=greeter", "Type=tty", "Service=sshd"}.intersection(details):
                 continue

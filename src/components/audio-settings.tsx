@@ -191,7 +191,27 @@ export default function AudioSettings() {
                   <span />
                 </button>
               </div>
-              {deviceError && <p className="hint">{deviceError}</p>}
+              {deviceError && (
+                <p className="hint" role="status">
+                  {deviceError.includes("Select a stable ALSA")
+                    ? direction === "playback"
+                      ? "Multiple audio outputs detected. Select the USB speaker in the robot audio profile, then restart the host."
+                      : "Multiple inputs detected. Select the microphone in the robot audio profile, then restart the host."
+                    : deviceError}
+                </p>
+              )}
+              {!deviceError && connected === false && (
+                <p className="hint">
+                  Check the USB connection and refresh. If the device is still
+                  missing, check the robot audio profile.
+                </p>
+              )}
+              {connected && allowed && !enabled && !deviceError && (
+                <p className="hint">
+                  {title} connected. Turn on the switch to allow{" "}
+                  {direction === "playback" ? "playback" : "recording"}.
+                </p>
+              )}
               {audio && allowed === false && (
                 <p className="hint">
                   Disabled by the trusted robot audio profile.

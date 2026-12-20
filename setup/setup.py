@@ -167,6 +167,11 @@ def main():
         "--release-base-url",
         help="HTTPS product folder containing latest.json, latest.sig and vTAG/ releases",
     )
+    parser.add_argument(
+        "--skip-battery",
+        action="store_true",
+        help="Skip automatic GoldenMate 4S gauge commissioning during full setup",
+    )
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument(
         "--update",
@@ -293,6 +298,7 @@ def main():
                     "--kiosk-user",
                     args.kiosk_user,
                     *([] if args.ui_only else ["--runtime"]),
+                    *(["--skip-battery"] if args.skip_battery else []),
                     *(
                         ["--release-base-url", args.release_base_url]
                         if args.release_base_url
@@ -313,7 +319,9 @@ def main():
             result = {}
         progress.set(
             "installed",
-            result.get("message", "Kiosk installed. Check the terminal for display status."),
+            result.get(
+                "message", "Kiosk installed. Check the terminal for display status."
+            ),
             restart_required=result.get("restart_required", False),
         )
     except BaseException as exc:

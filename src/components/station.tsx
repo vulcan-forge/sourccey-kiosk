@@ -2,6 +2,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { lazy, Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { BatteryIcon, batteryView, type Battery } from "./battery";
 import { Icon } from "./icon";
 import { Modal } from "./modal";
 import type { AudioState } from "./audio-state";
@@ -32,15 +33,7 @@ export type State = {
       lift_ready: boolean;
       arms: Record<string, { ready: boolean }>;
     };
-    battery?: {
-      healthy?: boolean;
-      error?: string;
-      voltage: number;
-      current_a: number;
-      state_of_charge: number;
-      remaining_capacity_ah: number;
-      max_capacity_ah: number;
-    } | null;
+    battery?: Battery | null;
     motors?: Record<
       string,
       { connected: boolean | null; age_s: number | null }
@@ -135,7 +128,7 @@ const armMotors = [
   "Wrist roll",
   "Gripper",
 ] as const;
-function hardwareConnections(state?: State, sys?: System) {
+function hardwareConnections(state?: State, sys?: System, audio?: AudioState) {
   const sample = state?.protocol === 1 ? state.sample : undefined;
   const battery = sample?.battery;
   return [
@@ -161,12 +154,18 @@ function hardwareConnections(state?: State, sys?: System) {
     ),
     {
       name: "Speakers",
-      connected: sys?.devices.audio,
+      connected:
+        sys?.devices.audio === false
+          ? false
+          : (audio?.speaker_connected ?? sys?.devices.audio),
       icon: "speaker" as const,
     },
     {
       name: "Microphone",
-      connected: sys?.devices.microphone,
+      connected:
+        sys?.devices.microphone === false
+          ? false
+          : (audio?.microphone_connected ?? sys?.devices.microphone),
       icon: "microphone" as const,
     },
     { name: "IMU", connected: sample?.imu, icon: "chip" as const },
@@ -178,10 +177,11 @@ function hardwareConnections(state?: State, sys?: System) {
         battery === undefined
           ? undefined
           : !!battery &&
+            !batteryView(battery).uncertain &&
             battery.healthy !== false &&
             !battery.error &&
             Number.isFinite(battery.voltage) &&
-            battery.voltage > 0,
+            (battery.voltage ?? 0) > 0,
     },
   ];
 }
@@ -222,26 +222,14 @@ export function Nav() {
   );
 }
 type Detail = "battery" | "temperature" | "network";
-function batteryPercent(state?: State) {
-  const battery = state?.protocol === 1 ? state.sample.battery : undefined;
-  const value =
-    battery &&
-    battery.healthy !== false &&
-    !battery.error &&
-    battery.voltage > 0
-      ? battery.state_of_charge
-      : undefined;
-  return typeof value === "number" &&
-    Number.isFinite(value) &&
-    value >= 0 &&
-    value <= 100
-    ? Math.round(value) + "%"
-    : "Unavailable";
+function batteryFor(state?: State) {
+  return batteryView(state?.protocol === 1 ? state.sample.battery : undefined);
 }
 export function HeaderStatus() {
   const state = usePoll<State>("status", 1000),
     sys = usePoll<System>("system", 10000),
     [detail, open] = useState<Detail>();
+  const battery = batteryFor(state);
   return (
     <>
       <div className="header-status">
@@ -250,9 +238,10 @@ export function HeaderStatus() {
           aria-label="Battery information"
           onClick={() => open("battery")}
         >
-          <Icon name="battery" />
+          <BatteryIcon view={battery} />
           <span className="header-status-label">
-            Battery<small>{batteryPercent(state)}</small>
+            {battery.charging ? "Charging" : "Battery"}
+            <small>{battery.level}</small>
           </span>
         </button>
         <button
@@ -288,7 +277,7 @@ export function SystemDialog({
   state?: State;
   sys?: System;
 }) {
-  const battery = state?.sample.battery,
+  const battery = batteryFor(state),
     thermal = sys?.thermal;
   return (
     <Modal
@@ -310,23 +299,13 @@ export function SystemDialog({
         <>
           <p className="dialog-description">
             {detail === "battery"
-              ? "Current battery readings from the robot."
+              ? battery.note
               : "Processor temperature and active fan readings."}
           </p>
           <dl className="system-readings">
             {Object.entries(
               detail === "battery"
-                ? {
-                    "Battery Life": batteryPercent(state),
-                    Voltage: battery ? battery.voltage + " V" : "Unavailable",
-                    Current: battery ? battery.current_a + " A" : "Unavailable",
-                    "Remaining Capacity": battery
-                      ? battery.remaining_capacity_ah + " Ah"
-                      : "Unavailable",
-                    "Maximum Capacity": battery
-                      ? battery.max_capacity_ah + " Ah"
-                      : "Unavailable",
-                  }
+                ? battery.readings
                 : {
                     Temperature:
                       thermal?.temperature_celsius != null
@@ -354,7 +333,8 @@ export function Overview() {
   const state = usePoll<State>("status", 1000),
     sys = usePoll<System>("system", 10000),
     [detail, open] = useState<Detail>();
-  const devices = hardwareConnections(state, sys),
+  const battery = batteryFor(state);
+  const devices = hardwareConnections(state, sys, audio),
     connected = devices.filter((device) => device.connected === true).length;
   return (
     <>
@@ -377,10 +357,14 @@ export function Overview() {
           >
             <span>
               <span className="tile-label">
-                <Icon name="battery" />
-                Battery Life
+                <BatteryIcon view={battery} />
+                {battery.charging
+                  ? "Charging"
+                  : battery.uncertain
+                    ? "Check gauge"
+                    : "Battery Life"}
               </span>
-              <b>{batteryPercent(state)}</b>
+              <b>{battery.level}</b>
             </span>
             <Icon name="arrow" className="chevron" />
           </button>
@@ -446,6 +430,12 @@ export function Overview() {
           >
             {devices.map(({ name, connected, icon }) => {
               const isAudio = name === "Microphone" || name === "Speakers";
+              const issue =
+                name === "Speakers"
+                  ? audio?.speaker_error
+                  : name === "Microphone"
+                    ? audio?.microphone_error
+                    : undefined;
               const disabled =
                 connected === true &&
                 (name === "Microphone"
@@ -460,13 +450,19 @@ export function Overview() {
                 >
                   <span className="connection-dot" aria-hidden="true" />
                   <span className="connection-status-text">
-                    {connected === undefined
-                      ? "Not checked"
-                      : connected
-                        ? disabled
-                          ? "Connected · Off"
-                          : "Connected"
-                        : "Not connected"}
+                    {name === "Battery" && battery.uncertain
+                      ? "Check gauge"
+                      : issue
+                        ? "Check setup"
+                        : name === "IMU" && connected === false
+                          ? "No data"
+                          : connected === undefined
+                            ? "Not checked"
+                            : connected
+                              ? disabled
+                                ? "Off"
+                                : "Connected"
+                              : "Not connected"}
                   </span>
                 </strong>
               );
@@ -478,14 +474,21 @@ export function Overview() {
                     connected === undefined ? "unknown" : String(connected)
                   }
                 >
-                  <Icon className="hardware-device-icon" name={icon} />
+                  {icon === "battery" ? (
+                    <BatteryIcon
+                      className="hardware-device-icon"
+                      view={battery}
+                    />
+                  ) : (
+                    <Icon className="hardware-device-icon" name={icon} />
+                  )}
                   <span className="hardware-device-name">{name}</span>
                   {isAudio ? (
                     <Link
                       className="hardware-audio-setting"
                       href="/settings/audio/"
                       prefetch={false}
-                      aria-label={`${name}${disabled ? " connected but disabled" : ""}. Open Audio settings`}
+                      aria-label={`${name}${issue ? (name === "Speakers" ? " need setup" : " needs setup") : disabled ? " connected but disabled" : ""}. Open Audio settings`}
                     >
                       {indicator}
                     </Link>
@@ -496,6 +499,11 @@ export function Overview() {
               );
             })}
           </div>
+          {state?.sample.imu === false && (
+            <p className="hardware-note">
+              IMU readings unavailable. Check the IMU driver and I2C connection.
+            </p>
+          )}
         </details>
       </section>
       {detail && (

@@ -73,6 +73,34 @@ def install_file(dest, content, mode=0o644):
     path.chmod(mode)
 
 
+def configure_audio(path, home, proc=Path("/proc/asound")):
+    default = {
+        "enabled": True,
+        "profile_id": "default",
+        "speaker_devices": {"speaker": "default"},
+        "microphone_devices": {"microphone": "default"},
+        "playback_allowed": True,
+        "microphone_allowed": True,
+        "ledger_path": str(home / ".cache/sourccey/events.sqlite"),
+        "recording_root": str(home / ".cache/sourccey/audio"),
+    }
+    # Migrate only the untouched kiosk profile. Leave custom policies alone.
+    exists = path.exists()
+    if exists and json.loads(path.read_text()) != default:
+        return
+    try:
+        cards = list(proc.glob("card[0-9]*/usbid"))
+        if len(cards) == 1 and cards[0].read_text().strip() == "0c76:1203":
+            card = (cards[0].parent / "id").read_text().strip()
+            if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", card):
+                default["speaker_devices"]["speaker"] = f"plughw:CARD={card},DEV=0"
+                default.update(mixer_card=card, mixer_control="Speaker")
+    except OSError:
+        pass
+    if not exists or "mixer_card" in default:
+        install_file(path, json.dumps(default, indent=2) + "\n")
+
+
 def install(user):
     progress = Progress(
         "/run/sourccey-kiosk-updater/status.json", "runtime", resume=True
@@ -164,6 +192,7 @@ def install(user):
             "cpu",
             "--constraint",
             constraints,
+            "gpiod",
             *requirements,
         )
         as_user(uv, "pip", "check", "--python", python)
@@ -173,7 +202,7 @@ def install(user):
     as_user(
         python,
         "-c",
-        "from lerobot_robot_sourccey.robots.sourccey.sourccey_host import Sourccey, sourccey_pb2, TelemetryMonitor; from lerobot_robot_sourccey.robots.sourccey.host_runtime import run_session, hardware_lock; from lerobot_robot_sourccey.robots.sourccey.host_control import CommandSession, RelayMailbox; from lerobot_robot_sourccey.robots.sourccey.servo_health import ServoProbe; assert 'expires_at_unix_ms' in sourccey_pb2.SourcceyRobotAction.DESCRIPTOR.fields_by_name and 'telemetry_json' in sourccey_pb2.SourcceyRobotState.DESCRIPTOR.fields_by_name",
+        "import gpiod; from lerobot_robot_sourccey.robots.sourccey.sourccey_host import Sourccey, sourccey_pb2, TelemetryMonitor; from lerobot_robot_sourccey.robots.sourccey.host_runtime import run_session, hardware_lock; from lerobot_robot_sourccey.robots.sourccey.host_control import CommandSession, RelayMailbox; from lerobot_robot_sourccey.robots.sourccey.servo_health import ServoProbe; assert 'expires_at_unix_ms' in sourccey_pb2.SourcceyRobotAction.DESCRIPTOR.fields_by_name and 'telemetry_json' in sourccey_pb2.SourcceyRobotState.DESCRIPTOR.fields_by_name",
     )
     as_user("touch", env / ".installed")
     groups = [
@@ -234,24 +263,7 @@ def install(user):
     if not observation_profile.exists():
         install_file(observation_profile, '{"enabled": true}\n')
     audio_profile = Path("/etc/sourccey-kiosk/events.json")
-    if not audio_profile.exists():
-        install_file(
-            audio_profile,
-            json.dumps(
-                {
-                    "enabled": True,
-                    "profile_id": "default",
-                    "speaker_devices": {"speaker": "default"},
-                    "microphone_devices": {"microphone": "default"},
-                    "playback_allowed": True,
-                    "microphone_allowed": True,
-                    "ledger_path": str(home / ".cache/sourccey/events.sqlite"),
-                    "recording_root": str(home / ".cache/sourccey/audio"),
-                },
-                indent=2,
-            )
-            + "\n",
-        )
+    configure_audio(audio_profile, home)
     install_file("/etc/sourccey-kiosk/runtime.json", pins)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "sourccey-host.service"], check=True)

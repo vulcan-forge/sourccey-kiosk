@@ -48,8 +48,8 @@ python3 setup/setup.py --bundle ~/release --public-key ~/update-public.pem
 
 With exactly one v-tag at HEAD, omitting the selector chooses that tag.
 A missing or mismatched release fails without building. For a checkout-free
-download install, copy trusted `setup/setup.py`, `deploy/provision.py` and
-`deploy/updater.py` with the same relative paths and specify the tag or latest.
+download install, copy trusted `setup/setup.py`, `deploy/provision.py`,
+`deploy/updater.py`, `deploy/progress.py` and `deploy/battery_setup.py` with the same relative paths and specify the tag or latest.
 The signed package supplies its matching runtime installer and revision pins.
 
 Setup starts the robot host with motor actions disabled on full installs.
@@ -92,10 +92,19 @@ release with all sessions stopped.
   without replacing existing device choices. Speaker and microphone software
   switches start disabled. Pair with a code from the matching Vulcan app; see
   [connection and migration details](robot-runtime.md#vulcan-app-connection).
-- Leaves calibration, battery configuration and flashing to commissioning.
-  For factory battery work, stop the host service and use the installed robot
-  package's documented gauge checks and explicit commissioning tools. Never
-  flash as part of routine installation.
+- Full setup commissions the standard GoldenMate 12.8 V 10 Ah 4S LiFePO4
+  battery before starting the host. Use `--skip-battery` for a different pack.
+  Keep power connected throughout setup. The installer only programs the
+  BQ34Z100 (0x0100) running firmware 0x0201 with factory chemistry 0x0107
+  and Update Status 0x00 or 0x04. It checks the data image checksum,
+  runs a dry run, writes data flash only and verifies 0x4203 and 0x06.
+  Learned and unfamiliar profiles are preserved. If I2C is unavailable,
+  enable it and repeat full setup after reboot with the host stopped.
+  UI updates, rollbacks and runtime repairs never commission the gauge.
+  Verify pack voltage and current direction before relying on charge estimates.
+- With one USB audio adapter matching 0c76:1203, setup maps playback and the
+  Speaker mixer to its ALSA card name. It preserves customized profiles.
+  The audio switches remain off until enabled in Audio settings.
 
 ## Verify after activation
 

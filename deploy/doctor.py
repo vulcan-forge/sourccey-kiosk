@@ -83,13 +83,58 @@ def main():
                 runtime.get("commit") == pins["lerobot-robot-sourccey"],
                 str(runtime),
             )
+            sample = state["sample"]
+            battery = sample.get("battery") or {}
+            voltage = battery.get("voltage")
+            chem = battery.get("chem_id")
+            chem_label = f"0x{chem:04X}" if isinstance(chem, int) else "unavailable"
             check(
                 "Battery",
-                bool(state["sample"].get("battery")),
-                "fresh reading required",
+                isinstance(voltage, (int, float))
+                and 6 <= voltage <= 18
+                and battery.get("chem_id") == 0x4203
+                and battery.get("max_error") != 100
+                and not battery.get("error"),
+                f"Pack voltage {voltage} V, chemistry {chem_label} "
+                f"(expected 0x4203), max error {battery.get('max_error')}%",
             )
+            if "imu" in sample:
+                check(
+                    "IMU",
+                    sample["imu"] is True,
+                    "Host telemetry requires the Pi gpiod driver and I2C.",
+                )
     except (OSError, ValueError, KeyError) as exc:
         check("Host socket", False, str(exc))
+    if Path("/run/sourccey-host/audio-control").exists():
+        try:
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(4)
+                client.connect("/run/sourccey-host/audio-control")
+                client.sendall(b'{"op":"audioStatus"}\n')
+                reply = json.loads(client.makefile("rb").readline(65536))
+                if "error" in reply:
+                    raise ValueError(reply["error"])
+                audio = reply["data"]
+                for device, direction in (
+                    ("speaker", "playback"),
+                    ("microphone", "microphone"),
+                ):
+                    reason = audio.get(device + "_error")
+                    connected = audio.get(device + "_connected") is True
+                    enabled = audio.get(direction + "_enabled")
+                    check(
+                        device.title(),
+                        connected and not reason,
+                        reason
+                        or (
+                            "Connected, " + ("on" if enabled else "off")
+                            if connected
+                            else "Unavailable"
+                        ),
+                    )
+        except (OSError, ValueError, KeyError) as exc:
+            check("Host audio", False, str(exc))
     print(
         "No motion requested. Device presence alone cannot verify calibration or control."
     )

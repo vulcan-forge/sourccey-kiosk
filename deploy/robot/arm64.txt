@@ -23,6 +23,7 @@ evdev==2.0.0
 farama-notifications==0.0.6
 filelock==4.3.3
 fsspec==2026.9.0
+gpiod==2.3.0
 gpiozero==2.0.1.post3
 gymnasium==1.4.0
 h11==0.16.0

@@ -344,9 +344,6 @@ button[aria-pressed="true"] {
   color: var(--color-subtle);
   flex-shrink: 0;
 }
-.tiles button:nth-child(1) .tile-label svg {
-  color: #6ee7b7;
-}
 .tiles button:nth-child(2) .tile-label svg {
   color: #fb923c;
 }
@@ -2112,4 +2109,16 @@ body:has(.keyboard) .settings-workspace {
     font-size: 10px;
     margin-block: 0;
   }
+}
+
+.hardware-note {
+  margin: 0 12px 12px;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.hardware-audio-setting .connection-status-text {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
 }

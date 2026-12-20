@@ -1009,7 +1009,7 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
         },
         imu: true,
         lidar: false,
-        battery: { voltage: 25, state_of_charge: 72 },
+        battery: { voltage: 13.2, state_of_charge: 72 },
         cameras: { front_left: true, front_right: false },
         capabilities: {
           arms: { left: { ready: true }, right: { ready: false } },
@@ -1033,7 +1033,8 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
     page
       .locator(".hardware-connection")
       .filter({ has: page.getByText(name, { exact: true }) });
-  for (const name of ["IMU", "Battery", "Speakers"])
+  await expect(row("Speakers")).toContainText("Off");
+  for (const name of ["IMU", "Battery"])
     await expect(row(name)).toContainText("Connected");
   for (const name of ["LiDAR"])
     await expect(row(name)).toContainText("Not connected");
@@ -1089,7 +1090,7 @@ test("hardware uses live readings, refreshes both sources and clears stale conne
   await page
     .getByRole("button", { name: "Refresh hardware connections" })
     .click();
-  await expect(row("IMU")).toContainText("Not connected");
+  await expect(row("IMU")).toContainText("No data");
   await expect(row("LiDAR")).toContainText("Connected");
   await expect(row("Battery")).toContainText("Not connected");
   await expect(row("Speakers")).toContainText("Not connected");
@@ -1275,4 +1276,80 @@ test("settings split layout fits the Pi touchscreen and smaller screens", async 
   await page.setViewportSize({ width: 800, height: 480 });
   await page.goto("/settings/audio/");
   await page.screenshot({ path: "/tmp/kiosk-audio-pi.png" });
+});
+
+test("battery follows live charge and rejects uncommissioned gauge readings", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const tile = page.getByRole("button", { name: "Open battery details" });
+  const header = page.getByRole("button", { name: "Battery information" });
+  const update = (battery: Record<string, number>) =>
+    page.evaluate(
+      (b) => Object.assign(window, { hardwareSample: { battery: b } }) && true,
+      battery,
+    );
+  for (const [soc, color] of [
+    [10, "rgb(248, 113, 113)"],
+    [25, "rgb(250, 204, 21)"],
+    [80, "rgb(52, 211, 153)"],
+  ] as const) {
+    await update({ voltage: 13.2, state_of_charge: soc, current_a: 1.2 });
+    for (const item of [tile, header]) {
+      await expect(item).toContainText(soc + "%");
+      await expect(item).toContainText("Charging");
+      await expect(item.locator("svg").first()).toHaveCSS("color", color);
+      await expect(item.locator("rect").last()).toHaveAttribute(
+        "width",
+        String((18 * soc) / 100),
+      );
+    }
+  }
+  await update({ voltage: 13.2, state_of_charge: 63, current_a: -1 });
+  await tile.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Discharging");
+  await update({
+    voltage: 0.747,
+    state_of_charge: 100,
+    current_a: 0.062,
+    max_error: 100,
+    chem_id: 263,
+    max_capacity_ah: 0.008,
+  });
+  await expect(tile).toContainText("Check gauge");
+  await expect(header).toContainText("Unavailable");
+  await expect(dialog).toContainText("0x0107");
+  await expect(dialog).toContainText("Unknown");
+  await expect(dialog).not.toContainText("0.008");
+  await expect(dialog).not.toContainText("undefined");
+});
+
+test("home distinguishes an ambiguous speaker from a switched off mic", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      hardwareDevices: { audio: true, microphone: true },
+      audioState: {
+        playback_enabled: false,
+        microphone_enabled: false,
+        microphone_connected: true,
+        speaker_connected: false,
+        speaker_error:
+          "Select a stable ALSA device in the trusted audio profile",
+        microphone_allowed: true,
+        playback_allowed: true,
+        executor_available: true,
+        capabilities: { independent_switches: true },
+      },
+    }),
+  );
+  await page.goto("/");
+  await page.locator(".hardware-summary").click();
+  await expect(
+    page.getByRole("link", { name: /Microphone connected but disabled/ }),
+  ).toContainText("Off");
+  await page.getByRole("link", { name: /Speakers need setup/ }).click();
+  await expect(page.getByText(/Multiple audio outputs/)).toBeVisible();
 });

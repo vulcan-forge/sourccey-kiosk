@@ -36,8 +36,8 @@ probes, 2 seconds for controller observations). A fresh host sample exposes the
 Older runtimes without that field continue to show motors as not checked.
 
 IMU and LiDAR require healthy host telemetry; battery detection requires valid
-battery data. Speaker detection means the OS exposes an audio playback device;
-it does not measure sound at the speaker. No connection check enables actions.
+battery data. Speaker status checks the host audio mapping when available and falls back to OS playback detection.
+It does not measure sound at the speaker. No connection check enables actions.
 
 ## Control ownership and stopping
 

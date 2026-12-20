@@ -45,8 +45,11 @@ export default function Settings() {
   return (
     <>
       <section className="box" id="password">
-        <h2>Robot Credentials</h2>
-        <p>Manage your robot&apos;s connection credentials.</p>
+        <h2>Robot SSH Credentials</h2>
+        <p>
+          Use this account to connect over SSH. Changing the password also
+          changes the local login.
+        </p>
         <dl>
           <div className="row">
             <dt>IP Address</dt>
