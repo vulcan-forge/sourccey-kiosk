@@ -1,5 +1,7 @@
 import type { SVGProps } from "react";
 const paths = {
+  chat: "M3 4h18v12H9l-6 5Z",
+  account: "M16 9a4 4 0 1 1-8 0 4 4 0 1 1 8 0M5 21a7 6 0 0 1 14 0",
   home: "m3 10 9-7 9 7v11h-6v-7H9v7H3Z",
   robot: "M4 8h16v13H4ZM12 3v5M9 13v2m6-2v2M8 18h8M1 12v6m22-6v6",
   settings:

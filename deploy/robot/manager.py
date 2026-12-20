@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from maintenance import MOTION, SECTIONS
-from station import credentials, device_id, system_info
+from station import credentials, device_id, kiosk_version, system_info
 
 RUN = Path("/run/sourccey-host")
 LOCK = Path("/run/sourccey-motion.lock")
@@ -518,6 +518,8 @@ def idle_battery():
 
 
 def discovery():
+    next_check = 0
+    version = None
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind(("", 42111))
         while True:
@@ -527,7 +529,11 @@ def discovery():
             with manager.guard:
                 state = manager.status()
             sample = state["sample"]
+            if time.monotonic() >= next_check:
+                version = kiosk_version()
+                next_check = time.monotonic() + 30
             payload = dict(
+                kiosk_version=version,
                 discovery_magic=MAGIC,
                 protocol="sourccey-lan/v1",
                 id=device_id(),

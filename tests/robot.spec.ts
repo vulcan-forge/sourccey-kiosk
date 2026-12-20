@@ -211,6 +211,17 @@ test.beforeEach(async ({ page }) => {
               return {};
             case "password":
               return {};
+            case "robotCode":
+              if (input.name === "start")
+                return { code: "ABCD1234EF56", expiresIn: 300 };
+              if (input.name === "poll") return { check: "DEF012" };
+              if (input.name !== "confirm" || input.check !== "DEF012")
+                throw Error();
+              return {
+                environment: "production",
+                portal: "app.vulcanrobotics.ai",
+                status: "claimed",
+              };
             case "pairStatus":
               return {
                 environment: "production",
@@ -309,6 +320,23 @@ test("developer maintenance links to the guided calibration without starting a j
   ).toBe(false);
 });
 
+test("home pairing waits for a matching confirmation on the robot", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Pair robot", exact: true }).click();
+  await expect(page.getByLabel("Vulcan pairing code")).toHaveCount(0);
+  await expect(page.getByText("ABCD-1234-EF56")).toBeVisible();
+  await expect(page.getByText("DEF012")).toBeVisible();
+  await expect(page.getByText("Paired with app.vulcanrobotics.ai")).toHaveCount(
+    0,
+  );
+  await page.getByRole("button", { name: "Confirm pairing" }).click();
+  await expect(
+    page.getByText("Paired with app.vulcanrobotics.ai"),
+  ).toBeVisible();
+  await expect(page.getByText("DEF012")).toHaveCount(0);
+});
 test("Vulcan pairing submits the app code only through native IPC and clears the input", async ({
   page,
 }) => {
@@ -1825,4 +1853,36 @@ test("power is a dedicated category and ethernet opens on demand", async ({
   await page.goto("/settings/network/");
   await page.getByRole("button", { name: /^Ethernet/ }).click();
   await expect(page.getByRole("dialog", { name: "Ethernet" })).toBeVisible();
+});
+
+test("Chat connects to the local host and only navigates for hardware commands", async ({
+  page,
+}) => {
+  await page.goto("/chat/");
+  await page.getByRole("button", { name: "Discover robots" }).click();
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Connect an agent" }),
+  ).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const input = page.getByLabel("Message your robot");
+  await input.fill("show cameras");
+  await input.press("Enter");
+  await expect(
+    page.getByRole("link", { name: "View camera test" }),
+  ).toBeVisible();
+  await page.getByLabel("Robot section").selectOption("calibration");
+  await expect(
+    page.getByRole("link", { name: "Open guided calibration" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const ops = await page.evaluate(() =>
+    (Reflect.get(window, "actions") as { op: string }[]).map((v) => v.op),
+  );
+  expect(
+    ops.filter((op) =>
+      ["drive", "remote", "qa", "calibrate", "qaSection"].includes(op),
+    ),
+  ).toEqual([]);
 });

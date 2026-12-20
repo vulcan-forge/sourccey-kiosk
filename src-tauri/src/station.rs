@@ -35,9 +35,9 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
                 .map_err(|_| "Robot request timed out")?;
         }
         "system" | "calibration" | "logs" | "clearLogs" | "environmentStatus" | "saveHotspot"
-        | "hotspotSecret" | "wifiMode" | "pair" | "pairStatus" | "environment" | "password"
-        | "network" | "join" | "hotspot" | "activate" | "forget" | "disconnect" | "ethernet"
-        | "radio" => {
+        | "hotspotSecret" | "wifiMode" | "pair" | "robotCode" | "robotDisplay" | "pairStatus"
+        | "environment" | "password" | "network" | "join" | "hotspot" | "activate" | "forget"
+        | "disconnect" | "ethernet" | "radio" => {
             let mut child = Command::new("/usr/bin/python3")
                 .args(["-I", "/usr/lib/sourccey-kiosk/station.py"])
                 .stdin(Stdio::piped())

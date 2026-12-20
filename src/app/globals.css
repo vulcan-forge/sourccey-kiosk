@@ -2523,3 +2523,20 @@ body:has(.keyboard) .settings-workspace {
 .audio-test .hint {
   margin-top: 8px;
 }
+
+.home-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.kiosk-pairing strong {
+  display: block;
+  font: 700 clamp(19px, 5vw, 36px) var(--font-mono);
+  color: var(--color-accent);
+  letter-spacing: 0.04em;
+  margin-block: 16px;
+}
+.kiosk-pairing button {
+  margin: 8px 12px 0 0;
+}

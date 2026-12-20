@@ -113,6 +113,24 @@ def request(url, data=None, token=None):
         return json.loads(raw) if raw else {}
 
 
+def kiosk_version():
+    try:
+        version = subprocess.check_output(
+            ["/usr/bin/dpkg-query", "--show", "--showformat=${Version}", "sourccey-kiosk"],
+            text=True, timeout=2, stderr=subprocess.DEVNULL,
+        ).strip().replace("~", "-")
+        if re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+(?:-[A-Za-z0-9.-]+)?", version):
+            return version
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def robot_name():
+    version = kiosk_version()
+    return "Sourccey · " + socket.gethostname()[:32] + (" · v" + version if version else "")
+
+
 def device_id():
     SETTINGS.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (SETTINGS / "device-id.lock").open("a") as lock:
@@ -125,7 +143,7 @@ def device_id():
         return str(uuid.UUID(value))
 
 
-def pairing(refresh, code=""):
+def pairing(refresh, code="", registration=None):
     env = environment()
     info = environment_info()
     api = origin(info["api"]) if info["api"] else ""
@@ -148,11 +166,14 @@ def pairing(refresh, code=""):
             api + "/api/v1/bridge/pair",
             {
                 "code": code,
-                "name": "Sourccey · " + socket.gethostname()[:40],
+                "name": robot_name(),
                 "kind": "robot",
                 "device_id": device_id(),
             },
         )
+    if code or registration is not None:
+        if registration is not None:
+            result = registration
         if (
             result.get("protocol") != "vulcan-robot/v1"
             or not result.get("token")
@@ -192,6 +213,51 @@ def pairing(refresh, code=""):
         "robotId": state.get("owned_robot_id"),
         "api": api,
     }
+
+
+def robot_code(action, code, check):
+    # The bearer proof never enters the webview. Serialize all attempts under
+    # pair.lock and bind the proof to the exact API that issued it.
+    path = SETTINGS / "pending-pair.json"
+    info = environment_info()
+    if not info["api"]:
+        raise ValueError("Missing pairing server")
+    api = origin(info["api"])
+    url = api + "/api/v1/bridge/code"
+    if action == "start":
+        result = request(url, {
+            "action": "start",
+            "device_id": device_id(),
+            "name": robot_name(),
+        })
+        if not (
+            re.fullmatch(r"[A-F0-9]{12}", result["code"])
+            and re.fullmatch(r"[a-f0-9]{64}", result["proof"])
+            and 0 < result["expiresIn"] <= 300
+        ):
+            raise ValueError("Invalid server response")
+        save(path, {
+            "api": api, "code": result["code"], "proof": result["proof"],
+            "expires": time.time() + result["expiresIn"],
+        })
+        return {"code": result["code"], "expiresIn": result["expiresIn"]}
+
+    pending = read(path, {})
+    if pending.get("api") != api or pending.get("code") != code:
+        raise ValueError("Pairing attempt changed")
+    if time.time() >= pending["expires"]:
+        path.unlink(missing_ok=True)
+        return {"expired": True}
+    if action == "cancel":
+        path.unlink(missing_ok=True)
+    result = request(url, {"action": action, "code": code, "check": check}, pending["proof"])
+    if action == "confirm":
+        if result["robotId"] != result["bridgeId"] + ":" + device_id():
+            raise ValueError("Unexpected robot")
+        status = pairing(False, registration=result)
+        path.unlink(missing_ok=True)
+        return status
+    return {"check": result.get("check")}
 
 
 def number(path):
@@ -471,12 +537,34 @@ def _handle(data):
                 os.close(fd)
         save(SETTINGS / "logs-since.json", time.time())
         return {}
+    if op == "robotDisplay":
+        if name not in ("poll", "ask", "cancel"):
+            raise ValueError("Unknown workspace action")
+        info = environment_info()
+        state = read(credentials(), {})
+        api = origin(info["api"])
+        if api != state.get("relay_http_base_url"):
+            raise ValueError("Pair this environment first")
+        payload = {"action": name, "id": field(data, "id")}
+        if name == "ask":
+            text = data.get("text")
+            if not isinstance(text, str) or not 0 < len(text.strip()) <= 500:
+                raise ValueError("Invalid chat message")
+            payload["text"] = text
+        reply = request(api + "/api/v1/bridge/display", payload, state["device_auth_token"])
+        return {key: reply.get(key) for key in ("id", "panel", "agent", "answer")}
     if op == "environmentStatus":
         return environment_info()
-    if op in ("pair", "pairStatus", "environment"):
+    if op in ("pair", "pairStatus", "environment", "robotCode"):
         SETTINGS.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (SETTINGS / "pair.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            if op == "robotCode":
+                if name not in ("start", "poll", "confirm", "cancel"):
+                    raise ValueError("Unknown pairing operation")
+                return robot_code(name, field(data, "code"), field(data, "check"))
+            if op == "environment" or (op == "pair" and name):
+                (SETTINGS / "pending-pair.json").unlink(missing_ok=True)
             if op == "environment":
                 if name not in (*DOMAINS, "local"):
                     raise ValueError("Unknown environment")

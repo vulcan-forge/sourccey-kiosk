@@ -245,6 +245,7 @@ export function Nav() {
       {(
         [
           ["/", "Home", "home"],
+          ["/chat/", "Chat", "chat"],
           ["/robot/", "Robot", "robot"],
           ["/settings/", "Settings", "settings"],
         ] as const
@@ -581,6 +582,7 @@ export function Overview() {
     [detail, open] = useState<Detail>();
   const battery = batteryFor(state);
   const [selected, select] = useState<string>();
+  const [pairOpen, setPairOpen] = useState(false);
   const devices = hardwareConnections(state, sys, audio),
     current = devices.find((device) => device.name === selected),
     connected = devices.filter((device) => device.connected === true).length;
@@ -592,7 +594,17 @@ export function Overview() {
             <h1>Welcome back.</h1>
             <p>Here&apos;s how Sourccey is doing today.</p>
           </div>
-          <HomeUpdateLink />
+          <div className="home-links">
+            <button type="button" onClick={() => setPairOpen(true)}>
+              Pair robot
+            </button>
+            <HomeUpdateLink />
+          </div>
+          {pairOpen && (
+            <Modal title="Pair robot" close={() => setPairOpen(false)}>
+              <Pairing quick />
+            </Modal>
+          )}
         </div>
         <div className="tiles">
           <button
@@ -787,15 +799,148 @@ export function Overview() {
     </>
   );
 }
+type Challenge = {
+  code: string;
+  expiresIn: number;
+  check?: string;
+  expired?: boolean;
+};
+function RobotCode({
+  attempt,
+  finish,
+  cancel,
+}: {
+  attempt: Challenge;
+  finish: (info: Pair) => void;
+  cancel: () => void;
+}) {
+  const [check, setCheck] = useState("");
+  const [error, fail] = useState("");
+  const [busy, wait] = useState(false);
+  const [seconds, tick] = useState(attempt.expiresIn);
+  const [until] = useState(() => Date.now() + attempt.expiresIn * 1000);
+  const { code } = attempt;
+  const expired = seconds <= 0;
+  useEffect(() => {
+    const timer = setInterval(
+      () => tick(Math.ceil((until - Date.now()) / 1000)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [until]);
+  useEffect(() => {
+    if (check || expired) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const result = await call<Challenge>("robotCode", {
+          name: "poll",
+          code,
+        });
+        if (!live) return;
+        fail("");
+        if (result.expired) {
+          tick(0);
+          return;
+        }
+        if (result.check) {
+          setCheck(result.check);
+          return;
+        }
+      } catch {
+        if (live) fail("Waiting for the pairing server. Check the network.");
+      }
+      if (live) timer = setTimeout(poll, 2000);
+    }
+    timer = setTimeout(poll, 1500);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [code, check, expired]);
+  async function confirm() {
+    wait(true);
+    try {
+      const result = await call<Pair>("robotCode", {
+        name: "confirm",
+        code,
+        check,
+      });
+      if (result.status !== "claimed") throw Error();
+      finish(result);
+    } catch {
+      fail("Could not confirm. Cancel and show a new code.");
+      wait(false);
+    }
+  }
+  return (
+    <div className="kiosk-pairing">
+      {expired ? (
+        <p>Code expired. Show a new code to try again.</p>
+      ) : (
+        <>
+          <p>
+            {check
+              ? "Confirm only if the same characters appear in your Vulcan app. This links the robot to that workspace."
+              : "In Vulcan, select Enter robot pairing code and type these characters."}
+          </p>
+          <strong>{check || code.match(/.{4}/g)?.join("-")}</strong>
+          <p>
+            Expires in {Math.floor(seconds / 60)}:
+            {String(seconds % 60).padStart(2, "0")}
+          </p>
+          {check && (
+            <button disabled={busy} onClick={confirm}>
+              Confirm pairing
+            </button>
+          )}
+          {error && <p role="alert">{error}</p>}
+        </>
+      )}
+      <button
+        disabled={busy}
+        onClick={() => {
+          void call("robotCode", { name: "cancel", code }).catch(() => {});
+          cancel();
+        }}
+      >
+        {expired ? "Back" : "Cancel"}
+      </button>
+    </div>
+  );
+}
 type Pair = {
   environment: string;
   portal: string;
   status?: string;
 };
-export function Pairing({ developer = false }: { developer?: boolean }) {
+export function Pairing({
+  developer = false,
+  quick = false,
+}: {
+  developer?: boolean;
+  quick?: boolean;
+}) {
   const [info, set] = useState<Pair>(),
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
+  const [attempt, show] = useState<Challenge>();
+  async function start() {
+    wait(true);
+    fail("");
+    try {
+      const result = await call<Challenge>("robotCode", { name: "start" });
+      if (!result.code) throw Error();
+      show(result);
+    } catch {
+      fail(
+        "Could not get a code. Check the network and pairing server, or enter an app code in Settings.",
+      );
+    } finally {
+      wait(false);
+    }
+  }
   async function run(op: string, name = "") {
     wait(true);
     fail("");
@@ -816,6 +961,7 @@ export function Pairing({ developer = false }: { developer?: boolean }) {
       .then((value) => {
         if (live) {
           set(value);
+          if (quick) void start();
         }
       })
       .catch((e) => {
@@ -824,13 +970,15 @@ export function Pairing({ developer = false }: { developer?: boolean }) {
     return () => {
       live = false;
     };
-  }, []);
+  }, [quick]);
   return (
     <section className="box registration">
-      <h2 className="icon-heading">
-        <Icon name="cloud" />
-        {developer ? "Cloud environment" : "Register Robot"}
-      </h2>
+      {!quick && (
+        <h2 className="icon-heading">
+          <Icon name="cloud" />
+          {developer ? "Cloud environment" : "Register Robot"}
+        </h2>
+      )}
       {developer ? (
         <>
           <p>
@@ -853,39 +1001,64 @@ export function Pairing({ developer = false }: { developer?: boolean }) {
           <p>
             {info?.status === "claimed"
               ? "Paired with " + info.portal
-              : "Open Robot connections in the Vulcan app, choose Pair a robot, and enter its one-time code here. Local controls work offline."}
+              : "Pair directly with Vulcan. Local controls work offline."}
           </p>
-          <p>{info?.portal || "Select the cloud environment in Settings."}</p>
-          <form
-            method="post"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const form = event.currentTarget;
-              const code = String(new FormData(form).get("code") || "");
-              void run("pair", code).then((ok) => {
-                if (ok) form.reset();
-              });
-            }}
-          >
-            <label>
-              Vulcan pairing code
-              <input
-                name="code"
-                required
-                maxLength={32}
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-              />
-            </label>
-            <button disabled={busy || !info} type="submit">
-              Pair robot
-            </button>
-          </form>
-          {info?.status === "claimed" && (
-            <button disabled={busy} onClick={() => run("pair")}>
-              Check registration
-            </button>
+          {!quick && !info?.status && (
+            <p>{info?.portal || "Select the cloud environment in Settings."}</p>
+          )}
+          {attempt ? (
+            <RobotCode
+              attempt={attempt}
+              cancel={() => show(undefined)}
+              finish={(status) => {
+                set(status);
+                show(undefined);
+              }}
+            />
+          ) : (
+            <>
+              <button disabled={busy || !info} onClick={start}>
+                {busy ? "Getting code…" : "Show pairing code"}
+              </button>
+              {info?.status === "claimed" && (
+                <p>
+                  Confirming a new pairing replaces the current registration.
+                </p>
+              )}
+              {!quick && (
+                <form
+                  method="post"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const form = event.currentTarget;
+                    const code = String(new FormData(form).get("code") || "");
+                    void run("pair", code).then((ok) => {
+                      if (ok) form.reset();
+                    });
+                  }}
+                >
+                  <label>
+                    Vulcan pairing code
+                    <input
+                      name="code"
+                      required
+                      maxLength={32}
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                    />
+                  </label>
+                  <button disabled={busy || !info} type="submit">
+                    Pair robot
+                  </button>
+                </form>
+              )}
+              {info?.status === "claimed" && (
+                <button disabled={busy} onClick={() => run("pair")}>
+                  Check registration
+                </button>
+              )}
+            </>
           )}
         </>
       )}

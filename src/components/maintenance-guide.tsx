@@ -54,7 +54,21 @@ function IndividualTests({
     ([key]) => results?.[key]?.result === "passed",
   ).length;
   return (
-    <details className="box qa-steps qa-individual">
+    <details
+      className="box qa-steps qa-individual"
+      ref={(node) => {
+        if (
+          node &&
+          ["#qa-cameras", "#qa-lidar"].includes(location.hash) &&
+          !node.dataset.targeted
+        ) {
+          node.dataset.targeted = "true";
+          node.open = true;
+          const target = node.querySelector<HTMLElement>(location.hash);
+          target?.scrollIntoView({ block: "center" });
+        }
+      }}
+    >
       <summary>
         Individual tests{" "}
         <small>
@@ -79,7 +93,7 @@ function IndividualTests({
             cancelled: "Stopped",
           }[result];
           return (
-            <li key={key}>
+            <li key={key} id={"qa-" + key}>
               <div>
                 <strong>{title}</strong>
                 <small data-result={result}>
