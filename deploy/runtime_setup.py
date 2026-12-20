@@ -211,7 +211,7 @@ def ensure_imu(user, python):
 def check_arm_homing(bus_type, calibrator):
     """Exercise the shared standard/full homing path without opening a serial port."""
     from types import SimpleNamespace
-    from unittest.mock import create_autospec
+    from unittest.mock import Mock, create_autospec
 
     for reverse, expected in ((False, 296), (True, -296)):
         bus = create_autospec(bus_type, instance=True)
@@ -220,12 +220,35 @@ def check_arm_homing(bus_type, calibrator):
         }
         bus.set_half_turn_homings.return_value = {"shoulder_lift": 0}
         bus.sync_read.return_value = {"shoulder_lift": 0}
-        offsets = calibrator(SimpleNamespace(bus=bus))._initialize_calibration(reverse)
-        if offsets.get("shoulder_lift") != expected:
-            raise RuntimeError("Unexpected Sourccey shoulder offset during setup")
+        arm = SimpleNamespace(
+            bus=bus,
+            config=SimpleNamespace(orientation="right" if reverse else "left"),
+            _save_calibration=Mock(),
+            calibration_fpath="unused",
+        )
+        driver = calibrator(arm)
+        low, high = (296, 4044) if reverse else (0, 3800)
+        driver._load_default_calibration = Mock(
+            return_value={"shoulder_lift": {"range_min": low, "range_max": high}}
+        )
+        result = driver.default_calibrate(reverse=reverse)
         bus.write.assert_called_with(
             "Homing_Offset", "shoulder_lift", expected, normalize=False
         )
+        bus.write_calibration.assert_called_once_with(result)
+        shoulder = result["shoulder_lift"]
+        # Centering must preserve the physical endpoints and full travel span.
+        # Allow one tick of slack if the ideal offset cannot be represented.
+        if (
+            shoulder.range_max - shoulder.range_min != high - low
+            or (shoulder.range_min + shoulder.homing_offset - low - expected) % 4096
+            or (
+                reverse
+                and min(shoulder.range_min, 4095 - shoulder.range_max)
+                < (4095 - (high - low)) // 2 - 1
+            )
+        ):
+            raise RuntimeError("Incompatible Sourccey shoulder calibration")
 
 
 def check_runtime():

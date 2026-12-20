@@ -56,11 +56,41 @@ class Commission(unittest.TestCase):
             def __init__(self, arm):
                 self.bus = arm.bus
 
-            def _initialize_calibration(self, reverse):
+            def default_calibrate(self, reverse):
                 return self.bus.set_position_homings({"shoulder_lift": 3800})
 
         with self.assertRaisesRegex(AttributeError, "set_position_homings"):
             runtime_setup.check_arm_homing(Bus, LegacyCalibrator)
+
+    def test_setup_rejects_uncentered_shoulder_even_when_homing_succeeds(self):
+        from types import SimpleNamespace
+
+        class Bus:
+            def operation(self, *args, **kwargs):
+                pass
+
+            set_half_turn_homings = sync_read = write = write_calibration = operation
+
+        class Unprotected:
+            def __init__(self, arm):
+                self.bus = arm.bus
+
+            def default_calibrate(self, reverse):
+                offset = -296 if reverse else 296
+                self.bus.write(
+                    "Homing_Offset", "shoulder_lift", offset, normalize=False
+                )
+                result = {
+                    "shoulder_lift": SimpleNamespace(
+                        homing_offset=offset,
+                        **self._load_default_calibration(reverse)["shoulder_lift"],
+                    )
+                }
+                self.bus.write_calibration(result)
+                return result
+
+        with self.assertRaisesRegex(RuntimeError, "Incompatible Sourccey shoulder"):
+            runtime_setup.check_arm_homing(Bus, Unprotected)
 
     def test_live_factory_state_is_checked_twice_then_verified(self):
         identity = dict(device_type="0x0100", fw_version="0x0201", chem_id="0x0107")

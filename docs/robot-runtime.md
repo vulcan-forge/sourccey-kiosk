@@ -309,9 +309,13 @@ runtime tag or PyPI version happens to be newest.
 
 Full setup and runtime repair check the shared standard and advanced arm homing
 routine on both sides against a simulated Feetech bus before enabling the new
-environment. The Sourccey package owns the position homing adapter. The check
-opens no motor ports and writes no calibration. A UI-only update preserves the
-installed driver, so run runtime repair to pick up a changed driver pin.
+environment. The Sourccey package owns the position homing adapter. Setup
+verifies that the right shoulder range stays clear of the encoder wrap while
+preserving both physical endpoints. It opens no motor ports and writes no
+calibration. New standard and advanced calibrations apply this protection.
+Existing saved ranges stay unchanged until the operator calibrates again.
+A UI-only update preserves the installed driver. Run runtime repair to install
+the driver pinned in the new release.
 
 - `python3 setup/setup.py --build` builds this kiosk checkout, bundles its runtime
   pins, and provisions those revisions by default.
