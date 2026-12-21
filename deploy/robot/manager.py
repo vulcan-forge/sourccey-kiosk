@@ -458,6 +458,8 @@ class Supervisor:
                 control = state["sample"].get("control", {})
                 if not control.get("actions_enabled"):
                     raise ValueError("Actions are not enabled.")
+                if control.get("drivers") and request.get("key"):
+                    raise ValueError("Remote driver active. Wait for release.")
                 if control.get("owner") not in (None, "kiosk"):
                     raise ValueError("Workstation owns control. Stop and start actions to switch.")
             seq = request["seq"]

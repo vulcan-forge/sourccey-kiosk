@@ -132,6 +132,7 @@ test.beforeEach(async ({ page }) => {
                             mode === "remote" &&
                             Reflect.get(window, "actionsReady"),
                           owner: Reflect.get(window, "controlOwner"),
+                          drivers: Reflect.get(window, "drivers"),
                         },
                         capabilities: {
                           base_ready: true,
@@ -479,6 +480,19 @@ test("arrow keys and lift keys stop on release, and unavailable axes stay disabl
   ).toBeDisabled();
   await page.keyboard.press("PageUp");
   await expect.poll(latest).toBe("");
+});
+
+test("shared drivers pause the touchscreen until release without stopping the robot", async ({ page }) => {
+  await page.goto("/robot/");
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
+  const forward = page.getByRole("button", { name: /Forward/ });
+  await expect(forward).toBeEnabled();
+  await page.evaluate(() => Object.assign(window, { drivers: { base: "lan", left: "cloud" } }));
+  await expect(page.getByText("Remote driver active. Wait for release.")).toBeVisible();
+  await expect(forward).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Stop Robot", exact: true })).toBeEnabled();
+  await page.evaluate(() => Object.assign(window, { drivers: {} }));
+  await expect(forward).toBeEnabled();
 });
 
 test("workstation ownership hides manual input until an explicit stop and start", async ({

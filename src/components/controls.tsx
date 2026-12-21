@@ -68,6 +68,7 @@ export default function Controls() {
   );
   const owner = state?.sample.control?.owner;
   const workstation = owner === "lan" || owner === "cloud";
+  const remoteActive = Object.keys(state?.sample.control?.drivers ?? {}).length > 0;
   return (
     <>
       <section className="box robot-controls">
@@ -120,6 +121,8 @@ export default function Controls() {
               The workstation owns this session. Stop and start actions to
               switch to touchscreen control.
             </p>
+          ) : remoteActive ? (
+            <p role="status">Remote driver active. Wait for release.</p>
           ) : session && state.sample.capabilities ? (
             <Pad
               key={session}

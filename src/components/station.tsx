@@ -48,6 +48,7 @@ export type State = {
     control?: {
       actions_enabled?: boolean;
       owner?: string | null;
+      drivers?: Record<string, string>;
       error?: string;
     };
     capabilities?: {
