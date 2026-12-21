@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { call, Logs, usePoll, type State } from "./station";
+import { call, Logs, refreshRobotStatus, usePoll, type State } from "./station";
 import Link from "next/link";
 import { Icon } from "./icon";
 
@@ -9,6 +9,31 @@ export default function Controls() {
     [session, set] = useState(""),
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
+  const [target, setTarget] = useState<boolean | null>(null);
+  // Only poll at high frequency while confirming an explicit change.
+  useEffect(() => {
+    if (target === null) return;
+    const poll = setInterval(() => void refreshRobotStatus(), 120);
+    const deadline = setTimeout(() => {
+      setTarget(null);
+      fail("State unconfirmed. Check Logs.");
+    }, 20000);
+    return () => {
+      clearInterval(poll);
+      clearTimeout(deadline);
+    };
+  }, [target]);
+  useEffect(() => {
+    if (target === null || state?.protocol !== 1) return;
+    if (
+      (state.mode === (target ? "remote" : "observe") &&
+        state.sample.control?.actions_enabled === target) ||
+      (target && state.mode === "observe" && state.message)
+    ) {
+      const done = setTimeout(() => setTarget(null), 0);
+      return () => clearTimeout(done);
+    }
+  }, [target, state]);
   async function run(op: "remote" | "disarm") {
     wait(true);
     fail("");
@@ -19,6 +44,8 @@ export default function Controls() {
         epoch: state?.epoch,
       });
       if (op === "remote") set(reply.session ?? "");
+      setTarget(op === "remote");
+      void refreshRobotStatus();
     } catch (error) {
       fail(String(error));
     } finally {
@@ -47,9 +74,14 @@ export default function Controls() {
         <div className="robot-action-bar">
           <button
             className={(accepting ? "stop" : "green") + " action-button"}
-            disabled={busy || (!canEnable && !accepting) || state?.stopping}
+            disabled={
+              busy ||
+              target === false || (target === true && !accepting) ||
+              (!canEnable && !accepting) ||
+              state?.stopping
+            }
             aria-pressed={actions}
-            aria-busy={busy || (accepting && !actions)}
+            aria-busy={busy || target !== null || (accepting && !actions)}
             onClick={() => void run(accepting ? "disarm" : "remote")}
           >
             <Icon name={accepting ? "stop" : "play"} />
@@ -70,6 +102,9 @@ export default function Controls() {
             </span>
           </Link>
         </div>
+        {target !== null && (
+          <p role="status">{target ? "Starting…" : "Stopping…"}</p>
+        )}
         {state?.message && <p role="status">{state.message}</p>}
         {error && <p role="alert">{error}</p>}
         <Logs />

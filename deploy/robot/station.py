@@ -128,6 +128,28 @@ def pairing_peer(address):
         return False
 
 
+def display_logs(text):
+    # Older runtimes repeated the same session lookup error every seven seconds.
+    output = []
+    repeats = 0
+    for line in text.splitlines():
+        if re.search(r"(?i)token|password|authorization|secret|credentials|bearer ", line):
+            line = "[redacted]"
+        else:
+            line = re.sub(r"(?:session_id|robot_id|ws_url)=\S+", "[redacted]", line)
+        if "websocket_relay.config_failed" in line and "timed out" in line:
+            repeats += 1
+            summary = line.split("websocket_relay.", 1)[0] + f"Relay lookup timed out ({repeats} attempts)"
+            if repeats > 1:
+                output[-1] = summary
+                continue
+            line = summary
+        else:
+            repeats = 0
+        output.append(line)
+    return "\n".join(output)
+
+
 def kiosk_version():
     try:
         version = subprocess.check_output(
@@ -534,12 +556,7 @@ def _handle(data):
             with log.open("rb") as stream:
                 stream.seek(max(0, log.stat().st_size - 24000))
                 lines += "\n" + stream.read(24000).decode(errors="replace")
-        return re.sub(
-            r"(?i)^.*(?:token|password|authorization|secret).*$",
-            "[redacted]",
-            lines[-32000:],
-            flags=re.M,
-        )
+        return display_logs(lines[-32000:])
     if op == "clearLogs":
         path = RUNTIME_LOG
         if path.exists():

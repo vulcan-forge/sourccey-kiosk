@@ -410,6 +410,7 @@ test("Robot has one action toggle and live logs, and stopping preserves observat
   await start.click();
   const stop = page.getByRole("button", { name: "Stop Robot", exact: true });
   await expect(stop).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("Robot started", { exact: true })).toBeVisible();
   const main = await page.locator(".robot-controls").boundingBox();
   const controls = await page
     .getByRole("region", { name: "Manual robot controls" })
@@ -420,6 +421,7 @@ test("Robot has one action toggle and live logs, and stopping preserves observat
   ).toHaveCount(1);
   await stop.click();
   await expect(start).toBeEnabled();
+  await expect(page.getByText("Robot stopped", { exact: true })).toBeVisible();
   await page.reload();
   await expect(start).toBeEnabled();
   await expect(page.getByLabel("Robot service log output")).toHaveCount(0);

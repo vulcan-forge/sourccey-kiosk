@@ -1,6 +1,6 @@
 "use client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { BatteryIcon, batteryView, type Battery } from "./battery";
 import { Icon } from "./icon";
@@ -81,6 +81,9 @@ type Poll = {
   refresh?: () => Promise<void>;
 };
 const polls = new Map<string, Poll>();
+export function refreshRobotStatus() {
+  return polls.get("status")?.refresh?.();
+}
 export function usePoll<T>(op: string, ms: number) {
   const [value, set] = useState<T>();
   useEffect(() => {
@@ -275,6 +278,38 @@ type Detail = "battery" | "temperature" | "network";
 export function batteryFor(state?: State) {
   return batteryView(state?.protocol === 1 ? state.sample.battery : undefined);
 }
+function RobotToast({ state }: { state?: State }) {
+  const previous = useRef<boolean | undefined>(undefined);
+  const [notice, setNotice] = useState("");
+  const enabled =
+    state?.protocol === 1 && !state.stopping
+      ? state.mode === "idle"
+        ? false
+        : state.mode === "remote" &&
+            state.sample.control?.actions_enabled === true
+          ? true
+          : state.mode === "observe" &&
+              state.sample.control?.actions_enabled === false
+            ? false
+            : undefined
+      : undefined;
+  useEffect(() => {
+    if (enabled === undefined) return;
+    if (previous.current !== undefined && previous.current !== enabled)
+      setNotice(enabled ? "Robot started" : "Robot stopped");
+    previous.current = enabled;
+  }, [enabled]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 3400);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  return notice ? (
+    <div className="robot-toast" role="status">
+      {notice}
+    </div>
+  ) : null;
+}
 export function HeaderStatus() {
   const state = usePoll<State>("status", 1000),
     sys = usePoll<System>("system", 10000),
@@ -282,6 +317,7 @@ export function HeaderStatus() {
   const battery = batteryFor(state);
   return (
     <>
+      <RobotToast state={state} />
       <div className="header-status">
         <button
           type="button"
@@ -1084,7 +1120,7 @@ function Tail() {
   const lines = usePoll<string>("logs", 2500);
   return (
     <pre aria-label="Robot service log output" tabIndex={0}>
-      {lines || "Start Robot for logs"}
+      {lines?.trim().split("\n").reverse().join("\n") || "Start Robot for logs"}
     </pre>
   );
 }
