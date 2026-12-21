@@ -322,18 +322,16 @@ test("developer maintenance links to the guided calibration without starting a j
   ).toBe(false);
 });
 
-test("home pairing waits for a matching confirmation on the robot", async ({
+test("home pairing automatically confirms a redeemed code", async ({
   page,
 }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Pair robot", exact: true }).click();
   await expect(page.getByLabel("Vulcan pairing code")).toHaveCount(0);
   await expect(page.getByText("ABCD-1234-EF56")).toBeVisible();
-  await expect(page.getByText("DEF012")).toBeVisible();
-  await expect(page.getByText("Paired with app.vulcanrobotics.ai")).toHaveCount(
-    0,
-  );
-  await page.getByRole("button", { name: "Confirm pairing" }).click();
+  await expect(
+    page.getByRole("button", { name: "Confirm pairing" }),
+  ).toHaveCount(0);
   await expect(
     page.getByText("Paired with app.vulcanrobotics.ai"),
   ).toBeVisible();
@@ -350,9 +348,7 @@ test("General shows a robot code without a reverse pairing form", async ({
   await page.getByRole("button", { name: "Show pairing code" }).click();
   await expect(page.getByText("ABCD-1234-EF56")).toBeVisible();
 });
-test("a local prompt opens once on Home and never confirms itself", async ({
-  page,
-}) => {
+test("a local prompt opens once on Home", async ({ page }) => {
   await page.addInitScript(() =>
     Object.assign(window, { pairPrompt: "prompt-1" }),
   );

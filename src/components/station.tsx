@@ -1,6 +1,13 @@
 "use client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffectEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { BatteryIcon, batteryView, type Battery } from "./battery";
 import { Icon } from "./icon";
@@ -870,7 +877,7 @@ function RobotCode({
   finish: (info: Pair) => void;
   cancel: () => void;
 }) {
-  const [check, setCheck] = useState("");
+  const complete = useEffectEvent(finish);
   const [error, fail] = useState("");
   const [busy, wait] = useState(false);
   const [seconds, tick] = useState(attempt.expiresIn);
@@ -885,7 +892,7 @@ function RobotCode({
     return () => clearInterval(timer);
   }, [until]);
   useEffect(() => {
-    if (check || expired) return;
+    if (expired) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -901,35 +908,35 @@ function RobotCode({
           return;
         }
         if (result.check) {
-          setCheck(result.check);
+          if (!/^[A-F0-9]{6}$/.test(result.check)) throw Error();
+          wait(true);
+          try {
+            const status = await call<Pair>("robotCode", {
+              name: "confirm",
+              code,
+              check: result.check,
+            });
+            if (status.status !== "claimed") throw Error();
+            if (live) complete(status);
+          } catch {
+            if (live) {
+              fail("Could not pair. Cancel and show a new code.");
+              wait(false);
+            }
+          }
           return;
         }
       } catch {
         if (live) fail("Waiting for the pairing server. Check the network.");
       }
-      if (live) timer = setTimeout(poll, 2000);
+      if (live) timer = setTimeout(poll, 750);
     }
-    timer = setTimeout(poll, 1500);
+    timer = setTimeout(poll, 500);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [code, check, expired]);
-  async function confirm() {
-    wait(true);
-    try {
-      const result = await call<Pair>("robotCode", {
-        name: "confirm",
-        code,
-        check,
-      });
-      if (result.status !== "claimed") throw Error();
-      finish(result);
-    } catch {
-      fail("Could not confirm. Cancel and show a new code.");
-      wait(false);
-    }
-  }
+  }, [code, expired]);
   return (
     <div className="kiosk-pairing">
       {expired ? (
@@ -937,20 +944,15 @@ function RobotCode({
       ) : (
         <>
           <p>
-            {check
-              ? "Confirm only if the same characters appear in your Vulcan app. This links the robot to that workspace."
-              : "Enter this code in Vulcan on your computer."}
+            {busy
+              ? "Connecting…"
+              : "Enter this code in Vulcan Studio to grant access."}
           </p>
-          <strong>{check || code.match(/.{4}/g)?.join("-")}</strong>
+          <strong>{code.match(/.{4}/g)?.join("-")}</strong>
           <p>
             Expires in {Math.floor(seconds / 60)}:
             {String(seconds % 60).padStart(2, "0")}
           </p>
-          {check && (
-            <button disabled={busy} onClick={confirm}>
-              Confirm pairing
-            </button>
-          )}
           {error && <p role="alert">{error}</p>}
         </>
       )}
@@ -1017,7 +1019,7 @@ export function Pairing({
       .then((value) => {
         if (live) {
           set(value);
-          if (quick) void start();
+          if (quick && value.status !== "claimed") void start();
         }
       })
       .catch((e) => {
@@ -1084,7 +1086,8 @@ export function Pairing({
               </button>
               {info?.status === "claimed" && (
                 <p>
-                  Confirming a new pairing replaces the current registration.
+                  Entering a new code in Studio replaces the current
+                  registration.
                 </p>
               )}
               {info?.status === "claimed" && (
