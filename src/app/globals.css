@@ -2568,3 +2568,20 @@ body:has(.keyboard) .settings-workspace {
   overflow-wrap: anywhere;
   overflow: auto;
 }
+
+.robot-logs {
+  position: relative;
+}
+.robot-logs[open] > summary {
+  padding-right: 128px;
+  min-height: 52px;
+}
+.robot-logs .tail-clear {
+  position: absolute;
+  right: 6px;
+  top: 17px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-size: 14px;
+}

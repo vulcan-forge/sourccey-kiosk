@@ -406,6 +406,12 @@ test("Robot has one action toggle and live logs, and stopping preserves observat
   await expect(page.getByLabel("Robot service log output")).toContainText(
     "Fixture:",
   );
+  const clear = page.locator(".robot-logs").getByRole("button", { name: "Clear logs" });
+  await expect(clear).toHaveText("Clear logs");
+  await clear.click();
+  await expect(clear).toBeDisabled();
+  await expect(page.getByLabel("Robot service log output")).toHaveText("No new logs");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Forward/ })).toHaveCount(0);
   await start.click();
   const stop = page.getByRole("button", { name: "Stop Robot", exact: true });
@@ -505,7 +511,7 @@ test("tap and diagonal manual controls stop on focus loss and never resume after
   await page.goto("/robot/");
   await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await page
-    .getByText("Drive options · Slow · Hold to drive", { exact: true })
+    .getByText("Drive options · Medium · Hold to drive", { exact: true })
     .click();
   await page.getByRole("button", { name: "Tap to latch", exact: true }).click();
   await page.getByRole("button", { name: "↖ NW", exact: true }).click();
@@ -896,7 +902,7 @@ test("idle stops latched movement and a held wake key cannot restart it", async 
   await page.goto("/robot/");
   await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await page
-    .getByText("Drive options · Slow · Hold to drive", { exact: true })
+    .getByText("Drive options · Medium · Hold to drive", { exact: true })
     .click();
   await page.getByRole("button", { name: "Tap to latch", exact: true }).click();
   await page.getByRole("button", { name: "↑ Forward", exact: true }).click();
@@ -1741,7 +1747,7 @@ test("Never keeps the display on without extending latched drive", async ({
   await page.goto("/robot/");
   await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   await page
-    .getByText("Drive options · Slow · Hold to drive", { exact: true })
+    .getByText("Drive options · Medium · Hold to drive", { exact: true })
     .click();
   await page.getByRole("button", { name: "Tap to latch", exact: true }).click();
   await page.getByRole("button", { name: "↑ Forward", exact: true }).click();

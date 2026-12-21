@@ -145,7 +145,7 @@ function Pad({
   session: string;
   caps: NonNullable<State["sample"]["capabilities"]>;
 }) {
-  const [speed, setSpeed] = useState(0),
+  const [speed, setSpeed] = useState(1),
     [mode, setMode] = useState<"hold" | "tap">("hold"),
     [active, show] = useState(""),
     [error, fail] = useState("");

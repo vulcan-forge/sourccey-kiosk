@@ -1100,6 +1100,7 @@ export function Pairing({
   );
 }
 export function Logs() {
+  const [cleared, setCleared] = useState("");
   const [open, setOpen] = useState(false);
   return (
     <details
@@ -1112,15 +1113,24 @@ export function Logs() {
         Logs
         <Icon name="arrow" className="log-chevron" />
       </summary>
-      {open && <Tail />}
+      {open && <Tail cleared={cleared} clear={setCleared} />}
     </details>
   );
 }
-function Tail() {
-  const lines = usePoll<string>("logs", 2500);
+function Tail({cleared, clear}: {cleared:string; clear:(marker:string)=>void}) {
+  const lines = usePoll<string>("logs", 2500)?.trim() ?? "";
+  // This clears the visible tail only. Service log deletion lives in Settings.
+  const position = cleared ? lines.lastIndexOf(cleared) : -1;
+  const tail = position < 0 ? lines : lines.slice(position + cleared.length).trim();
   return (
-    <pre aria-label="Robot service log output" tabIndex={0}>
-      {lines?.trim().split("\n").reverse().join("\n") || "Start Robot for logs"}
-    </pre>
+    <>
+      <button type="button" className="tail-clear" aria-label="Clear logs"
+        disabled={!tail} onClick={() => clear(lines.split("\n").slice(-3).join("\n"))}>
+        Clear logs
+      </button>
+      <pre aria-label="Robot service log output" tabIndex={0}>
+        {tail ? tail.split("\n").reverse().join("\n") : cleared ? "No new logs" : "Start Robot for logs"}
+      </pre>
+    </>
   );
 }
