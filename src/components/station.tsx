@@ -246,7 +246,6 @@ export function Nav() {
       {(
         [
           ["/", "Home", "home"],
-          ["/chat/", "Chat", "chat"],
           ["/robot/", "Robot", "robot"],
           ["/settings/", "Settings", "settings"],
         ] as const

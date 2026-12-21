@@ -1910,3 +1910,9 @@ test("Chat connects to the local host and only navigates for hardware commands",
     ),
   ).toEqual([]);
 });
+
+test("kiosk navigation keeps chat off the sidebar", async ({ page }) => {
+  await page.goto("/");
+  const nav = page.getByRole("navigation", { name: "Main" });
+  await expect(nav.getByRole("link")).toHaveText(["Home", "Robot", "Settings"]);
+});
