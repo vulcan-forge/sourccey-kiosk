@@ -129,7 +129,7 @@ class Maintenance(unittest.TestCase):
             self.assertEqual(
                 getattr(self.robot, side + "_arm").auto_calibrate.call_args_list,
                 [
-                    call(reverse=side == "right", full_reset=full)
+                    call(full_reset=full)
                     for full in (False, True, False)
                 ],
             )
@@ -191,7 +191,7 @@ class Maintenance(unittest.TestCase):
         self.robot.z_actuator.calibrator.auto_calibrate.return_value = Mock()
         maintenance.calibrate(self.robot, True, Mock())
         self.robot.right_arm.auto_calibrate.assert_called_once_with(
-            reverse=True, full_reset=True
+            full_reset=True
         )
 
     def test_interrupted_pulse_stops_outputs(self):

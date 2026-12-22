@@ -213,25 +213,25 @@ def check_arm_homing(bus_type, calibrator):
     from types import SimpleNamespace
     from unittest.mock import Mock, create_autospec
 
-    for reverse, expected in ((False, 296), (True, -296)):
+    for is_right, expected in ((False, 296), (True, -296)):
         bus = create_autospec(bus_type, instance=True)
         bus.motors = {
-            "shoulder_lift": SimpleNamespace(id=8 if reverse else 2, model="sts3250")
+            "shoulder_lift": SimpleNamespace(id=8 if is_right else 2, model="sts3250")
         }
         bus.set_half_turn_homings.return_value = {"shoulder_lift": 0}
         bus.sync_read.return_value = {"shoulder_lift": 0}
         arm = SimpleNamespace(
             bus=bus,
-            config=SimpleNamespace(orientation="right" if reverse else "left"),
+            config=SimpleNamespace(orientation="right" if is_right else "left"),
             _save_calibration=Mock(),
             calibration_fpath="unused",
         )
         driver = calibrator(arm)
-        low, high = (296, 4044) if reverse else (0, 3800)
+        low, high = (296, 4044) if is_right else (0, 3800)
         driver._load_default_calibration = Mock(
             return_value={"shoulder_lift": {"range_min": low, "range_max": high}}
         )
-        result = driver.default_calibrate(reverse=reverse)
+        result = driver.default_calibrate()
         bus.write.assert_called_with(
             "Homing_Offset", "shoulder_lift", expected, normalize=False
         )
@@ -240,10 +240,11 @@ def check_arm_homing(bus_type, calibrator):
         # Centering must preserve the physical endpoints and full travel span.
         # Allow one tick of slack if the ideal offset cannot be represented.
         if (
-            shoulder.range_max - shoulder.range_min != high - low
+            shoulder.drive_mode != int(not is_right)
+            or shoulder.range_max - shoulder.range_min != high - low
             or (shoulder.range_min + shoulder.homing_offset - low - expected) % 4096
             or (
-                reverse
+                is_right
                 and min(shoulder.range_min, 4095 - shoulder.range_max)
                 < (4095 - (high - low)) // 2 - 1
             )
@@ -271,9 +272,12 @@ def check_runtime():
     ):
         for name in names:
             getattr(module, name)
+    from lerobot_robot_sourccey.robots.protobuf.sourccey_protobuf import PROTOCOL_VERSION
+
     pb = sourccey_host.sourccey_pb2
     if (
-        "expires_at_unix_ms" not in pb.SourcceyRobotAction.DESCRIPTOR.fields_by_name
+        PROTOCOL_VERSION != 2
+        or "expires_at_unix_ms" not in pb.SourcceyRobotAction.DESCRIPTOR.fields_by_name
         or "telemetry_json" not in pb.SourcceyRobotState.DESCRIPTOR.fields_by_name
     ):
         raise RuntimeError("Incompatible Sourccey robot protocol")

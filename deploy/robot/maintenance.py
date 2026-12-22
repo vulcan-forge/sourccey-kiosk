@@ -43,7 +43,7 @@ DIRECTIONS = {
 
 def calibrate_side(robot, side, full):
     arm = getattr(robot, side + "_arm")
-    arm.auto_calibrate(reverse=side == "right", full_reset=full)
+    arm.auto_calibrate(full_reset=full)
     if not arm.is_calibrated:
         raise RuntimeError(
             f"{side.capitalize()} arm calibration did not match the motors"

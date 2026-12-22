@@ -56,7 +56,7 @@ class Commission(unittest.TestCase):
             def __init__(self, arm):
                 self.bus = arm.bus
 
-            def default_calibrate(self, reverse):
+            def default_calibrate(self):
                 return self.bus.set_position_homings({"shoulder_lift": 3800})
 
         with self.assertRaisesRegex(AttributeError, "set_position_homings"):
@@ -74,16 +74,18 @@ class Commission(unittest.TestCase):
         class Unprotected:
             def __init__(self, arm):
                 self.bus = arm.bus
+                self.is_right = arm.config.orientation == "right"
 
-            def default_calibrate(self, reverse):
-                offset = -296 if reverse else 296
+            def default_calibrate(self):
+                offset = -296 if self.is_right else 296
                 self.bus.write(
                     "Homing_Offset", "shoulder_lift", offset, normalize=False
                 )
                 result = {
                     "shoulder_lift": SimpleNamespace(
                         homing_offset=offset,
-                        **self._load_default_calibration(reverse)["shoulder_lift"],
+                        drive_mode=int(not self.is_right),
+                        **self._load_default_calibration()["shoulder_lift"],
                     )
                 }
                 self.bus.write_calibration(result)
