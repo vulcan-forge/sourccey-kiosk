@@ -193,8 +193,11 @@ def pairing(refresh, code="", registration=None):
         return {"environment": env, "portal": domain, "status": None}
     path = credentials()
     state = read(path, {})
-    if not code and state.get("relay_http_base_url") not in (None, api):
-        raise ValueError("Pairing environment mismatch")
+    # A local Studio PC can change addresses. Never send the old token to the
+    # new server or erase it just because the operator opened pairing settings.
+    # Only a completed registration below can replace the saved connection.
+    if state.get("relay_http_base_url") != api:
+        state = {}
     if code:
         code = code.strip().lower()
         if not re.fullmatch(r"[a-f0-9]{32}", code):
