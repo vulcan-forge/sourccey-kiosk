@@ -48,6 +48,7 @@ export default function WifiPicker({
   const [selected, select] = useState<string[] | null>(null);
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  const [visible, setVisible] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -71,6 +72,7 @@ export default function WifiPicker({
     select(row);
     setName(row?.[0] ?? "");
     setPassword("");
+    setVisible(false);
   }
 
   async function request(op: "network" | "join" | "radio") {
@@ -131,12 +133,27 @@ export default function WifiPicker({
           {(manual || securityLabel(selected[2]) !== "Open") && (
             <label>
               Network password
-              <input
-                type="password"
-                autoComplete="off"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
+              <div className="input-actions">
+                <input
+                  aria-label="Network password"
+                  type={visible ? "text" : "password"}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  aria-label={
+                    visible ? "Hide network password" : "Show network password"
+                  }
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={() => setVisible(!visible)}
+                >
+                  {visible ? "Hide" : "Show"}
+                </button>
+              </div>
             </label>
           )}
           {feedback}

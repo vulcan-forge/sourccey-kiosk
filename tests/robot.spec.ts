@@ -280,9 +280,16 @@ test("touch keyboard edits a network password without persisting it", async ({
   const input = page
     .getByRole("dialog")
     .getByLabel("Network password", { exact: true });
+  await expect(input).toHaveAttribute("type", "password");
   await input.click();
-  for (const name of ["a", "b", "⌫", "c", "Done"])
+  await page.getByRole("button", { name: "a", exact: true }).click();
+  await page.getByRole("button", { name: "Show network password" }).click();
+  await expect(input).toHaveAttribute("type", "text");
+  await expect(input).toHaveValue("a");
+  for (const name of ["b", "⌫", "c", "Done"])
     await page.getByRole("button", { name, exact: true }).click();
+  await page.getByRole("button", { name: "Hide network password" }).click();
+  await expect(input).toHaveAttribute("type", "password");
   await expect(input).toHaveValue("ac");
   await expect(page.getByRole("dialog")).toContainText("Workshop");
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
