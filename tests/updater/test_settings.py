@@ -12,6 +12,29 @@ import station
 
 
 class Settings(ReleaseFixture):
+    def test_network_details_group_addresses_by_adapter(self):
+        links = [
+            {"ifname": "lo", "address": "00:00:00:00:00:00"},
+            {"ifname": "eth0", "address": "02:00:00:00:00:02"},
+            {
+                "ifname": "wlan0",
+                "address": "02:00:00:00:00:01",
+                "addr_info": [
+                    {"local": "192.0.2.7", "scope": "global"},
+                    {"local": "2001:db8::7", "scope": "global"},
+                    {"local": "fe80::7", "scope": "link"},
+                ],
+            },
+        ]
+        devices = [["wlan0", "wifi"], ["eth0", "ethernet"], ["lo", "loopback"]]
+        with patch.object(subprocess, "check_output", return_value=json.dumps(links)):
+            addresses = station.interface_addresses(devices)
+        self.assertEqual(set(addresses), {"wlan0", "eth0"})
+        self.assertEqual(addresses["wlan0"]["ips"], ["192.0.2.7", "2001:db8::7"])
+        self.assertEqual(addresses["eth0"], {"mac": "02:00:00:00:00:02", "ips": []})
+        with patch.object(subprocess, "check_output", side_effect=OSError):
+            self.assertEqual(station.interface_addresses(devices), {})
+
     def test_speakers_require_a_playback_device(self):
         for pcm, playback, capture in (
             ("00-00: USB Audio : capture 1", False, True),

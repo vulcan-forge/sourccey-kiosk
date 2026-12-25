@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Icon } from "./icon";
+import { compactAddress } from "./network-address";
+import { NetworkDetails } from "./network-details";
 import type { Network } from "./network-settings";
 import { call } from "./station";
 
@@ -49,6 +51,7 @@ export default function WifiPicker({
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [visible, setVisible] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -172,6 +175,16 @@ export default function WifiPicker({
         <button onClick={() => void request("network")}>Try again</button>
       </>
     );
+  if (showDetails && net)
+    return (
+      <>
+        <div className="wifi-heading">
+          <button onClick={() => setShowDetails(false)}>Back</button>
+          <h3>Network details</h3>
+        </div>
+        <NetworkDetails net={net} />
+      </>
+    );
   const { current, active, nearby } = net
     ? networks(net)
     : { current: null, active: null, nearby: [] };
@@ -183,16 +196,20 @@ export default function WifiPicker({
   const details = [
     active && securityLabel(active[2]),
     active && signalLabel(active[1]),
-    net?.ip?.split(/\s+/)[0],
+    compactAddress(net?.ip),
   ]
     .filter(Boolean)
     .join(" · ");
   return (
     <div className="wifi-picker">
       {net && (
-        <div className="wifi-current">
+        <button
+          className="wifi-current"
+          aria-label="View network details"
+          onClick={() => setShowDetails(true)}
+        >
           <Icon name={wired && !current ? "ethernet" : "network"} />
-          <div>
+          <span className="wifi-summary">
             <strong>
               {hotspot
                 ? net.hotspot?.ssid || "Robot hotspot"
@@ -204,7 +221,7 @@ export default function WifiPicker({
                       : "Wi-Fi disconnected")}
             </strong>
             {details && <small>{details}</small>}
-          </div>
+          </span>
           {hotspot ? (
             <span>Broadcasting</span>
           ) : (
@@ -214,7 +231,8 @@ export default function WifiPicker({
               </span>
             )
           )}
-        </div>
+          <Icon name="arrow" />
+        </button>
       )}
       {feedback}
       {busy ? (

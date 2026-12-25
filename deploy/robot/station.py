@@ -359,6 +359,27 @@ def rows(output):
     ]
 
 
+def interface_addresses(devices):
+    names = {name for name, kind, *_ in devices if kind in ("wifi", "ethernet")}
+    try:
+        links = json.loads(subprocess.check_output(
+            ["/usr/sbin/ip", "-j", "address", "show"], timeout=2
+        ))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        # Address details are optional. Keep network controls available.
+        return {}
+    return {
+        link["ifname"]: {
+            "mac": link.get("address"),
+            "ips": [
+                addr["local"] for addr in link.get("addr_info", [])
+                if addr.get("scope") == "global" and "local" in addr
+            ],
+        }
+        for link in links if link.get("ifname") in names
+    }
+
+
 def network():
     devices = rows(nm("-f", "DEVICE,TYPE,STATE,CONNECTION", "device"))
     saved = rows(nm("-f", "UUID,NAME,TYPE", "connection", "show"))
@@ -398,6 +419,7 @@ def network():
     )
     return dict(
         devices=devices,
+        addresses=interface_addresses(devices),
         saved=[
             p
             for p in saved

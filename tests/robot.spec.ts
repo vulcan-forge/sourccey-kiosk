@@ -167,7 +167,7 @@ test.beforeEach(async ({ page }) => {
               return {};
             case "system":
               return {
-                ip: "",
+                ip: Reflect.get(window, "networkData")?.ip ?? "",
                 username: "testrobot",
                 thermal: { temperature_celsius: null, fan_speed_rpm: null },
                 devices: Reflect.get(window, "hardwareDevices") ?? {},
@@ -271,6 +271,54 @@ test("one action button enables drive, sends release on blur and keeps observati
   ).toBeEnabled();
   await expect(forward).toHaveCount(0);
 });
+test("network summaries keep long addresses in adapter details", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 480 });
+  const ipv6 = "2001:db8:1234:5678:9abc:def0:1234:5678";
+  const mac = "02:00:00:00:00:01";
+  await page.addInitScript(
+    ({ ipv6, mac }) =>
+      Object.assign(window, {
+        networkData: {
+          ip: ipv6 + " 192.0.2.7",
+          devices: [
+            ["wlan0", "wifi", "connected", "Workshop"],
+            ["eth0", "ethernet", "disconnected", ""],
+          ],
+          addresses: {
+            wlan0: { mac, ips: ["192.0.2.7", ipv6] },
+            eth0: { mac: "02:00:00:00:00:02", ips: [] },
+          },
+        },
+      }) && true,
+    { ipv6, mac },
+  );
+  await page.goto("/settings/network/");
+  const summary = page.locator("#network");
+  await expect(summary).toContainText("192.0.2.7");
+  await expect(summary).not.toContainText(ipv6);
+  await expect(summary).not.toContainText(mac);
+  await page.screenshot({ path: test.info().outputPath("summary.png") });
+  await summary.getByRole("button", { name: "Network details" }).click();
+  const dialog = page.getByRole("dialog");
+  const wifi = dialog.locator("section").filter({ hasText: "wlan0" });
+  await expect(wifi).toContainText(mac);
+  await expect(wifi).toContainText(ipv6);
+  await expect(dialog.getByText("02:00:00:00:00:02")).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("details.png") });
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await dialog.getByRole("button", { name: "Close dialog" }).click();
+  const quick = page.getByRole("button", { name: "Open network settings" });
+  await expect(quick).toContainText("192.0.2.7");
+  await expect(quick).not.toContainText(ipv6);
+  await quick.click();
+  await dialog.getByRole("button", { name: "View network details" }).click();
+  await expect(wifi).toContainText(mac);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await expect(dialog).not.toContainText(mac);
+});
+
 test("touch keyboard edits a network password without persisting it", async ({
   page,
 }) => {

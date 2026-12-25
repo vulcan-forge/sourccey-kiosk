@@ -4,10 +4,13 @@ import { isTauri } from "@tauri-apps/api/core";
 import { call } from "./station";
 import WifiPicker from "./wifi-picker";
 import { Modal } from "./modal";
+import { compactAddress } from "./network-address";
+import { NetworkDetails } from "./network-details";
 import { Icon } from "./icon";
 const subscribeNative = () => () => {};
 export type Network = {
   devices: string[][];
+  addresses?: Record<string, { mac: string | null; ips: string[] }>;
   wifi: string[][];
   saved: string[][];
   ip: string;
@@ -24,7 +27,7 @@ export default function NetworkSettings() {
   const [net, set] = useState<Network>(),
     [busy, wait] = useState(false),
     [message, say] = useState(""),
-    [panel, open] = useState<"wifi" | "wired" | "manage">(),
+    [panel, open] = useState<"wifi" | "wired" | "manage" | "details">(),
     [forget, select] = useState<string[]>(),
     [apSSID, apName] = useState(""),
     [apPassword, apSecret] = useState(""),
@@ -104,10 +107,13 @@ export default function NetworkSettings() {
           <div>
             <h2>Wi-Fi &amp; Ethernet</h2>
             <p>
-              {net?.ip ||
+              {compactAddress(net?.ip) ||
                 (net ? "No address assigned" : "Checking connections…")}
             </p>
           </div>
+          <button disabled={!enabled || busy} onClick={() => open("details")}>
+            Network details
+          </button>
           <button
             aria-label="Refresh connections"
             disabled={busy || !native}
@@ -162,7 +168,9 @@ export default function NetworkSettings() {
               ? "Wi-Fi"
               : panel === "wired"
                 ? "Ethernet"
-                : "Manage connections"
+                : panel === "details"
+                  ? "Network details"
+                  : "Manage connections"
           }
           className={
             panel === "wifi"
@@ -174,7 +182,9 @@ export default function NetworkSettings() {
             select(undefined);
           }}
         >
-          {panel === "wifi" ? (
+          {panel === "details" && net ? (
+            <NetworkDetails net={net} />
+          ) : panel === "wifi" ? (
             <WifiPicker onChange={set} />
           ) : (
             <fieldset disabled={busy || !enabled}>
@@ -304,8 +314,8 @@ export default function NetworkSettings() {
           </div>
           {net?.hotspot?.active && (
             <p className="notice">
-              Robot address: {net.ip || "No address assigned"}. Join this
-              network, then use local discovery.
+              Robot address: {compactAddress(net.ip) || "No address assigned"}.
+              Join this network, then use local discovery.
             </p>
           )}
           <label>
