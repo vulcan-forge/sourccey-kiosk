@@ -252,6 +252,15 @@ def check_arm_homing(bus_type, calibrator):
             raise RuntimeError("Incompatible Sourccey shoulder calibration")
 
 
+def check_grippers():
+    """Check packaged follower directions without constructing a hardware bus."""
+    from lerobot_robot_sourccey.motors.gripper import gripper_mode
+
+    for side in ("left", "right"):
+        if gripper_mode(side, leader=False) != int(side == "right"):
+            raise RuntimeError("Incompatible Sourccey gripper direction")
+
+
 def check_runtime():
     from lerobot.motors.feetech.feetech import FeetechMotorsBus
     from lerobot_robot_sourccey.robots.sourccey import (
@@ -276,11 +285,12 @@ def check_runtime():
 
     pb = sourccey_host.sourccey_pb2
     if (
-        PROTOCOL_VERSION != 2
+        PROTOCOL_VERSION != 3
         or "expires_at_unix_ms" not in pb.SourcceyRobotAction.DESCRIPTOR.fields_by_name
         or "telemetry_json" not in pb.SourcceyRobotState.DESCRIPTOR.fields_by_name
     ):
         raise RuntimeError("Incompatible Sourccey robot protocol")
+    check_grippers()
     check_arm_homing(FeetechMotorsBus, SourcceyFollowerCalibrator)
 
 

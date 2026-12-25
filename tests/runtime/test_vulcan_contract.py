@@ -194,7 +194,7 @@ class VulcanContract(unittest.IsolatedAsyncioTestCase):
                             }
                         ).encode()
                         raw = sourccey_pb2.SourcceyRobotState(
-                            protocol_version=2
+                            protocol_version=3
                         ).SerializeToString()
                         inbox.observation(raw, status)
                         await asyncio.sleep(0.02)

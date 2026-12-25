@@ -17,6 +17,14 @@ viewing works without motor power or calibration. Cloud authentication and retri
 thread and do not delay touchscreen startup. Pairing credentials and calibration
 remain under the existing robot account; the UI only exposes pairing controls.
 
+## Arm coordinates
+
+Install the matching protocol 3 Studio and host together. On both grippers,
+0 is closed and 100 is open. The runtime normalizes saved encoder limits
+in memory. No calibration write is required for this change. Studio Reset
+returns both arms and grippers to the calibration fixture pose. The kiosk
+full calibration routine replaces limits and is a separate operation.
+
 ## Hardware connection verification
 
 The host's observation session owns a read-only servo worker. It opens each arm
