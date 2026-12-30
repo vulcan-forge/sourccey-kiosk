@@ -35,6 +35,18 @@ JOBS = {
 JOBS["remote"] = JOBS["observe"]
 
 
+def host_command(mode, command):
+    """Keep maintenance and commissioning on the pinned, exclusive host."""
+    if os.environ.get("SOURCCEY_NATIVE_HOST") == "1" and mode in ("observe", "remote", "local"):
+        return [
+            "/opt/sourccey-host/sourccey-host",
+            "--mode",
+            "local" if mode == "local" else "observe",
+            *command[command.index("--control-fd"):],
+        ]
+    return [os.environ["KIOSK_PYTHON"], "-u", *command]
+
+
 @functools.lru_cache(maxsize=1)
 def runtime_identity():
     try:
@@ -196,7 +208,10 @@ class Supervisor:
                 and self.maintenance and self.maintenance["result"] == "passed"
                 and not self.transition and self.control_request is None and not sample
             ),
-            runtime=runtime_identity(),
+            runtime=(
+                {"implementation": "native", "version": sample.get("native_version")}
+                if sample.get("native_version") else runtime_identity()
+            ),
             epoch=self.epoch,
             mode=self.mode,
             stopping=self.stopping,
@@ -254,7 +269,7 @@ class Supervisor:
                         str(RUN / "sample"),
                     ]
                 self.process = subprocess.Popen(
-                    [os.environ["KIOSK_PYTHON"], "-u", *command],
+                    host_command(mode, command),
                     cwd=RUN,
                     env=env,
                     stdin=subprocess.DEVNULL,

@@ -1,0 +1,403 @@
+//! Capture camera-produced JPEG directly. The control path never waits for
+//! USB, decoding, JPEG compression or a slow consumer.
+use serde_json::{json, Value};
+use std::{
+    io,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const CAMERAS: [(&str, &str); 5] = [
+    ("front_left", "/dev/cameraFrontLeft"),
+    ("front_right", "/dev/cameraFrontRight"),
+    ("wrist_left", "/dev/cameraWristLeft"),
+    ("wrist_right", "/dev/cameraWristRight"),
+    ("front_bottom", "/dev/cameraFrontBottom"),
+];
+const FRESH: Duration = Duration::from_millis(500);
+
+pub type Frame = (&'static str, Arc<[u8]>);
+#[derive(Default)]
+struct Slot {
+    last: Option<(Instant, Arc<[u8]>)>,
+    error: Option<String>,
+    sequence: u64,
+}
+impl Slot {
+    fn fresh(&self, now: Instant) -> Option<&Arc<[u8]>> {
+        self.last
+            .as_ref()
+            .filter(|(stamp, _)| now.saturating_duration_since(*stamp) < FRESH)
+            .map(|(_, frame)| frame)
+    }
+    fn store(&mut self, stamp: Instant, frame: Arc<[u8]>) {
+        self.last = Some((stamp, frame));
+        self.error = None;
+        self.sequence = self.sequence.wrapping_add(1);
+    }
+    fn failed(&mut self, error: io::Error) {
+        self.last = None;
+        self.error = Some(error.to_string());
+    }
+}
+pub struct Cameras {
+    slots: Vec<Arc<Mutex<Slot>>>,
+    quit: Arc<AtomicBool>,
+    workers: Vec<thread::JoinHandle<()>>,
+}
+impl Cameras {
+    /// Call only inside the robot host after acquiring the hardware lock.
+    pub fn start() -> Self {
+        let mut result = Self {
+            slots: Vec::new(),
+            quit: Arc::new(AtomicBool::new(false)),
+            workers: Vec::new(),
+        };
+        for (name, path) in CAMERAS {
+            let slot = Arc::new(Mutex::new(Slot::default()));
+            result.slots.push(slot.clone());
+            let quit = result.quit.clone();
+            let status = slot.clone();
+            match thread::Builder::new().name(name.into()).spawn(move || {
+                let mut pause = Duration::from_millis(50);
+                while !quit.load(Ordering::Relaxed) {
+                    let res = capture(path, &quit, |at, frame| {
+                        slot.lock().unwrap().store(at, frame);
+                        pause = Duration::from_millis(50);
+                    });
+                    if let Err(e) = res {
+                        slot.lock().unwrap().failed(e);
+                        thread::park_timeout(pause);
+                        pause = (pause * 2).min(Duration::from_secs(1));
+                    }
+                }
+            }) {
+                Ok(worker) => result.workers.push(worker),
+                Err(error) => status.lock().unwrap().failed(error),
+            }
+        }
+        result
+    }
+    pub fn frames(&self) -> Vec<Frame> {
+        let now = Instant::now();
+        self.slots
+            .iter()
+            .zip(CAMERAS)
+            .filter_map(|(slot, (name, _))| {
+                slot.lock()
+                    .unwrap()
+                    .fresh(now)
+                    .map(|frame| (name, frame.clone()))
+            })
+            .collect()
+    }
+    pub fn status(&self) -> Value {
+        let now = Instant::now();
+        let mut result = json!({});
+        for (slot, (name, _)) in self.slots.iter().zip(CAMERAS) {
+            let (age, healthy, error, sequence) = {
+                let s = slot.lock().unwrap();
+                (
+                    s.last
+                        .as_ref()
+                        .map(|(at, _)| now.saturating_duration_since(*at).as_secs_f64()),
+                    s.fresh(now).is_some(),
+                    s.error.clone(),
+                    s.sequence,
+                )
+            };
+            result[name] = json!({"healthy":healthy,"age_s":age,"error":error,"sequence":sequence});
+        }
+        result
+    }
+}
+impl Drop for Cameras {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::Relaxed);
+        for w in &self.workers {
+            w.thread().unpark();
+        }
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+    }
+}
+
+#[cfg(any(test, all(target_os = "linux", target_pointer_width = "64")))]
+fn jpeg(bytes: &[u8]) -> Option<&[u8]> {
+    if !(4..=1_048_576).contains(&bytes.len()) || !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    // Some UVC devices pad the packet after JPEG EOI.
+    let end = bytes.windows(2).rposition(|w| w == [0xff, 0xd9])? + 2;
+    Some(&bytes[..end])
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+fn capture(_: &str, _: &AtomicBool, _: impl FnMut(Instant, Arc<[u8]>)) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use v4l2::capture;
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod v4l2 {
+    use super::*;
+    use std::{
+        fs::OpenOptions,
+        mem::size_of,
+        os::{
+            fd::{AsRawFd, RawFd},
+            unix::fs::OpenOptionsExt,
+        },
+    };
+    // Linux videodev2.h, single-planar VIDEO_CAPTURE and MMAP on a 64-bit Pi.
+    const VIDEO: u32 = 1;
+    const MMAP: u32 = 1;
+    const MJPG: u32 = u32::from_le_bytes(*b"MJPG");
+    #[repr(C, align(8))]
+    struct Format {
+        kind: u32,
+        pad: u32,
+        width: u32,
+        height: u32,
+        format: u32,
+        field: u32,
+        rest: [u8; 184],
+    }
+    #[derive(Default)]
+    #[repr(C)]
+    struct Buffer {
+        index: u32,
+        kind: u32,
+        used: u32,
+        flags: u32,
+        field: u32,
+        pad: u32,
+        seconds: i64,
+        micros: i64,
+        timecode: [u8; 16],
+        sequence: u32,
+        memory: u32,
+        offset: u64,
+        length: u32,
+        reserved: u32,
+        request_fd: i32,
+        padding: u32,
+    }
+    const _: () = assert!(size_of::<Buffer>() == 88 && size_of::<Format>() == 208);
+    impl Buffer {
+        fn captured_at(&self, now: Instant) -> Option<Instant> {
+            // Use the driver's monotonic exposure timestamp when available.
+            // CPU pressure must not make an old queued frame look live.
+            if self.flags & 0xe000 != 0x2000 {
+                return Some(now);
+            }
+            let mut clock = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) } != 0
+                || !(0..1_000_000).contains(&self.micros)
+            {
+                return None;
+            }
+            let age_us = (i128::from(clock.tv_sec) - i128::from(self.seconds)) * 1_000_000
+                + i128::from(clock.tv_nsec / 1_000 - self.micros);
+            let age = Duration::from_micros(u64::try_from(age_us).ok()?);
+            if age >= FRESH {
+                return None;
+            }
+            now.checked_sub(age)
+        }
+        fn new(index: u32) -> Self {
+            Self {
+                index,
+                kind: VIDEO,
+                memory: MMAP,
+                ..Self::default()
+            }
+        }
+    }
+    // ioctl size comes from the actual backing object to avoid kernel writes
+    // past the Rust allocation. All members accept every bit pattern.
+    fn call<T>(fd: RawFd, n: u32, data: &mut T) -> io::Result<()> {
+        let code = 0xc0005600u32 | ((size_of::<T>() as u32) << 16) | n;
+        if unsafe { libc::ioctl(fd, code as _, data) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    struct Region(*mut libc::c_void, usize);
+    impl Drop for Region {
+        fn drop(&mut self) {
+            unsafe {
+                libc::munmap(self.0, self.1);
+            }
+        }
+    }
+    struct Stream(RawFd);
+    impl Drop for Stream {
+        fn drop(&mut self) {
+            // STREAMOFF before unmapping. The File lives until after all buffers.
+            unsafe {
+                libc::ioctl(self.0, 0x40045613 as _, &VIDEO);
+            }
+        }
+    }
+    fn invalid() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "UVC MJPEG 320x240 capture unavailable",
+        )
+    }
+    pub(super) fn capture(
+        path: &str,
+        quit: &AtomicBool,
+        mut publish: impl FnMut(Instant, Arc<[u8]>),
+    ) -> io::Result<()> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
+        let fd = file.as_raw_fd();
+        let mut fmt = Format {
+            kind: VIDEO,
+            pad: 0,
+            width: 320,
+            height: 240,
+            format: MJPG,
+            field: 0,
+            rest: [0; 184],
+        };
+        call(fd, 5, &mut fmt)?; // S_FMT
+        if (fmt.width, fmt.height, fmt.format) != (320, 240, MJPG) {
+            return Err(invalid());
+        }
+        let mut rate = [0u32; 51];
+        rate[0] = VIDEO;
+        rate[3] = 1;
+        rate[4] = 30;
+        let _ = call(fd, 22, &mut rate); // S_PARM, optional on fixed-rate devices
+        let mut req = [3u32, VIDEO, MMAP, 0, 0];
+        call(fd, 8, &mut req)?;
+        if !(2..=8).contains(&req[0]) {
+            return Err(invalid());
+        }
+        let mut regions = Vec::new();
+        for i in 0..req[0] {
+            let mut b = Buffer::new(i);
+            call(fd, 9, &mut b)?;
+            let len = b.length as usize;
+            if !(1..=4 * 1024 * 1024).contains(&len) {
+                return Err(invalid());
+            }
+            let ptr = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    fd,
+                    b.offset as libc::off_t,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            let region = Region(ptr, len);
+            if ptr.is_null() {
+                return Err(invalid());
+            }
+            regions.push(region);
+            call(fd, 15, &mut b)?;
+        }
+        if unsafe { libc::ioctl(fd, 0x40045612 as _, &VIDEO) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let _stream = Stream(fd);
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut last = Instant::now();
+        while !quit.load(Ordering::Relaxed) {
+            if last.elapsed() > Duration::from_secs(1) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let rc = unsafe { libc::poll(&mut poll, 1, 100) };
+            if rc < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if rc == 0 {
+                continue;
+            }
+            if poll.revents & libc::POLLIN == 0 {
+                return Err(io::ErrorKind::NotConnected.into());
+            }
+            let mut b = Buffer::new(0);
+            if let Err(e) = call(fd, 17, &mut b) {
+                if e.kind() == io::ErrorKind::WouldBlock {
+                    continue;
+                }
+                return Err(e);
+            }
+            let at = b.captured_at(Instant::now());
+            let region = regions.get(b.index as usize).ok_or_else(invalid)?;
+            if b.used as usize > region.1 {
+                return Err(invalid());
+            }
+            // Only borrow after DQBUF and before QBUF. The owned JPEG is one
+            // copy regardless of the number of consumers.
+            let data =
+                unsafe { std::slice::from_raw_parts(region.0.cast::<u8>(), b.used as usize) };
+            let frame = if at.is_some() && b.flags & 0x40 == 0 {
+                jpeg(data).map(Arc::<[u8]>::from)
+            } else {
+                None
+            };
+            call(fd, 15, &mut b)?;
+            if let (Some(at), Some(frame)) = (at, frame) {
+                publish(at, frame);
+                last = at;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn malformed_frames_and_padding() {
+        assert!(jpeg(&[0xff, 0xd8, 1, 2]).is_none());
+        assert!(jpeg(&[0, 1, 0xff, 0xd9]).is_none());
+        let data = [0xff, 0xd8, 1, 2, 0xff, 0xd9, 0, 0];
+        assert_eq!(jpeg(&data), Some(&data[..6]));
+        assert!(jpeg(&vec![0; 1_048_577]).is_none());
+    }
+    #[test]
+    fn single_slot_freshness_disconnect_reconnect() {
+        let mut s = Slot::default();
+        let at = Instant::now();
+        assert!(s.fresh(at).is_none());
+        s.store(at, Arc::from([1]));
+        let held = s.fresh(at).unwrap().clone();
+        s.store(at, Arc::from([2]));
+        assert_eq!(&**s.fresh(at).unwrap(), &[2]);
+        assert_eq!(&*held, &[1]);
+        assert!(s.fresh(at + FRESH).is_none());
+        s.failed(io::ErrorKind::NotConnected.into());
+        assert!(s.fresh(at).is_none());
+        s.store(at, Arc::from([3]));
+        assert!(s.error.is_none());
+        assert_eq!(s.sequence, 3);
+    }
+}

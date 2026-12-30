@@ -1,6 +1,7 @@
 """Local settings adapter to the existing 5557 event owner. Never opens devices."""
 
 import json
+import socket
 import socketserver
 import threading
 import time
@@ -26,6 +27,21 @@ class AudioSettings:
             raise ValueError(
                 "Audio service unavailable. The observation host must be running."
             )
+        if identity.get("native") is True:
+            # Fixed local endpoint. Rust independently checks consent, current
+            # session and allowed operations, including on standalone kiosks.
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(10)
+                    client.connect("/run/sourccey-host/native-audio")
+                    client.sendall(json.dumps(request).encode() + b"\n")
+                    with client.makefile("rb") as stream:
+                        response = json.loads(stream.readline(8192))
+            except (OSError, ValueError) as exc:
+                raise ValueError("Native audio unavailable") from exc
+            if "data" not in response:
+                raise ValueError(response.get("error", "Audio request failed"))
+            return response["data"]
         operation = request.get("op")
         command = {"operation": "audio_status"}
         if operation in ("audioDirection", "audioVolume", "audioTest"):

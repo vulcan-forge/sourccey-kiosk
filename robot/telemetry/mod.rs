@@ -1,0 +1,254 @@
+//! Latest-only telemetry. No blocking bus calls in the consumer.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod i2c;
+
+use serde_json::{json, Value};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn timestamp_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
+}
+
+const NAMES: [&str; 3] = ["battery", "imu", "lidar"];
+const TTL: [Duration; 3] = [
+    Duration::from_secs(15),
+    Duration::from_secs(2),
+    Duration::from_secs(1),
+];
+struct Sample {
+    at: Instant,
+    data: Value,
+}
+#[derive(Default, Clone)]
+struct Cache(Arc<Mutex<[Option<Arc<Sample>>; 3]>>);
+
+impl Cache {
+    #[cfg(any(target_os = "linux", test))]
+    fn publish(&self, index: usize, result: std::io::Result<Value>) {
+        let mut data = match result {
+            Ok(mut value) => {
+                value["error"] = Value::Null;
+                value
+            }
+            Err(e) => json!({"error":e.to_string()}),
+        };
+        data["sampled_at"] = json!(timestamp_ns() as f64 / 1e9);
+        let sample = Arc::new(Sample {
+            at: Instant::now(),
+            data,
+        });
+        let old = self
+            .0
+            .lock()
+            .unwrap()
+            .get_mut(index)
+            .unwrap()
+            .replace(sample);
+        drop(old);
+    }
+
+    fn snapshot(&self, now: Instant, scan: bool) -> Value {
+        // Copy only handles under the lock. Slow readers never stall producers.
+        let entries = self.0.lock().unwrap().clone();
+        let mut result = json!({"schema_version":1});
+        for (index, entry) in entries.iter().enumerate() {
+            let age = entry.as_ref().map(|s| now.saturating_duration_since(s.at));
+            let fresh = age.is_some_and(|a| a < TTL[index]);
+            let mut item = match entry {
+                Some(s) if !fresh => {
+                    json!({"sampled_at":s.data["sampled_at"],"error":"stale telemetry"})
+                }
+                Some(s) if index == 2 && !scan => {
+                    json!({"sampled_at":s.data["sampled_at"],"error":s.data["error"]})
+                }
+                Some(s) => s.data.clone(),
+                None => json!({"error":"no sample"}),
+            };
+            item["age_s"] = json!(age.map(|a| a.as_secs_f64()));
+            item["healthy"] = json!(fresh && item["error"].is_null());
+            item["enabled"] = json!(cfg!(target_os = "linux"));
+            if index == 2 && item.get("scan").is_none() {
+                item["scan"] = Value::Null;
+            }
+            result[NAMES[index]] = item;
+        }
+        result
+    }
+}
+
+pub struct Sensors {
+    cache: Cache,
+    #[cfg(target_os = "linux")]
+    workers: workers::Group,
+}
+impl Sensors {
+    pub fn start() -> Self {
+        let cache = Cache::default();
+        Self {
+            #[cfg(target_os = "linux")]
+            workers: workers::Group::start(&cache),
+            cache,
+        }
+    }
+    pub fn snapshot(&self) -> Value {
+        self.cache.snapshot(Instant::now(), true)
+    }
+    /// Compact status suitable for kiosk IPC, without copying LiDAR returns.
+    pub fn status(&self) -> Value {
+        self.cache.snapshot(Instant::now(), false)
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for Sensors {
+    fn drop(&mut self) {
+        self.workers.stop();
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod workers {
+    use super::*;
+    use crate::drivers::{battery, imu, lidar};
+    use std::{
+        io,
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+    };
+    pub(super) struct Group {
+        stopped: Arc<AtomicBool>,
+        threads: Vec<thread::JoinHandle<()>>,
+    }
+    type Worker = fn(&Cache, &AtomicBool) -> io::Result<()>;
+    impl Group {
+        pub(super) fn start(cache: &Cache) -> Self {
+            let mut group = Self {
+                stopped: Arc::default(),
+                threads: Vec::with_capacity(3),
+            };
+            let jobs: [Worker; 3] = [gauge, inertial, laser];
+            for (index, job) in jobs.into_iter().enumerate() {
+                let stop = group.stopped.clone();
+                let output = cache.clone();
+                let task = thread::Builder::new()
+                    .name(NAMES[index].into())
+                    .spawn(move || {
+                        while !stop.load(Ordering::Acquire) {
+                            if let Err(e) = job(&output, &stop) {
+                                output.publish(index, Err(e));
+                                thread::park_timeout(Duration::from_secs(5));
+                            }
+                        }
+                    });
+                match task {
+                    Ok(t) => group.threads.push(t),
+                    Err(e) => cache.publish(index, Err(e)),
+                }
+            }
+            group
+        }
+        pub(super) fn stop(&mut self) {
+            self.stopped.store(true, Ordering::Release);
+            for worker in &self.threads {
+                worker.thread().unpark();
+            }
+            // A wedged kernel I2C transaction must never hold up shutdown.
+            // The blocked worker retains its own fd and closes it on exit.
+            let deadline = Instant::now() + Duration::from_millis(250);
+            for worker in self.threads.drain(..) {
+                while !worker.is_finished() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                if worker.is_finished() {
+                    let _ = worker.join();
+                }
+            }
+        }
+    }
+    fn gauge(out: &Cache, stop: &AtomicBool) -> io::Result<()> {
+        let bus = i2c::Device::open()?;
+        while !stop.load(Ordering::Acquire) {
+            out.publish(0, Ok(battery::read(&bus)?));
+            thread::park_timeout(Duration::from_secs(5));
+        }
+        Ok(())
+    }
+    fn inertial(out: &Cache, stop: &AtomicBool) -> io::Result<()> {
+        let bus = i2c::Device::open()?;
+        imu::configure(&bus)?;
+        let mut success = Instant::now();
+        while !stop.load(Ordering::Acquire) {
+            thread::park_timeout(Duration::from_millis(100));
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            match imu::read(&bus, timestamp_ns()) {
+                Ok(data) => {
+                    out.publish(1, Ok(data));
+                    success = Instant::now()
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && success.elapsed() < TTL[1] => {
+                    continue
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+    fn laser(out: &Cache, stop: &AtomicBool) -> io::Result<()> {
+        let mut serial = lidar::serial::open()?;
+        let mut rx = lidar::Receiver::default();
+        let mut buffer = [0; 4096];
+        let mut last = Instant::now();
+        while !stop.load(Ordering::Acquire) {
+            let n = lidar::serial::read(&mut serial, &mut buffer)?;
+            if let Some(scan) = rx.feed(&buffer[..n]) {
+                // Move the point vector directly into the cache.
+                let mut data = Value::Object(serde_json::Map::with_capacity(3));
+                data["scan"] = scan;
+                out.publish(2, Ok(data));
+                last = Instant::now();
+            } else if last.elapsed() >= Duration::from_secs(2) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn age_out_preserves_error_and_omits_stale_points() {
+        let cache = Cache::default();
+        assert_eq!(
+            cache.snapshot(Instant::now(), true)["battery"]["healthy"],
+            false
+        );
+        cache.publish(2, Ok(json!({"scan":{"points":[[1,2,3]]}})));
+        cache.publish(1, Err(std::io::ErrorKind::BrokenPipe.into()));
+        cache.publish(0, Ok(json!({"voltage":23.0})));
+        let now = Instant::now();
+        let full = cache.snapshot(now, true);
+        assert_eq!(full["lidar"]["healthy"], true);
+        assert!(full["lidar"]["scan"]["points"].is_array());
+        assert_eq!(full["imu"]["healthy"], false);
+        assert!(full["imu"]["error"].is_string());
+        assert_eq!(cache.snapshot(now, false)["lidar"]["scan"], Value::Null);
+        let expired = cache.snapshot(now + TTL[2], true);
+        assert_eq!(expired["battery"]["healthy"], true);
+        assert_eq!(expired["lidar"]["healthy"], false);
+        assert_eq!(expired["lidar"]["scan"], Value::Null);
+        assert_eq!(
+            cache.snapshot(now + TTL[0], true)["battery"]["voltage"],
+            Value::Null
+        );
+    }
+}

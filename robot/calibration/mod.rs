@@ -1,0 +1,204 @@
+//! Read LeRobot's existing on-device measurements. No automatic calibration,
+//! guessed endpoints or changes to servo EEPROM during a host connection.
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    io::{self, Error, ErrorKind},
+    path::Path,
+};
+
+pub const JOINTS: [&str; 6] = [
+    "shoulder_pan",
+    "shoulder_lift",
+    "elbow_flex",
+    "wrist_flex",
+    "wrist_roll",
+    "gripper",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub(crate) fn first(self) -> u8 {
+        if self == Self::Left {
+            1
+        } else {
+            7
+        }
+    }
+}
+
+fn invalid() -> Error {
+    Error::new(
+        ErrorKind::InvalidData,
+        "invalid or mismatched Sourccey calibration or position",
+    )
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Motor {
+    id: u8,
+    drive_mode: u8,
+    pub(crate) homing_offset: i16,
+    pub(crate) range_min: u16,
+    pub(crate) range_max: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArmCalibration {
+    pub(crate) side: Side,
+    pub(crate) motors: [Motor; 6],
+}
+
+impl ArmCalibration {
+    pub fn load(path: &Path, side: Side) -> io::Result<Self> {
+        Self::parse(&std::fs::read(path)?, side)
+    }
+
+    pub fn parse(data: &[u8], side: Side) -> io::Result<Self> {
+        let mut entries: BTreeMap<String, Motor> = serde_json::from_slice(data)?;
+        if entries.len() != 6 {
+            return Err(invalid());
+        }
+        let mut motors = Vec::with_capacity(6);
+        for (index, name) in JOINTS.iter().enumerate() {
+            let mut motor = entries.remove(*name).ok_or_else(invalid)?;
+            if motor.id != side.first() + index as u8
+                || motor.drive_mode > 1
+                || motor.range_min >= motor.range_max
+                || motor.range_max > 4095
+                || motor.homing_offset.unsigned_abs() > 2047
+            {
+                return Err(invalid());
+            }
+            // Follower mounting determines direction, including older files
+            // saved before positive-up became the shoulder convention.
+            if index == 1 {
+                motor.drive_mode = u8::from(side == Side::Left);
+            }
+            motors.push(motor);
+        }
+        Ok(Self {
+            side,
+            motors: motors.try_into().map_err(|_| invalid())?,
+        })
+    }
+
+    pub fn position(&self, index: usize, raw: u16) -> io::Result<f64> {
+        let m = self.motors.get(index).ok_or_else(invalid)?;
+        if !(m.range_min..=m.range_max).contains(&raw) {
+            return Err(invalid());
+        }
+        let fraction = (raw - m.range_min) as f64 / (m.range_max - m.range_min) as f64;
+        let logical = if m.drive_mode == 1 {
+            1. - fraction
+        } else {
+            fraction
+        };
+        Ok(if index == 5 {
+            logical * 100.
+        } else {
+            logical * 200. - 100.
+        })
+    }
+    pub fn ticks(&self, index: usize, value: f64) -> io::Result<u16> {
+        let m = self.motors.get(index).ok_or_else(invalid)?;
+        let min = if index == 5 { 0. } else { -100. };
+        if !(min..=100.).contains(&value) {
+            return Err(invalid());
+        }
+        let logical = (value - min) / (100. - min);
+        let fraction = if m.drive_mode == 1 {
+            1. - logical
+        } else {
+            logical
+        };
+        Ok(m.range_min + (fraction * (m.range_max - m.range_min) as f64) as u16)
+    }
+}
+
+#[derive(Deserialize, Debug)]
+pub struct LiftCalibration {
+    raw_min: u16,
+    raw_max: u16,
+    invert: bool,
+}
+impl LiftCalibration {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        Self::parse(&std::fs::read(path)?)
+    }
+    pub fn parse(data: &[u8]) -> io::Result<Self> {
+        #[derive(Deserialize)]
+        struct File {
+            z_actuator: LiftCalibration,
+        }
+        let cal = serde_json::from_slice::<File>(data)?.z_actuator;
+        if cal.raw_min >= cal.raw_max || cal.raw_max > 1023 {
+            return Err(invalid());
+        }
+        Ok(cal)
+    }
+    pub fn position(&self, raw: u16) -> io::Result<f64> {
+        if raw == 0 || raw >= 1023 || !(self.raw_min..=self.raw_max).contains(&raw) {
+            return Err(invalid());
+        }
+        let logical =
+            200. * (raw - self.raw_min) as f64 / (self.raw_max - self.raw_min) as f64 - 100.;
+        Ok(if self.invert { -logical } else { logical })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture(side: Side) -> Vec<u8> {
+        let mut entries = serde_json::json!({});
+        for (i, key) in JOINTS.iter().enumerate() {
+            entries[key] = serde_json::json!({"id":side.first()+i as u8, "drive_mode":0,"homing_offset":-97,"range_min":100,"range_max":3100});
+        }
+        serde_json::to_vec(&entries).unwrap()
+    }
+    #[test]
+    fn positive_up_and_gripper() {
+        for side in [Side::Left, Side::Right] {
+            let c = ArmCalibration::parse(&fixture(side), side).unwrap();
+            assert_eq!(
+                c.position(1, 100).unwrap(),
+                if side == Side::Left { 100. } else { -100. }
+            );
+            assert_eq!(c.position(5, 100).unwrap(), 0.);
+            assert_eq!(c.ticks(5, 100.).unwrap(), 3100);
+            for i in 0..6 {
+                for tick in 100..=3100 {
+                    let normalized = c.position(i, tick).unwrap();
+                    assert!(c.ticks(i, normalized).unwrap().abs_diff(tick) <= 1);
+                }
+            }
+        }
+    }
+    #[test]
+    fn refuse_mismatched_data() {
+        assert!(ArmCalibration::parse(&fixture(Side::Right), Side::Left).is_err());
+        let c = ArmCalibration::parse(&fixture(Side::Left), Side::Left).unwrap();
+        assert!(c.ticks(5, -1.).is_err());
+        assert!(c.ticks(1, f64::NAN).is_err());
+        assert!(c.position(5, 0).is_err());
+        assert!(c.position(6, 77).is_err());
+    }
+    #[test]
+    fn adc_calibration() {
+        let cal = LiftCalibration::parse(
+            br#"{"z_actuator":{"raw_min":15,"raw_max":1011,"invert":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(cal.position(15).unwrap(), 100.);
+        assert_eq!(cal.position(1011).unwrap(), -100.);
+        assert_eq!(cal.position(513).unwrap(), 0.);
+        assert!(cal.position(0).is_err());
+        assert!(cal.position(1023).is_err());
+    }
+}

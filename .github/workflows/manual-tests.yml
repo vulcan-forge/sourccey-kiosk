@@ -87,7 +87,7 @@ jobs:
       - name: Install native build and cache compression dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git python3 openssl build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev patchelf zstd
+          apt-get install -y --no-install-recommends ca-certificates curl git python3 openssl build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev patchelf zstd libzmq5
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -114,6 +114,14 @@ jobs:
           bun run build
           bun run check:performance
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - name: Verify native robot service without opening hardware
+        working-directory: robot
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-features --all-targets -- -D warnings
+          cargo test --locked --all-features
+          cargo run --locked --release --all-features -- --self-test
+          python3 -m unittest discover -s tests -p 'test_*.py'
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Test native display brightness and recovery without a GUI
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib

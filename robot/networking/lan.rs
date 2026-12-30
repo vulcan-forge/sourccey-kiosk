@@ -1,0 +1,221 @@
+//! Nonblocking, bounded ZeroMQ transport matching Studio's PUSH/PULL worker.
+//! libzmq is supplied by Raspberry Pi OS. Each socket lives on a single thread.
+use crate::networking::MAX_COMMAND_BYTES;
+use libloading::Library;
+use std::{
+    ffi::{c_char, c_int, c_void, CStr, CString},
+    io, ptr,
+};
+
+type Handle = *mut c_void;
+#[repr(C, align(8))]
+struct Message([u8; 64]);
+
+struct Api {
+    _lib: Library,
+    new: unsafe extern "C" fn() -> Handle,
+    term: unsafe extern "C" fn(Handle) -> c_int,
+    socket: unsafe extern "C" fn(Handle, c_int) -> Handle,
+    close: unsafe extern "C" fn(Handle) -> c_int,
+    set: unsafe extern "C" fn(Handle, c_int, *const c_void, usize) -> c_int,
+    get: unsafe extern "C" fn(Handle, c_int, *mut c_void, *mut usize) -> c_int,
+    bind: unsafe extern "C" fn(Handle, *const c_char) -> c_int,
+    send: unsafe extern "C" fn(Handle, *const c_void, usize, c_int) -> c_int,
+    init: unsafe extern "C" fn(*mut Message) -> c_int,
+    recv: unsafe extern "C" fn(*mut Message, Handle, c_int) -> c_int,
+    data: unsafe extern "C" fn(*mut Message) -> *const u8,
+    gets: unsafe extern "C" fn(*const Message, *const c_char) -> *const c_char,
+    more: unsafe extern "C" fn(*const Message) -> c_int,
+    release: unsafe extern "C" fn(*mut Message) -> c_int,
+    errno: unsafe extern "C" fn() -> c_int,
+    strerror: unsafe extern "C" fn(c_int) -> *const c_char,
+}
+impl Api {
+    fn load() -> io::Result<Self> {
+        #[cfg(not(windows))]
+        let path = "libzmq.so.5";
+        #[cfg(windows)]
+        let path = std::env::var("VULCAN_TEST_ZMQ")
+            .map_err(|_| io::Error::other("set VULCAN_TEST_ZMQ for Windows fixture tests"))?;
+        // SAFETY: the signatures match libzmq 4.x. The table owns the library
+        // until after all C resources have been released.
+        unsafe {
+            let lib = Library::new(path).map_err(io::Error::other)?;
+            macro_rules! sym {
+                ($s:literal) => {
+                    *lib.get(concat!("zmq_", $s, "\0").as_bytes())
+                        .map_err(io::Error::other)?
+                };
+            }
+            Ok(Self {
+                new: sym!("ctx_new"),
+                term: sym!("ctx_term"),
+                socket: sym!("socket"),
+                close: sym!("close"),
+                set: sym!("setsockopt"),
+                get: sym!("getsockopt"),
+                bind: sym!("bind"),
+                send: sym!("send"),
+                init: sym!("msg_init"),
+                recv: sym!("msg_recv"),
+                data: sym!("msg_data"),
+                gets: sym!("msg_gets"),
+                more: sym!("msg_more"),
+                release: sym!("msg_close"),
+                errno: sym!("errno"),
+                strerror: sym!("strerror"),
+                _lib: lib,
+            })
+        }
+    }
+    fn error(&self) -> io::Error {
+        unsafe {
+            let n = (self.errno)();
+            if n == 11 || n == 10035 {
+                return io::ErrorKind::WouldBlock.into();
+            }
+            io::Error::other(
+                CStr::from_ptr((self.strerror)(n))
+                    .to_string_lossy()
+                    .to_string(),
+            )
+        }
+    }
+}
+pub struct Socket {
+    api: Api,
+    ctx: Handle,
+    socket: Handle,
+    draining: bool,
+    input: bool,
+}
+impl Socket {
+    pub fn commands(address: &str) -> io::Result<Self> {
+        Self::bind(address, true)
+    }
+    pub fn observations(address: &str) -> io::Result<Self> {
+        Self::bind(address, false)
+    }
+    fn bind(address: &str, input: bool) -> io::Result<Self> {
+        let url = CString::new(address)?;
+        let api = Api::load()?;
+        unsafe {
+            let ctx = (api.new)();
+            if ctx.is_null() {
+                return Err(api.error());
+            }
+            let mut s = Self {
+                api,
+                ctx,
+                socket: ptr::null_mut(),
+                draining: false,
+                input,
+            };
+            s.socket = (s.api.socket)(ctx, if input { 7 } else { 8 });
+            if s.socket.is_null() {
+                return Err(s.api.error());
+            }
+            for (key, value) in [(17, 0i32), (23, 1), (24, 4), (39, 1)] {
+                // linger, snd/rcv HWM, immediate
+                if (s.api.set)(s.socket, key, ptr::from_ref(&value).cast(), 4) != 0 {
+                    return Err(s.api.error());
+                }
+            }
+            let size = MAX_COMMAND_BYTES as i64;
+            if input && (s.api.set)(s.socket, 22, ptr::from_ref(&size).cast(), 8) != 0 {
+                return Err(s.api.error());
+            }
+            if (s.api.bind)(s.socket, url.as_ptr()) != 0 {
+                return Err(s.api.error());
+            }
+            Ok(s)
+        }
+    }
+    /// Avoid building multi-camera packets while disconnected or backpressured.
+    pub fn writable(&self) -> io::Result<bool> {
+        let mut events = 0i32;
+        let mut size = std::mem::size_of_val(&events);
+        // ZMQ_EVENTS is a 32-bit mask, ZMQ_POLLOUT is bit 1.
+        if unsafe {
+            (self.api.get)(
+                self.socket,
+                15,
+                ptr::from_mut(&mut events).cast(),
+                &mut size,
+            )
+        } != 0
+        {
+            return Err(self.api.error());
+        }
+        Ok(events & 2 != 0)
+    }
+    pub fn send(&self, data: &[u8]) -> io::Result<bool> {
+        assert!(!self.input);
+        let n = unsafe { (self.api.send)(self.socket, data.as_ptr().cast(), data.len(), 1) };
+        if n >= 0 {
+            return Ok(true);
+        }
+        let e = self.api.error();
+        if e.kind() == io::ErrorKind::WouldBlock {
+            Ok(false)
+        } else {
+            Err(e)
+        }
+    }
+    /// Never trust a driver id supplied by the payload. Treat multipart
+    /// envelopes as one invalid command, including the trailing frame.
+    pub fn receive(
+        &mut self,
+        buf: &mut [u8; MAX_COMMAND_BYTES],
+    ) -> io::Result<Option<(usize, std::net::IpAddr)>> {
+        assert!(self.input);
+        let mut msg = Message([0; 64]);
+        unsafe {
+            if (self.api.init)(&mut msg) != 0 {
+                return Err(self.api.error());
+            }
+            let n = (self.api.recv)(&mut msg, self.socket, 1);
+            let result = if n < 0 {
+                let e = self.api.error();
+                if e.kind() == io::ErrorKind::WouldBlock {
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            } else {
+                let previous = self.draining;
+                self.draining = (self.api.more)(&msg) != 0;
+                let sender = (self.api.gets)(&msg, c"Peer-Address".as_ptr());
+                if previous || self.draining || n == 0 || n as usize > buf.len() || sender.is_null()
+                {
+                    Ok(None)
+                } else if let Some(peer) = CStr::from_ptr(sender)
+                    .to_str()
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                {
+                    ptr::copy_nonoverlapping(
+                        (self.api.data)(&mut msg),
+                        buf.as_mut_ptr(),
+                        n as usize,
+                    );
+                    Ok(Some((n as usize, peer)))
+                } else {
+                    Ok(None)
+                }
+            };
+            (self.api.release)(&mut msg);
+            result
+        }
+    }
+}
+impl Drop for Socket {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.socket.is_null() {
+                (self.api.close)(self.socket);
+            }
+            (self.api.term)(self.ctx);
+        }
+    }
+}

@@ -1,0 +1,103 @@
+use super::*;
+#[derive(Default)]
+struct Fake {
+    active: bool,
+    fail: bool,
+    moves: usize,
+    halts: usize,
+}
+impl Board for Fake {
+    fn arm(&mut self) -> io::Result<()> {
+        self.active = true;
+        Ok(())
+    }
+    fn ready(&self) -> [bool; 4] {
+        [self.active; 4]
+    }
+    fn apply(&mut self, _: &Action, _: [bool; 4]) -> io::Result<()> {
+        if self.fail {
+            return Err(io::Error::other("lost feedback"));
+        }
+        self.moves += 1;
+        Ok(())
+    }
+    fn halt(&mut self, _: [bool; 4]) -> io::Result<()> {
+        self.halts += 1;
+        Ok(())
+    }
+    fn disable(&mut self) -> io::Result<()> {
+        self.active = false;
+        self.halts += 1;
+        Ok(())
+    }
+    fn refresh(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn state(&self) -> [Option<f32>; 16] {
+        [Some(0.); 16]
+    }
+}
+const ENABLE: &[u8] = br#"{"actions":true,"request_id":"aa"}"#;
+#[test]
+fn local_press_fencing() {
+    let mut c = Controller::new(Fake::default());
+    let cmd = br#"["w",1.30,1,0,true]"#;
+    assert!(!c.local(cmd, 1000, 2000));
+    assert!(c.local(ENABLE, 1000, 2000));
+    assert!(c.local(cmd, 1001, 2001));
+    assert_eq!(c.status()["control"]["drivers"], json!({}));
+    assert_eq!(c.status()["control"]["owner"], "kiosk");
+    assert!(!c.local(cmd, 1010, 2010));
+    c.tick(1300, None, true);
+    assert_eq!(c.board.halts, 1);
+    assert!(!c.local(br#"["w",1.55,1,0,false]"#, 1301, 2301));
+    assert!(c.local(br#"["q",1.55,2,1,true]"#, 1302, 2302));
+    assert!(!c.local(br#"["",1.55,1,0,false]"#, 1303, 2303));
+    assert!(c.local(br#"["",1.55,2,0,false]"#, 1304, 2304));
+    assert_eq!(c.board.halts, 2);
+    assert_eq!(c.board.moves, 2);
+}
+#[test]
+fn stop_and_fault_require_reenable() {
+    let mut c = Controller::new(Fake::default());
+    let mut a = Action {
+        values: [Some(0.); 16],
+        untorque: [None; 2],
+        stop: false,
+        expires_at_ms: 1200,
+        prefer_joint_feedback: false,
+    };
+    let s = Source::Cloud(1);
+    assert!(!c.accept(&a, s, 20, 1000));
+    c.local(ENABLE, 20, 1000);
+    assert!(!c.accept(&a, s, 21, 1001));
+    a.expires_at_ms = 1350;
+    assert!(c.accept(&a, s, 70, 1050));
+    c.tick(71, Some(2), false);
+    assert_eq!(c.board.halts, 1);
+    a.stop = true;
+    c.accept(&a, s, 80, 1060);
+    assert!(!c.enabled());
+    c.local(ENABLE, 100, 1080);
+    c.board.fail = true;
+    a.stop = false;
+    a.expires_at_ms = 1390;
+    assert!(!c.accept(&a, s, 110, 1090));
+    assert!(!c.board.active);
+    assert!(!c.enabled());
+}
+#[test]
+fn malformed_frames_never_enable_or_move() {
+    let mut c = Controller::new(Fake::default());
+    let mut bytes = [0u8; 512];
+    let mut x = 7u32;
+    for i in 0..20000 {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        bytes[i % 512] = (x >> 24) as u8;
+        let p = &bytes[..i % 512];
+        assert!(!c.local(p, 1, 1));
+        assert!(crate::networking::decode_action(p, 1).is_err());
+    }
+    assert_eq!(c.board.moves, 0);
+    assert!(!c.enabled());
+}
