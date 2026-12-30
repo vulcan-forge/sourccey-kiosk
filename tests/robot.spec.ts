@@ -121,7 +121,18 @@ test.beforeEach(async ({ page }) => {
                 protocol: 1,
                 pair_prompt: Reflect.get(window, "pairPrompt"),
                 mode,
-                epoch: "fixture",
+                epoch: sessionStorage.getItem("fixtureEpoch") ?? "fixture",
+                ...(sessionStorage.getItem("nativeHost")
+                  ? {
+                      runtime: { implementation: "native", version: "0.1.0" },
+                      untorque_available:
+                        mode === "observe" &&
+                        sessionStorage.getItem("nativeHost") === "maintenance",
+                      maintenance_available: true,
+                      maintenance_handoff: true,
+                      qa_sections: ["lidar", "wheels"],
+                    }
+                  : {}),
                 message: "",
                 sample:
                   mode !== "idle"
@@ -322,6 +333,61 @@ test("developer maintenance links to the guided calibration without starting a j
   ).toBe(false);
 });
 
+test("native torque release requires an unchanged confirmation with actions off", async ({
+  page,
+}) => {
+  await page.goto("/settings/developer/");
+  await page.evaluate(() => {
+    sessionStorage.setItem("nativeHost", "maintenance");
+    sessionStorage.setItem("fixtureMode", "observe");
+  });
+  await page.reload();
+  await page.getByText("Robot maintenance", { exact: true }).click();
+  const release = page.getByRole("button", { name: "Release arm torque" });
+  await expect(
+    page.getByRole("button", { name: "Stop robot host" }),
+  ).toHaveCount(0);
+  await release.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Support both arms");
+  const confirm = dialog.getByRole("button", { name: "Confirm" });
+  await expect(confirm).toBeEnabled();
+  await page.evaluate(() => sessionStorage.setItem("fixtureEpoch", "changed"));
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await release.click();
+  await confirm.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Reflect.get(window, "actions").filter((a: { op: string }) =>
+          ["untorque", "remote", "stop", "drive"].includes(a.op),
+        ),
+      ),
+    )
+    .toEqual([{ op: "untorque", confirmed: true, epoch: "changed" }]);
+});
+
+test("native sensor tests remain available when motor maintenance is disabled", async ({
+  page,
+}) => {
+  await page.goto("/settings/qa/");
+  await page.evaluate(() => {
+    sessionStorage.setItem("fixtureMode", "observe");
+    sessionStorage.setItem("nativeHost", "observe");
+  });
+  await page.reload();
+  await expect(page.getByText(/Motor maintenance is disabled/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Run QA", exact: true }),
+  ).toBeDisabled();
+  await page.locator(".qa-individual summary").click();
+  await expect(
+    page.getByRole("button", { name: "Test Wheels" }),
+  ).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Test LiDAR" })).toBeEnabled();
+});
+
 test("home pairing automatically confirms a redeemed code", async ({
   page,
 }) => {
@@ -403,11 +469,15 @@ test("Robot has one action toggle and live logs, and stopping preserves observat
   await expect(page.getByLabel("Robot service log output")).toContainText(
     "Fixture:",
   );
-  const clear = page.locator(".robot-logs").getByRole("button", { name: "Clear logs" });
+  const clear = page
+    .locator(".robot-logs")
+    .getByRole("button", { name: "Clear logs" });
   await expect(clear).toHaveText("Clear logs");
   await clear.click();
   await expect(clear).toBeDisabled();
-  await expect(page.getByLabel("Robot service log output")).toHaveText("No new logs");
+  await expect(page.getByLabel("Robot service log output")).toHaveText(
+    "No new logs",
+  );
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Forward/ })).toHaveCount(0);
   await start.click();
@@ -478,15 +548,23 @@ test("arrow keys and lift keys stop on release, and unavailable axes stay disabl
   await expect.poll(latest).toBe("");
 });
 
-test("shared drivers pause the touchscreen until release without stopping the robot", async ({ page }) => {
+test("shared drivers pause the touchscreen until release without stopping the robot", async ({
+  page,
+}) => {
   await page.goto("/robot/");
   await page.getByRole("button", { name: "Start Robot", exact: true }).click();
   const forward = page.getByRole("button", { name: /Forward/ });
   await expect(forward).toBeEnabled();
-  await page.evaluate(() => Object.assign(window, { drivers: { base: "lan", left: "cloud" } }));
-  await expect(page.getByText("Remote driver active. Wait for release.")).toBeVisible();
+  await page.evaluate(() =>
+    Object.assign(window, { drivers: { base: "lan", left: "cloud" } }),
+  );
+  await expect(
+    page.getByText("Remote driver active. Wait for release."),
+  ).toBeVisible();
   await expect(forward).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Stop Robot", exact: true })).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Stop Robot", exact: true }),
+  ).toBeEnabled();
   await page.evaluate(() => Object.assign(window, { drivers: {} }));
   await expect(forward).toBeEnabled();
 });

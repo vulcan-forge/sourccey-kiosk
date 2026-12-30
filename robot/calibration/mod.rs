@@ -1,6 +1,7 @@
-//! Read LeRobot's existing on-device measurements. No automatic calibration,
+//! Read calibrated positions in the current servo encoder frame. No motion,
 //! guessed endpoints or changes to servo EEPROM during a host connection.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+pub mod profile;
 use std::{
     collections::BTreeMap,
     io::{self, Error, ErrorKind},
@@ -39,7 +40,7 @@ fn invalid() -> Error {
     )
 }
 
-#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Motor {
     id: u8,
     drive_mode: u8,
@@ -121,7 +122,7 @@ impl ArmCalibration {
     }
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct LiftCalibration {
     raw_min: u16,
     raw_max: u16,

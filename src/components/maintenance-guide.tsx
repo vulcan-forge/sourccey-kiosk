@@ -117,7 +117,13 @@ function IndividualTests({
               <button
                 type="button"
                 aria-label={"Test " + title}
-                disabled={disabled || !state?.qa_sections?.includes(key)}
+                disabled={
+                  disabled ||
+                  !state?.qa_sections?.includes(key) ||
+                  (section[3] &&
+                    state.runtime?.implementation === "native" &&
+                    !state.untorque_available)
+                }
                 onClick={() => select(section)}
               >
                 Test
@@ -132,6 +138,7 @@ function IndividualTests({
 type ResetJob = "full" | "qa";
 type Job = "calibrate" | ResetJob;
 const names = {
+  untorque: "Arm torque release",
   calibrate: "Calibration",
   full: "Full calibration",
   qa: "Robot QA",
@@ -234,7 +241,7 @@ function Confirm({
           <p className="pose-warning">
             <strong>Full reset included.</strong> Standard calibration, full
             reset one arm at a time, then standard calibration again. The last
-            pass replaces measured arm ranges with the packaged ones.
+            pass verifies the pose and keeps the measured ranges.
           </p>
           <p>
             QA moves all joints, grippers and lift, then commands six wheel
@@ -451,7 +458,12 @@ export default function MaintenanceGuide({
   );
   const active = !!session && !completed;
   const canStart = !!(available && supported && !busy && !running && !active);
-  const relevant = report && (running || qa === (report.job === "qa"));
+  const motionAllowed =
+    state?.runtime?.implementation !== "native" ||
+    state.untorque_available === true;
+  const relevant =
+    report &&
+    (running || (report.job !== "untorque" && qa === (report.job === "qa")));
   const sectionTitle = sections.find(([key]) => key === report?.section)?.[1];
   const title = qa ? "Robot QA" : "Calibration";
 
@@ -621,9 +633,15 @@ export default function MaintenanceGuide({
                 </div>
               )}
               {blocked && <p className="pose-warning">{blocked}</p>}
+              {canStart && !motionAllowed && (
+                <p className="pose-warning">
+                  Motor maintenance is disabled on this robot.
+                  {qa && " Individual sensor tests are available below."}
+                </p>
+              )}
               <button
                 className="primary"
-                disabled={!canStart}
+                disabled={!canStart || !motionAllowed}
                 onClick={() =>
                   qa
                     ? ask({ job: "qa", epoch: state!.epoch })
@@ -636,7 +654,7 @@ export default function MaintenanceGuide({
               {!qa && (
                 <button
                   className="pose-advanced"
-                  disabled={!canStart}
+                  disabled={!canStart || !motionAllowed}
                   onClick={() => ask({ job: "full", epoch: state!.epoch })}
                 >
                   Advanced <Icon name="arrow" />
@@ -653,7 +671,9 @@ export default function MaintenanceGuide({
           section={confirm.section}
           close={() => ask(undefined)}
           start={() => void run(confirm.job, confirm.section)}
-          disabled={!canStart || state?.epoch !== confirm.epoch}
+          disabled={
+            !canStart || !motionAllowed || state?.epoch !== confirm.epoch
+          }
         />
       )}
 

@@ -1,8 +1,8 @@
 """No root, hardware, or systemd interaction. Exercise the installer transitions."""
-from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy"))
@@ -14,6 +14,7 @@ OBS = {"mode": "observe", "sample": {"control": {"actions_enabled": False}}}
 class Trial(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
+        (self.folder / "migrate_profile.py").touch()
         binary = self.folder / "sourccey-host"
         binary.write_bytes(b"fixture")
         self.host = self.folder / "opt" / "host"
@@ -44,11 +45,11 @@ class Trial(unittest.TestCase):
 
     def test_rollback_on_failure(self):
         self.status.return_value = OBS
-        self.call.side_effect = [None, None, RuntimeError("restart"), None, None]
+        self.call.side_effect = [None, None, None, RuntimeError("restart"), None, None]
         with self.assertRaisesRegex(RuntimeError, "restart"):
             n.trial(self.folder, False)
         self.assertFalse(self.drop.exists())
-        self.assertEqual(self.call.call_count, 5)
+        self.assertEqual(self.call.call_count, 6)
 
     def test_trial_and_rollback(self):
         self.status.side_effect = [OBS, OBS, {**OBS, "runtime": {"implementation": "native"}}]
@@ -66,24 +67,3 @@ class Trial(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "health check"):
                 n.trial(self.folder, False)
         self.assertFalse(self.drop.exists())
-
-    def test_actual_supervisor_routing(self):
-        # Load the single pure argument builder without importing Linux hardware modules.
-        import ast
-        import os
-        source = Path(n.__file__).parent / "robot" / "manager.py"
-        tree = ast.parse(source.read_text(encoding="utf-8"))
-        tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                     and node.name == "host_command"]
-        env = {"KIOSK_PYTHON": "/opt/previous"}
-        namespace = {"os": type("Params", (), {"environ": env})}
-        exec(compile(tree, "manager.py", "exec"), namespace)
-        route = namespace["host_command"]
-        flags = ["--control-fd", "6", "--lock-fd", "5", "--status-path", "sample"]
-        args = ["-m", "legacy", *flags]
-        self.assertEqual(route("observe", args), ["/opt/previous", "-u", *args])
-        env["SOURCCEY_NATIVE_HOST"] = "1"
-        self.assertEqual(route("remote", args)[1:], ["--mode", "observe", *flags])
-        self.assertEqual(route("local", args)[1:], ["--mode", "local", *flags])
-        for op in ("qa", "calibrate", "full", "untorque"):
-            self.assertEqual(route(op, ["task"]), ["/opt/previous", "-u", "task"])

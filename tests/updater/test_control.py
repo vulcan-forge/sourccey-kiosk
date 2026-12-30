@@ -1,67 +1,91 @@
 import contextlib
 import io
 import json
+import socket
 import socketserver
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy/robot"))
 import control
-import manager
 
 
 class TerminalControl(unittest.TestCase):
+    """Exercise the terminal client against the native newline-framed IPC contract."""
+
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
-        self.host = manager.Supervisor()
-        self.host.process = Mock(pid=123, poll=Mock(return_value=None))
-        self.host.mode = "observe"
-        self.host.observation_host = True
-        self.host.channel = Mock(side_effect=None)
-        self.host.channel.send.side_effect = self.acknowledge
-        self.report(False)
-        for target, value in (
-            ("manager.manager", self.host),
-            ("manager.RUN", self.root),
-            ("control.CONTROL", self.root / "control"),
-        ):
-            change = patch(target, value)
-            change.start()
-            self.addCleanup(change.stop)
-        server = socketserver.UnixStreamServer(str(control.CONTROL), manager.Handler)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        self.state = {
+            "protocol": 1,
+            "epoch": "epoch-from-status",
+            "mode": "observe",
+            "sample": {"pid": 123, "control": {"actions_enabled": False}},
+            "runtime": {"implementation": "native", "version": "0.1.0"},
+        }
+        self.requests = []
+        self.acknowledge = True
+        self.failure = None
+        terminal = self
+
+        class Host(socketserver.StreamRequestHandler):
+            def handle(self):
+                request = json.loads(self.rfile.readline(4001))
+                terminal.requests.append(request)
+                if request["op"] == "status":
+                    reply = {"data": terminal.state}
+                elif terminal.failure:
+                    reply = {"error": terminal.failure}
+                else:
+                    if terminal.acknowledge:
+                        enabled = request["op"] == "remote"
+                        terminal.state["mode"] = "remote" if enabled else "observe"
+                        terminal.state["sample"] = {
+                            "pid": 123,
+                            "control": {"actions_enabled": enabled},
+                        }
+                    reply = {"data": {"session": "private"}}
+                self.wfile.write(json.dumps(reply).encode() + b"\n")
+
+        if hasattr(socketserver, "UnixStreamServer"):
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            server = socketserver.UnixStreamServer(
+                str(Path(folder.name) / "control"), Host
+            )
+        else:
+            # Test only. Windows Python has no AF_UNIX. Redirect the client to
+            # an ephemeral loopback listener while retaining real stream I/O.
+            server = socketserver.TCPServer(("127.0.0.1", 0), Host)
+
+            class Loopback(socket.socket):
+                def connect(self, address):
+                    if address == "missing":
+                        raise FileNotFoundError
+                    super().connect(server.server_address)
+
+            self.enterContext(
+                patch.object(
+                    control,
+                    "socket",
+                    SimpleNamespace(
+                        AF_UNIX=socket.AF_INET,
+                        SOCK_STREAM=socket.SOCK_STREAM,
+                        socket=Loopback,
+                    ),
+                )
+            )
+        self.enterContext(patch.object(control, "CONTROL", server.server_address))
+        worker = threading.Thread(
+            target=server.serve_forever, args=(0.01,), daemon=True
+        )
         worker.start()
-
-        def close():
-            server.shutdown()
-            server.server_close()
-            worker.join(timeout=2)
-
-        self.addCleanup(close)
-
-    def report(self, enabled, owner=None, error=""):
-        (self.root / "sample").write_text(json.dumps({
-            "pid": 123,
-            "at": time.monotonic(),
-            "control": {
-                "actions_enabled": enabled,
-                "owner": owner,
-                "request_id": self.host.control_request,
-                "error": error,
-            },
-        }))
-
-    def acknowledge(self, packet):
-        value = json.loads(packet)
-        self.host.control_request = value["request_id"]
-        self.report(value["actions"])
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
 
     def invoke(self, *args):
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -70,19 +94,21 @@ class TerminalControl(unittest.TestCase):
         return result, stdout.getvalue(), stderr.getvalue()
 
     def test_terminal_start_stop_retains_host_and_observations(self):
-        process = self.host.process
         result, output, error = self.invoke("start")
         self.assertEqual((result, error), (0, ""))
         self.assertIn("Waiting for commands", output)
-        self.assertIs(self.host.process, process)
         result, output, error = self.invoke("stop")
         self.assertEqual((result, error), (0, ""))
         self.assertIn("Actions disabled", output)
         self.assertIn("Observations: running", output)
-        self.assertIs(self.host.process, process)
-        process.send_signal.assert_not_called()
-        self.assertIsNone(self.host.session)
-        self.assertEqual([json.loads(c.args[0])["actions"] for c in self.host.channel.send.call_args_list], [True, False])
+        self.assertEqual(
+            [r for r in self.requests if r["op"] != "status"],
+            [
+                {"op": "remote", "confirmed": True, "epoch": "epoch-from-status"},
+                {"op": "disarm"},
+            ],
+        )
+        self.assertNotIn("private", output)
 
     def test_status_is_read_only_and_hides_session_tokens(self):
         result, output, error = self.invoke("status", "--json")
@@ -92,55 +118,47 @@ class TerminalControl(unittest.TestCase):
         self.assertTrue(value["observations_running"])
         self.assertNotIn("epoch", value)
         self.assertNotIn("session", value)
-        self.host.channel.send.assert_not_called()
+        self.assertTrue(all(r["op"] == "status" for r in self.requests))
 
     def test_start_does_not_take_over_existing_workstation_owner(self):
-        self.host.mode = "remote"
-        self.report(True, "lan")
+        self.state["mode"] = "remote"
+        self.state["sample"]["control"].update(actions_enabled=True, owner="lan")
         result, output, error = self.invoke("start")
         self.assertEqual((result, error), (0, ""))
         self.assertIn("control owner: lan", output)
-        self.host.channel.send.assert_not_called()
+        self.assertTrue(all(r["op"] == "status" for r in self.requests))
 
     def test_stale_confirmation_cannot_enable_actions(self):
-        original = self.host.handle
-
-        def changed(request):
-            if request["op"] == "remote":
-                self.host.epoch = "changed-after-status"
-            return original(request)
-
-        with patch.object(self.host, "handle", side_effect=changed):
-            result, output, error = self.invoke("start")
+        self.failure = "Session changed. Confirm again."
+        result, output, error = self.invoke("start")
         self.assertEqual(result, 1)
         self.assertIn("Session changed", error)
-        self.host.channel.send.assert_not_called()
+        self.assertEqual([r["op"] for r in self.requests], ["status", "remote"])
 
     def test_unacknowledged_start_reports_timeout_instead_of_success(self):
-        self.host.channel.send.side_effect = None
+        self.acknowledge = False
         result, output, error = self.invoke("start", "--timeout", "0.01")
         self.assertEqual(result, 1)
         self.assertNotIn("Waiting for commands", output)
         self.assertIn("not confirmed", error)
 
     def test_stop_still_disarms_when_telemetry_is_stale(self):
-        self.host.mode = "remote"
-        (self.root / "sample").unlink()
+        self.state["mode"] = "remote"
+        self.state["sample"] = {}
         result, output, error = self.invoke("stop")
         self.assertEqual((result, error), (0, ""))
         self.assertIn("Actions disabled", output)
 
     def test_missing_service_is_actionable_and_nonzero(self):
-        with patch.object(control, "CONTROL", self.root / "missing"):
+        with patch.object(control, "CONTROL", "missing"):
             result, output, error = self.invoke("status")
         self.assertEqual(result, 1)
         self.assertIn("Host is not running", error)
 
     def test_calibration_is_not_interrupted_or_replaced(self):
-        self.host.mode = "calibrate"
-        self.host.observation_host = False
+        self.state["mode"] = "calibrate"
         for command in ("start", "stop"):
             result, output, error = self.invoke(command)
             self.assertEqual(result, 1)
             self.assertIn("Another operation", error)
-        self.host.channel.send.assert_not_called()
+        self.assertTrue(all(r["op"] == "status" for r in self.requests))

@@ -8,7 +8,7 @@ pub const DISCOVERY_PORT: u16 = 42111;
 pub const MAX_COMMAND_BYTES: usize = 4096;
 const DISCOVERY_MAGIC: &str = "SOURCCEY_DISCOVER_V1";
 
-/// LeRobot observation.state order. Action vectors append both untorque flags.
+/// Desktop observation.state order. Action vectors append both untorque flags.
 /// Neither images nor state vectors are recorded by the host.
 pub const COLUMNS: [&str; 16] = [
     "left_shoulder_pan.pos",

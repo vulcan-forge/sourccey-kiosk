@@ -1,7 +1,13 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { call, label, usePoll, type State } from "./station";
+import {
+  call,
+  label,
+  refreshRobotStatus,
+  usePoll,
+  type State,
+} from "./station";
 import { Modal } from "./modal";
 
 const jobs = {
@@ -39,14 +45,29 @@ function Maintenance() {
   const state = usePoll<State>("status", 500);
   const [busy, wait] = useState(false),
     [error, fail] = useState(""),
-    [job, choose] = useState<Job>();
+    [job, choose] = useState<{ name: Job; epoch: string }>();
   const idle = state?.protocol === 1 && state.mode === "idle";
-  async function run(op: Job | "observe" | "stop") {
+  const native = state?.runtime?.implementation === "native";
+  const canRelease = native
+    ? state?.protocol === 1 &&
+      state.mode === "observe" &&
+      state.sample.control?.actions_enabled === false &&
+      !state.stopping &&
+      !state.sample.control.owner &&
+      !Object.keys(state.sample.control.drivers ?? {}).length &&
+      state.maintenance?.result !== "running" &&
+      state.untorque_available === true
+    : idle;
+  async function run(
+    op: Job | "observe" | "stop" | "disarm",
+    epoch = state?.epoch,
+  ) {
     choose(undefined);
     wait(true);
     fail("");
     try {
-      await call(op, { confirmed: true, epoch: state?.epoch });
+      await call(op, { confirmed: true, epoch });
+      void refreshRobotStatus();
     } catch (error) {
       fail(String(error));
     } finally {
@@ -60,49 +81,89 @@ function Maintenance() {
         <p className="maintenance-state" role="status">
           {state ? label(state) : "Checking robot…"}
         </p>
-        <p>
-          Start observations to monitor hardware with motor actions off. Stop
-          the host before releasing torque or repairing the runtime.
-        </p>
-        <button disabled={!idle || busy} onClick={() => void run("observe")}>
-          Start observations only
-        </button>
-        <button
-          disabled={
-            !state ||
-            idle ||
-            state.stopping ||
-            busy ||
-            state.maintenance?.result === "running"
-          }
-          onClick={() => void run("stop")}
-        >
-          Stop robot host
-        </button>
+        {native ? (
+          <>
+            <p>
+              The native host keeps cameras and sensors available while actions
+              are off.
+            </p>
+            <button
+              disabled={busy || state?.mode !== "remote" || state.stopping}
+              onClick={() => void run("disarm")}
+            >
+              Stop Robot
+            </button>
+          </>
+        ) : (
+          <>
+            <p>
+              Start observations to monitor hardware with motor actions off.
+              Stop the host before releasing torque or repairing the runtime.
+            </p>
+            <button
+              disabled={!idle || busy}
+              onClick={() => void run("observe")}
+            >
+              Start observations only
+            </button>
+            <button
+              disabled={
+                !state ||
+                idle ||
+                state.stopping ||
+                busy ||
+                state.maintenance?.result === "running"
+              }
+              onClick={() => void run("stop")}
+            >
+              Stop robot host
+            </button>
+          </>
+        )}
       </div>
       <div className="control-section">
         <h3>Arm calibration and torque</h3>
         <p>
-          Open the guide to calibrate. To move the arms by hand, stop the host
-          and support both arms before releasing torque.
+          {native
+            ? "Disable actions and support both arms before releasing torque."
+            : "Stop the host and support both arms before releasing torque."}
         </p>
         <CalibrationStatus />
         <Link href="/robot/calibrate/" prefetch={false} className="action">
           Calibration guide
         </Link>
-        <button disabled={!idle || busy} onClick={() => choose("untorque")}>
+        <button
+          disabled={!canRelease || busy}
+          onClick={() => choose({ name: "untorque", epoch: state!.epoch })}
+        >
           {jobs.untorque[0]}
         </button>
+        {native && state?.maintenance?.job === "untorque" && (
+          <p role="status">
+            {state.maintenance.result === "passed"
+              ? "Arm torque released."
+              : state.maintenance.error || state.maintenance.stage}
+          </p>
+        )}
+        {native &&
+          state?.mode === "observe" &&
+          state.sample.control?.actions_enabled === false &&
+          !canRelease && (
+            <p>
+              Motor maintenance is unavailable. Check the host settings and
+              hardware.
+            </p>
+          )}
       </div>
       {error && <p role="alert">{error}</p>}
       {job && (
-        <Modal title={jobs[job][0]} close={() => choose(undefined)}>
-          <p>{jobs[job][1]}</p>
+        <Modal title={jobs[job.name][0]} close={() => choose(undefined)}>
+          <p>{jobs[job.name][1]}</p>
           <button onClick={() => choose(undefined)}>Cancel</button>
           <button
             className="primary"
-            disabled={!idle || busy}
-            onClick={() => void run(job)}
+            disabled={!canRelease || busy || job.epoch !== state?.epoch}
+            onClick={() => void run(job.name, job.epoch)}
           >
             Confirm
           </button>

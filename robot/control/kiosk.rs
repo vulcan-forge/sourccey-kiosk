@@ -58,7 +58,230 @@ mod station {
         }
     }
 
+    const SECTIONS: [&str; 9] = [
+        "calibration",
+        "arms",
+        "lift",
+        "wheels",
+        "imu",
+        "battery",
+        "audio",
+        "lidar",
+        "cameras",
+    ];
+    const PULSE: Duration = Duration::from_millis(1500);
+    type Reply = Result<(Value, Option<Value>), &'static str>;
+
+    struct Lease {
+        session: String,
+        pulse: Instant,
+        deadline: Instant,
+        sent: bool,
+    }
+    impl Lease {
+        fn valid(&self, now: Instant) -> bool {
+            now < self.pulse && now < self.deadline
+        }
+    }
+    pub(super) type Shared = std::sync::Arc<std::sync::Mutex<Jobs>>;
+    // The lock never spans a socket operation, sleep or hardware transaction.
+    // Status and preview are separate. Each frame replaces its predecessor.
+    #[derive(Default)]
+    pub(super) struct Jobs {
+        lease: Option<Lease>,
+        status: Value,
+        results: serde_json::Map<String, Value>,
+        preview: Value,
+        finished: Option<Instant>,
+    }
+
+    impl Jobs {
+        #[cfg(test)]
+        pub(super) fn expire_for_test(&mut self) {
+            self.lease.as_mut().unwrap().pulse = Instant::now();
+        }
+        pub(super) fn alive(&self, session: &str) -> bool {
+            self.lease
+                .as_ref()
+                .is_some_and(|l| l.session == session && l.sent && l.valid(Instant::now()))
+        }
+        fn begin(&mut self, r: &Value, session: String, motion_allowed: bool) -> Reply {
+            let op = r["op"].as_str().ok_or("Missing operation")?;
+            let (job, section) = if op == "qaSection" {
+                let s = r["section"]
+                    .as_str()
+                    .filter(|s| SECTIONS.contains(s))
+                    .ok_or("Unknown QA section.")?;
+                ("qa", Some(s))
+            } else {
+                if r.get("section").is_some() {
+                    return Err("Use the individual QA operation.");
+                }
+                (op, None)
+            };
+            let motion = section.is_none_or(|s| SECTIONS[..4].contains(&s));
+            if motion && !motion_allowed {
+                return Err("Motor maintenance is disabled. Enable SOURCCEY_NATIVE_MAINTENANCE on the host first.");
+            }
+            if motion && job != "untorque" {
+                if r["poseReady"] != true {
+                    return Err("Confirm the calibration pose.");
+                }
+                if job != "calibrate"
+                    && (r["motionReady"] != true
+                        || (matches!(section, None | Some("calibration"))
+                            && r["resetAcknowledged"] != true))
+                {
+                    return Err("Acknowledge physical movement and range replacement.");
+                }
+            }
+            if job == "qa" {
+                if let Some(s) = section {
+                    self.results.insert(s.into(), json!({"result":"running"}));
+                } else {
+                    self.results.clear();
+                }
+            }
+            self.preview = json!({});
+            self.status = json!({"job":job,"section":section,"stage":"Preparing hardware","result":"running","error":"","history":[]});
+            let now = Instant::now();
+            let deadline = now
+                + Duration::from_secs(match job {
+                    "calibrate" => 120,
+                    "untorque" => 10,
+                    _ => 600,
+                });
+            // The torque modal has a single confirmed click, no sustained pulse.
+            let once = job == "untorque";
+            self.lease = Some(Lease {
+                session: session.clone(),
+                pulse: if once { deadline } else { now + PULSE },
+                deadline,
+                sent: once,
+            });
+            let packet =
+                once.then(|| json!({"maintenance":job,"section":section,"session":session}));
+            Ok((json!({"session":session}), packet))
+        }
+
+        fn pulse(&mut self, session: &str, ready: bool) -> Reply {
+            let now = Instant::now();
+            let lease = self
+                .lease
+                .as_mut()
+                .filter(|l| l.session == session && l.valid(now))
+                .ok_or("Maintenance session ended.")?;
+            if self.status["job"] == "untorque" {
+                return Err("Single operation only.");
+            }
+            let packet = if !lease.sent {
+                if !ready {
+                    return Err("Observation session changed.");
+                }
+                lease.sent = true;
+                Some(
+                    json!({"maintenance":self.status["job"],"section":self.status["section"],"session":session}),
+                )
+            } else {
+                None
+            };
+            lease.pulse = now + PULSE;
+            Ok((self.preview.clone(), packet))
+        }
+
+        fn finish(&mut self, result: &str, error: &str) {
+            self.lease = None;
+            self.finished = Some(Instant::now());
+            self.status["result"] = json!(result);
+            if !error.is_empty() {
+                self.status["error"] = json!(error);
+            }
+            self.preview = json!({});
+            for (name, entry) in &mut self.results {
+                if entry["result"] == "running"
+                    || (self.status["job"] == "qa"
+                        && self.status["section"] == *name
+                        && result != "passed"
+                        && entry["result"] == "passed")
+                {
+                    *entry = json!({"result":if result=="cancelled"{"unknown"}else{result},"reason":self.status["error"]});
+                }
+            }
+        }
+
+        fn cancel(&mut self, reason: &str) -> Option<Value> {
+            let cmd = json!({"maintenance":"cancel","session":self.lease.as_ref()?.session});
+            self.finish("cancelled", reason);
+            Some(cmd)
+        }
+        pub(super) fn report(&mut self, session: &str, update: Value) {
+            // Late progress cannot revive an expired or superseded operation.
+            if !self.alive(session) {
+                return;
+            }
+            let short = |key: &str, n: usize| {
+                update[key]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(n)
+                    .collect::<String>()
+            };
+            let stage = short("stage", 128);
+            let error = short("error", 320);
+            if !stage.is_empty() {
+                if self.status["stage"] != stage {
+                    if let Some(history) = self.status["history"].as_array_mut() {
+                        if history.len() >= 128 {
+                            history.remove(0);
+                        }
+                        history.push(json!(stage));
+                    }
+                }
+                self.status["stage"] = json!(stage);
+                self.status["detail"] = json!(short("detail", 320));
+            }
+            if !error.is_empty() {
+                self.status["error"] = json!(error);
+            }
+            self.preview = json!({});
+            if self.status["job"] == "qa" {
+                if let Some(name) = update["section"].as_str().filter(|s| SECTIONS.contains(s)) {
+                    if matches!(
+                        update["outcome"].as_str(),
+                        Some("running" | "passed" | "failed")
+                    ) && (self.status["section"].is_null() || self.status["section"] == name)
+                    {
+                        self.results.insert(
+                            name.into(),
+                            json!({"result":update["outcome"],"reason":short("reason",320)}),
+                        );
+                    }
+                }
+                if let Some(img) = update["image"].as_str().filter(|x| x.len() <= 96 * 1024) {
+                    self.preview = json!({"stage":self.status["stage"],"image":img});
+                } else if let Some(points) = update["points"].as_array().filter(|a| {
+                    a.len() <= 1024
+                        && a.iter().all(|v| {
+                            v.as_array()
+                                .is_some_and(|p| p.len() == 2 && p.iter().all(Value::is_number))
+                        })
+                }) {
+                    self.preview = json!({"stage":self.status["stage"],"points":points});
+                }
+            }
+            if let Some(result @ ("passed" | "failed" | "cancelled")) = update["result"].as_str() {
+                self.finish(result, &error);
+            }
+        }
+    }
     pub(super) struct State {
+        pub(super) jobs: Shared,
+        pub(super) motion_allowed: bool,
+        pub(super) paused: bool,
+        sample_taken: Instant,
+        last_finished: Option<Instant>,
+        pub(super) prompt: Option<(String, Instant)>,
         epoch: String,
         session: Option<String>,
         pending: Option<(String, Instant)>,
@@ -69,6 +292,12 @@ mod station {
     impl State {
         pub(super) fn new(epoch: String) -> Self {
             Self {
+                jobs: Shared::default(),
+                motion_allowed: false,
+                paused: false,
+                sample_taken: Instant::now(),
+                last_finished: None,
+                prompt: None,
                 epoch,
                 session: None,
                 pending: None,
@@ -77,7 +306,11 @@ mod station {
             }
         }
 
+        #[cfg(test)]
         pub(super) fn update(&mut self, sample: Value) {
+            self.update_at(sample, Instant::now());
+        }
+        pub(super) fn update_at(&mut self, sample: Value, taken: Instant) {
             let c = &sample["control"];
             if let Some((id, _)) = &self.pending {
                 if c["request_id"] != *id {
@@ -92,6 +325,7 @@ mod station {
                 }
             }
             self.sample = sample;
+            self.sample_taken = taken;
         }
 
         pub(super) fn fresh(&self, now: f64) -> bool {
@@ -123,6 +357,32 @@ mod station {
             }
         }
 
+        fn observing(&self, now: f64) -> bool {
+            !self.paused
+                && self.fresh(now)
+                && self.session.is_none()
+                && self.pending.is_none()
+                && self.sample["control"]["actions_enabled"] == false
+                && self.sample["control"]["owner"].is_null()
+                && (self.sample["control"]["drivers"].is_null()
+                    || self.sample["control"]["drivers"] == json!({}))
+        }
+        pub(super) fn can_prompt(&self, now: f64) -> bool {
+            self.observing(now) && self.jobs.lock().is_ok_and(|j| j.lease.is_none())
+        }
+        pub(super) fn expire(&mut self, token: impl FnOnce() -> String) -> Option<Value> {
+            let mut jobs = self.jobs.lock().expect("maintenance state unavailable");
+            if jobs
+                .lease
+                .as_ref()
+                .is_some_and(|l| !l.valid(Instant::now()))
+            {
+                self.epoch = token();
+                return jobs.cancel("Screen disconnected or operation timed out.");
+            }
+            None
+        }
+
         fn transition(&mut self, enabled: bool, token: &mut impl FnMut() -> String) -> Value {
             self.epoch = token();
             self.session = enabled.then(&mut *token);
@@ -140,18 +400,79 @@ mod station {
             mut token: impl FnMut() -> String,
         ) -> Result<(Value, Option<Value>), &'static str> {
             let op = r["op"].as_str().ok_or("Missing operation")?;
+            if op == "calibration" {
+                let home = std::env::var_os("HOME").ok_or("No kiosk home")?;
+                let root =
+                    std::path::PathBuf::from(home).join(".local/share/sourccey/calibration/robots");
+                return Ok((
+                    crate::calibration::profile::Profile::inspect(
+                        &root,
+                        r["include_values"] == true,
+                    ),
+                    None,
+                ));
+            }
+            let shared = self.jobs.clone();
+            let mut jobs = shared.lock().map_err(|_| "Maintenance state unavailable")?;
+            let running = jobs.lease.is_some();
+            if self.last_finished != jobs.finished {
+                // An epoch visible during maintenance is never an authorization
+                // to arm after it. Confirm again against the post-job status.
+                self.epoch = token();
+                self.last_finished = jobs.finished;
+            }
+            let fresh = self.fresh(now) && jobs.finished.is_none_or(|t| self.sample_taken > t);
+            let ready = self.observing(now) && fresh;
+            if running && !matches!(op, "status" | "maintenancePulse" | "stop" | "disarm") {
+                return Err("Maintenance is active.");
+            }
+            if self.paused && !matches!(op, "status" | "stop" | "disarm") {
+                return Err("Robot software update in progress.");
+            }
             match op {
+                "pause_update" => {
+                    if !ready || r["epoch"] != self.epoch {
+                        return Err("Stop actions and verify current status first.");
+                    }
+                    self.paused = true;
+                    self.epoch = token();
+                    self.prompt = None;
+                    Ok((json!({"paused":true}), None))
+                }
+                "maintenancePulse" => {
+                    jobs.pulse(r["session"].as_str().ok_or("Missing session")?, ready)
+                }
+                "qa" | "qaSection" | "calibrate" | "full" | "untorque" => {
+                    if !ready || r["confirmed"] != true || r["epoch"] != self.epoch {
+                        return Err("Confirm the current session with actions off.");
+                    }
+                    let out = jobs.begin(r, token(), self.motion_allowed)?;
+                    self.epoch = token();
+                    self.prompt = None;
+                    Ok(out)
+                }
                 "status" => {
-                    let stopping = self.pending.is_some() && self.session.is_none();
-                    let mode = if stopping {
+                    let stopping =
+                        self.paused || (self.pending.is_some() && self.session.is_none());
+                    let mode = if running {
+                        jobs.status["job"].as_str().unwrap_or("maintenance")
+                    } else if stopping && !self.paused {
                         "disarming"
                     } else if self.session.is_some() {
                         "remote"
                     } else {
                         "observe"
                     };
-                    let fresh = self.fresh(now);
-                    let message = if !fresh {
+                    let message = if self.paused {
+                        "Software update pending."
+                    } else if !running
+                        && jobs.status["job"] == "untorque"
+                        && jobs.status["result"] == "failed"
+                    {
+                        jobs.status["error"]
+                            .as_str()
+                            .unwrap_or("Torque release failed.")
+                    } else if !fresh {
                         "Waiting for hardware."
                     } else if self.pending.is_some() {
                         ""
@@ -161,14 +482,29 @@ mod station {
                     Ok((
                         json!({"protocol":1,"epoch":self.epoch,"mode":mode,"stopping":stopping,
                             "message":message,"sample":if fresh{self.sample.clone()}else{json!({})},
-                            "maintenance_available":false,"maintenance_handoff":false,
-                            "maintenance":null,"qa_sections":[],"qa_results":{},"pair_prompt":null,
+                            "maintenance_available":!self.paused,"maintenance_handoff":true,
+                            "untorque_available":ready && !running && self.motion_allowed,
+                            "maintenance":jobs.status,"qa_sections":SECTIONS,"qa_results":jobs.results,
+                            "pair_prompt":self.prompt.as_ref().filter(|(_,until)|ready && !running && Instant::now()<*until).map(|(s,_)|s),
                             "runtime":{"version":env!("CARGO_PKG_VERSION"),"implementation":"native"}
                         }),
                         None,
                     ))
                 }
                 "disarm" | "stop" => {
+                    if let Some(lease) = jobs.lease.as_ref() {
+                        if op == "stop"
+                            && if let Some(session) = r.get("session") {
+                                *session != lease.session
+                            } else {
+                                r["epoch"] != self.epoch
+                            }
+                        {
+                            return Err("Maintenance session changed.");
+                        }
+                        self.epoch = token();
+                        return Ok((json!({}), jobs.cancel("Cancelled by operator.")));
+                    }
                     if op == "stop"
                         && (r.get("session").is_some()
                             || (r.get("epoch").is_some() && r["epoch"] != self.epoch))
@@ -182,16 +518,14 @@ mod station {
                     if r["confirmed"] != true || r["epoch"] != self.epoch {
                         return Err("Confirm the current session first.");
                     }
-                    if self.session.is_some()
-                        || self.pending.is_some()
-                        || self.sample["control"]["actions_enabled"] != false
-                        || !self.fresh(now)
-                    {
+                    if !ready {
                         return Err("Wait for fresh observations with actions off.");
                     }
                     if op == "observe" {
                         return Ok((json!({}), None));
                     }
+                    self.prompt = None;
+                    jobs.status = Value::Null;
                     let packet = self.transition(true, &mut token);
                     Ok((json!({"session":self.session}), Some(packet)))
                 }
@@ -213,6 +547,89 @@ mod station {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+mod pairing {
+    use super::*;
+    use std::{
+        collections::VecDeque,
+        net::{IpAddr, Ipv4Addr},
+    };
+    #[derive(Default)]
+    pub(super) struct Prompts {
+        offers: VecDeque<(String, IpAddr, Instant)>,
+        last: Option<Instant>,
+    }
+    pub(super) fn matches(api: &str, peer: IpAddr) -> bool {
+        let IpAddr::V4(ip) = peer else { return false };
+        if !(ip.is_private() || ip.is_loopback() || ip.is_link_local()) {
+            return false;
+        }
+        let url = api
+            .strip_prefix("https://")
+            .or_else(|| api.strip_prefix("http://"))
+            .unwrap_or(api);
+        let url = url.strip_suffix('/').unwrap_or(url);
+        let host = if let Some((host, port)) = url.split_once(':') {
+            if port.parse::<u16>().is_err() {
+                return false;
+            }
+            host
+        } else {
+            url
+        };
+        host.parse::<Ipv4Addr>() == Ok(ip)
+    }
+    impl Prompts {
+        pub(super) fn offer(&mut self, peer: IpAddr, nonce: String, now: Instant) -> String {
+            self.offers.retain(|(_, _, expiry)| now < *expiry);
+            if self.offers.len() >= 12 {
+                self.offers.pop_front();
+            }
+            self.offers
+                .push_back((nonce.clone(), peer, now + Duration::from_secs(120)));
+            nonce
+        }
+        pub(super) fn consume(&mut self, peer: IpAddr, nonce: &str, now: Instant) -> bool {
+            if self
+                .last
+                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(15))
+                || !self
+                    .offers
+                    .iter()
+                    .any(|(s, p, expiry)| *p == peer && nonce == s && now < *expiry)
+            {
+                return false;
+            }
+            self.offers.clear();
+            self.last = Some(now);
+            true
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn allowed(peer: IpAddr) -> bool {
+        use std::{fs::File, io::Read, path::PathBuf};
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return false;
+        };
+        let settings = home.join(".config/sourccey-kiosk");
+        let read = |name: &str| -> Option<Value> {
+            let file = File::open(settings.join(name)).ok()?;
+            if !file.metadata().ok()?.is_file() {
+                return None;
+            }
+            serde_json::from_reader(file.take(8192)).ok()
+        };
+        read("environment.json") == Some(json!("local"))
+            && read("custom-environment.json")
+                .is_some_and(|value| value["api"].as_str().is_some_and(|s| matches(s, peer)))
+            && matches!(
+                home.join(".local/share/sourccey/pairing/local/vulcan_app_credentials.json")
+                    .try_exists(),
+                Ok(false)
+            )
+    }
+}
 #[cfg(target_os = "linux")]
 pub use linux::Kiosk;
 
@@ -220,6 +637,249 @@ pub use linux::Kiosk;
 mod tests {
     use super::{station::State, *};
 
+    fn watching() -> State {
+        let mut s = State::new("first".into());
+        s.update(sample(false));
+        s
+    }
+    fn qa(section: &str) -> Value {
+        json!({"op":"qaSection","epoch":"first","confirmed":true,"section":section})
+    }
+    fn pulse() -> Value {
+        json!({"op":"maintenancePulse","session":"new"})
+    }
+    #[test]
+    fn qa_starts_once_after_pulse_and_preserves_results_without_status_frames() {
+        let mut s = watching();
+        assert!(s.can_prompt(10.));
+        assert!(s.request(&qa("fake"), 10., 0, token).is_err());
+        assert!(s.request(&qa("lidar"), 10., 0, token).unwrap().1.is_none());
+        assert!(!s.can_prompt(10.));
+        assert!(!s.jobs.lock().unwrap().alive("new"));
+        assert!(s.request(&arm(), 10., 0, token).is_err());
+        assert!(s
+            .request(
+                &json!({"op":"maintenancePulse","session":"old"}),
+                10.,
+                0,
+                token
+            )
+            .is_err());
+        let cmd = s.request(&pulse(), 10., 0, token).unwrap().1.unwrap();
+        assert_eq!(
+            cmd,
+            json!({"maintenance":"qa","section":"lidar","session":"new"})
+        );
+        let points = json!([[12.0, 1.2]]);
+        {
+            let mut j = s.jobs.lock().unwrap();
+            assert!(j.alive("new"));
+            j.report("old", json!({"result":"passed"}));
+            assert!(j.alive("new"));
+            j.report(
+                "new",
+                json!({"stage":"Scanning","points":points,"section":"lidar","outcome":"running"}),
+            );
+        }
+        let (frame, cmd) = s.request(&pulse(), 10., 0, token).unwrap();
+        assert_eq!(frame["points"], points);
+        assert!(cmd.is_none());
+        let status = json!({"op":"status"});
+        let view = s.request(&status, 10., 0, token).unwrap().0;
+        assert_eq!(view["mode"], "qa");
+        assert!(!view.to_string().contains("points"));
+        s.jobs.lock().unwrap().report(
+            "new",
+            json!({"section":"lidar","outcome":"passed","stage":"Complete","result":"passed"}),
+        );
+        assert!(s.request(&pulse(), 10., 0, token).is_err());
+        let view = s.request(&status, 10., 0, token).unwrap().0;
+        assert_eq!(view["qa_results"]["lidar"]["result"], "passed");
+        assert_eq!(
+            view["maintenance"]["history"],
+            json!(["Scanning", "Complete"])
+        );
+        assert_eq!(view["sample"], json!({}));
+        assert!(!s.jobs.lock().unwrap().alive("new"));
+    }
+    #[test]
+    fn motion_acknowledgements_and_cancel_fences() {
+        let mut s = watching();
+        let mut q = qa("calibration");
+        q["poseReady"] = json!(true);
+        q["motionReady"] = json!(true);
+        q["resetAcknowledged"] = json!(true);
+        assert!(s.request(&q, 10., 0, token).is_err());
+        s.motion_allowed = true;
+        for key in [
+            "poseReady",
+            "motionReady",
+            "resetAcknowledged",
+            "confirmed",
+            "epoch",
+        ] {
+            let mut invalid = q.clone();
+            invalid[key] = json!(false);
+            assert!(s.request(&invalid, 10., 0, token).is_err());
+        }
+        assert!(s.request(&q, 10., 0, token).unwrap().1.is_none());
+        assert!(s.request(&pulse(), 10., 0, token).unwrap().1.is_some());
+        assert!(s
+            .request(&json!({"op":"stop","session":"old"}), 10., 0, token)
+            .is_err());
+        assert_eq!(
+            s.request(&json!({"op":"stop","session":"new"}), 10., 0, token)
+                .unwrap()
+                .1,
+            Some(json!({"maintenance":"cancel","session":"new"}))
+        );
+        s.jobs
+            .lock()
+            .unwrap()
+            .report("new", json!({"result":"passed"}));
+        assert_eq!(
+            s.request(&json!({"op":"status"}), 10., 0, token).unwrap().0["maintenance"]["result"],
+            "cancelled"
+        );
+    }
+    #[test]
+    fn expiry_never_restarts_mutating_job() {
+        let mut s = watching();
+        s.motion_allowed = true;
+        let release = json!({"op":"untorque","epoch":"first","confirmed":true});
+        let m = s.request(&release, 10., 0, token).unwrap().1.unwrap();
+        assert_eq!(m["maintenance"], "untorque");
+        assert!(s.jobs.lock().unwrap().alive("new"));
+        assert!(s.request(&pulse(), 10., 0, token).is_err());
+        s.jobs.lock().unwrap().expire_for_test();
+        assert!(!s.jobs.lock().unwrap().alive("new"));
+        assert_eq!(s.expire(token).unwrap()["maintenance"], "cancel");
+        assert!(s.expire(token).is_none());
+        assert!(s.request(&release, 10., 0, token).is_err());
+        let mut s = watching();
+        s.request(&qa("imu"), 10., 0, token).unwrap();
+        s.jobs.lock().unwrap().expire_for_test();
+        assert!(s.request(&pulse(), 10., 0, token).is_err());
+        assert_eq!(s.expire(token).unwrap()["maintenance"], "cancel");
+    }
+    #[test]
+    fn update_pause_requires_observation_and_prevents_rearm() {
+        let mut s = watching();
+        let req = json!({"op":"pause_update","epoch":"first"});
+        assert!(armed().request(&req, 10., 0, token).is_err());
+        assert!(s.request(&req, 13., 0, token).is_err());
+        assert_eq!(
+            s.request(&req, 10., 0, token).unwrap().0,
+            json!({"paused":true})
+        );
+        assert!(s
+            .request(
+                &json!({"op":"remote","epoch":"new","confirmed":true}),
+                10.,
+                0,
+                token
+            )
+            .is_err());
+        assert!(s.request(&qa("imu"), 10., 0, token).is_err());
+    }
+    #[test]
+    fn udp_pair_prompts_are_one_use_for_the_selected_local_api_only() {
+        let ip = "192.168.2.5".parse().unwrap();
+        let other = "192.168.2.6".parse().unwrap();
+        assert!(pairing::matches("http://192.168.2.5:81/", ip));
+        assert!(!pairing::matches("https://192.168.2.5", other));
+        assert!(!pairing::matches("http://192.168.2.5@host", ip));
+        assert!(!pairing::matches(
+            "https://8.8.8.8",
+            "8.8.8.8".parse().unwrap()
+        ));
+        let mut p = pairing::Prompts::default();
+        let now = Instant::now();
+        let nonce = p.offer(ip, "a".into(), now);
+        assert!(!p.consume(other, &nonce, now));
+        assert!(p.consume(ip, &nonce, now));
+        assert!(!p.consume(ip, &nonce, now + Duration::from_secs(16)));
+        let nonce = p.offer(ip, "b".into(), now);
+        assert!(!p.consume(ip, &nonce, now));
+        assert!(!p.consume(ip, &nonce, now + Duration::from_secs(120)));
+    }
+    #[test]
+    fn handoff_rechecks_ownership_and_rejects_missing_or_stale_observations() {
+        for control in [
+            json!({}),
+            json!({"actions_enabled":true}),
+            json!({"actions_enabled":false,"owner":"lan"}),
+            json!({"actions_enabled":false,"drivers":{"base":"cloud"}}),
+        ] {
+            let mut s = watching();
+            let mut busy = sample(false);
+            busy["control"] = control;
+            s.update(busy.clone());
+            assert!(s.request(&qa("imu"), 10., 0, token).is_err());
+            assert!(!s.can_prompt(10.));
+            s.update(sample(false));
+            assert!(s.request(&qa("imu"), 13., 0, token).is_err());
+            s.request(&qa("imu"), 10., 0, token).unwrap();
+            s.update(busy);
+            assert!(s.request(&pulse(), 10., 0, token).is_err());
+            assert!(!s.jobs.lock().unwrap().alive("new"));
+        }
+    }
+
+    #[test]
+    fn camera_frames_stay_private_and_late_completion_cannot_override_cancel() {
+        let mut s = watching();
+        s.request(&qa("cameras"), 10., 0, token).unwrap();
+        s.request(&pulse(), 10., 0, token).unwrap();
+        s.jobs.lock().unwrap().report(
+            "new",
+            json!({"image":"frame-private","stage":"Camera preview"}),
+        );
+        let invalid = json!({"op":"maintenancePulse","session":"old"});
+        assert!(s.request(&invalid, 10., 0, token).is_err());
+        let status = json!({"op":"status"});
+        assert!(!s
+            .request(&status, 10., 0, token)
+            .unwrap()
+            .0
+            .to_string()
+            .contains("frame-private"));
+        assert_eq!(
+            s.request(&pulse(), 10., 0, token).unwrap().0["image"],
+            "frame-private"
+        );
+        s.jobs.lock().unwrap().expire_for_test();
+        s.jobs
+            .lock()
+            .unwrap()
+            .report("new", json!({"result":"passed"}));
+        assert!(s.expire(token).is_some());
+        assert!(s.request(&pulse(), 10., 0, token).is_err());
+        let status = s.request(&status, 10., 0, token).unwrap().0;
+        assert_eq!(status["maintenance"]["result"], "cancelled");
+        assert_eq!(status["qa_results"]["cameras"]["result"], "unknown");
+    }
+
+    #[test]
+    fn individual_qa_preserves_other_results_but_requires_new_disarmed_sample() {
+        let mut s = watching();
+        s.request(&qa("imu"), 10., 0, token).unwrap();
+        s.request(&pulse(), 10., 0, token).unwrap();
+        let stale = Instant::now();
+        s.jobs
+            .lock()
+            .unwrap()
+            .report("new", json!({"stage":"Complete","result":"passed"}));
+        let mut req = qa("battery");
+        req["epoch"] = json!("new");
+        s.update_at(sample(false), stale);
+        assert!(s.request(&req, 10., 0, token).is_err());
+        s.update(sample(false));
+        s.request(&req, 10., 0, token).unwrap();
+        let status = s.request(&json!({"op":"status"}), 10., 0, token).unwrap().0;
+        assert_eq!(status["qa_results"]["imu"]["result"], "passed");
+        assert_eq!(status["qa_results"]["battery"]["result"], "running");
+    }
     fn token() -> String {
         "new".into()
     }
@@ -336,7 +996,10 @@ mod tests {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{station::State, *};
+    use super::{
+        station::{Shared, State},
+        *,
+    };
     use crate::networking::{discovery_reply_with_actions, DISCOVERY_PORT};
     use std::{
         collections::VecDeque,
@@ -367,7 +1030,8 @@ mod linux {
     type Slot = Arc<Mutex<VecDeque<Command>>>;
     pub struct Kiosk {
         worker: JoinHandle<io::Result<()>>,
-        samples: SyncSender<Value>,
+        samples: SyncSender<(Value, Instant)>,
+        jobs: Shared,
         commands: Slot,
     }
     impl Kiosk {
@@ -390,17 +1054,37 @@ mod linux {
             let (samples, rx) = mpsc::sync_channel(2);
             let commands = Slot::default();
             let tx = commands.clone();
+            let jobs = Shared::default();
+            let ui_jobs = jobs.clone();
             let worker = thread::Builder::new()
                 .name("kiosk".into())
-                .spawn(move || serve(id, listener, udp, random, rx, tx))?;
+                .spawn(move || serve(id, listener, udp, random, rx, tx, ui_jobs))?;
             Ok(Self {
                 worker,
                 samples,
+                jobs,
                 commands,
             })
         }
         pub fn sample(&mut self, sample: &Value) {
-            let _ = self.samples.try_send(sample.clone());
+            // Preserve sample age across the observation publisher's bounded
+            // queue. A pre-job snapshot arriving late cannot admit a new job.
+            let (Ok(now), Some(at)) = (monotonic(), sample["at"].as_f64()) else {
+                return;
+            };
+            if !(0.0..2.0).contains(&(now - at)) {
+                return;
+            }
+            let taken = Instant::now() - Duration::from_secs_f64(now - at);
+            let _ = self.samples.try_send((sample.clone(), taken));
+        }
+        pub fn maintenance_alive(&self, session: &str) -> bool {
+            !self.worker.is_finished() && self.jobs.lock().is_ok_and(|j| j.alive(session))
+        }
+        pub fn report(&self, session: &str, update: Value) {
+            if let Ok(mut j) = self.jobs.lock() {
+                j.report(session, update)
+            }
         }
         /// On supervisor failure the host must disarm and terminate.
         pub fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
@@ -422,7 +1106,9 @@ mod linux {
         }
     }
     fn enqueue(slot: &Slot, v: Value) -> io::Result<()> {
-        let stop = v["actions"] == false || v.get(0).is_some_and(|key| key == "");
+        let stop = v["actions"] == false
+            || v["maintenance"] == "cancel"
+            || v.get(0).is_some_and(|key| key == "");
         let message = Command {
             data: serde_json::to_vec(&v)?,
             issued: Instant::now(),
@@ -473,8 +1159,9 @@ mod linux {
         listener: UnixListener,
         udp: UdpSocket,
         mut random: File,
-        rx: Receiver<Value>,
+        rx: Receiver<(Value, Instant)>,
         commands: Slot,
+        jobs: Shared,
     ) -> io::Result<()> {
         let mut token = || {
             let mut bytes = [0; 16];
@@ -484,6 +1171,9 @@ mod linux {
             format!("{:032x}", u128::from_ne_bytes(bytes))
         };
         let mut state = State::new(token());
+        let mut prompts = super::pairing::Prompts::default();
+        state.jobs = jobs;
+        state.motion_allowed = std::env::var("SOURCCEY_NATIVE_MAINTENANCE").as_deref() == Ok("1");
         let lan = std::env::var("SOURCCEY_NATIVE_LAN").as_deref() == Ok("1");
         let mut poll =
             [listener.as_raw_fd(), if lan { udp.as_raw_fd() } else { -1 }].map(|fd| libc::pollfd {
@@ -502,10 +1192,13 @@ mod linux {
             }
             loop {
                 match rx.try_recv() {
-                    Ok(sample) => state.update(sample),
+                    Ok((sample, taken)) => state.update_at(sample, taken),
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                 }
+            }
+            if let Some(cancel) = state.expire(&mut token) {
+                enqueue(&commands, cancel)?;
             }
             if state.needs_stop(monotonic()?) {
                 if let Ok((_, Some(stop))) =
@@ -530,7 +1223,21 @@ mod linux {
                             }
                             Err(error) => json!({"error":error}),
                         };
-                        if writeln!(stream, "{reply}").is_err() && r["op"] == "remote" {
+                        if writeln!(stream, "{reply}").is_err()
+                            && reply.get("data").is_some()
+                            && matches!(
+                                r["op"].as_str(),
+                                Some(
+                                    "remote"
+                                        | "untorque"
+                                        | "calibrate"
+                                        | "full"
+                                        | "qa"
+                                        | "qaSection"
+                                        | "maintenancePulse"
+                                )
+                            )
+                        {
                             // An abandoned start must not leave a robot armed.
                             if let Ok((_, Some(stop))) =
                                 state.request(&json!({"op":"disarm"}), 0., 0, &mut token)
@@ -545,7 +1252,19 @@ mod linux {
                 let mut buf = [0; 128];
                 if let Ok((n, peer)) = udp.recv_from(&mut buf) {
                     let now = monotonic()?;
-                    if let Some(reply) = discovery_reply_with_actions(
+                    if let Some(request) = buf[..n].strip_prefix(b"SOURCCEY_SHOW_PAIR_CODE_V1 ") {
+                        if let Ok(nonce) = std::str::from_utf8(request) {
+                            if state.can_prompt(now)
+                                && super::pairing::allowed(peer.ip())
+                                && prompts.consume(peer.ip(), nonce, Instant::now())
+                            {
+                                state.prompt =
+                                    Some((token(), Instant::now() + Duration::from_secs(5)));
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(mut reply) = discovery_reply_with_actions(
                         &buf[..n],
                         &id,
                         env!("CARGO_PKG_VERSION"),
@@ -554,6 +1273,15 @@ mod linux {
                         state.enabled(now)
                             && std::env::var("SOURCCEY_NATIVE_LAN_CONTROL").as_deref() == Ok("1"),
                     ) {
+                        if state.can_prompt(now) && super::pairing::allowed(peer.ip()) {
+                            let mut discovery: Value = serde_json::from_slice(&reply)?;
+                            discovery["pair_prompt_token"] =
+                                json!(prompts.offer(peer.ip(), token(), Instant::now()));
+                            let candidate = serde_json::to_vec(&discovery)?;
+                            if candidate.len() <= 1400 {
+                                reply = candidate;
+                            }
+                        }
                         let _ = udp.send_to(&reply, peer);
                     }
                 }

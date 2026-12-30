@@ -2,8 +2,8 @@
 
 Use 64-bit Raspberry Pi OS Bookworm or Trixie. Run setup from a trusted
 Sourccey Kiosk checkout as the normal robot login with sudo access. Use the
-same account as the previous kiosk to retain its LeRobot calibration and
-production/staging pairing files under `~/.cache/huggingface/lerobot`.
+same account to retain identity and copy existing calibration and pairing
+JSON into the native profile. See [migration](robot-runtime.md).
 Keep the original SD card or an image for the first hardware trial. Stop the
 old host, manual drive and desktop autostart before switching. Run
 `python3 setup/setup.py --preflight` before building or installing; it lists
@@ -23,34 +23,26 @@ sudo python3 setup/setup.py
 
 Setup uses the current release tag or the nearest tag along the first-parent
 history, including release candidates. It verifies the signed package and
-uses its compiled touchscreen app and pinned runtime. The checkout can apply
+uses its compiled touchscreen app and bundled runtime. The checkout can apply
 hardware fixes to older releases. New UI features need a package built with
 those features. If the clone has no tags, use `--tag` with a published version.
 
-Full setup attempts to enable I²C immediately, checks the Pi IMU drivers and
-maps both audio directions when it detects one matching USB adapter. It enables
-permitted audio preferences on first use and keeps existing choices. It only
-programs a recognized factory gauge for the standard GoldenMate pack. Check the
-final message for any unverified battery. If the I²C bus is still unavailable,
-reboot, park the robot, stop `sourccey-host.service` and repeat full setup.
-An existing learned gauge is preserved. Use `--skip-battery` for other packs.
+Use a release that includes the native host or build this branch explicitly.
+Full setup checks I2C, reads the GoldenMate gauge and maps recognized audio
+devices. It does not flash the gauge. Reboot after boot configuration changes.
 
 ## Development build on a test Pi
 
 Install Node 24, Bun 1.4.5 and Rust/Cargo 1.100 with rustup on the **ARM64**
-test Pi. Ensure they are on the login user's PATH. Then run
+test Pi. Ensure they are on the login user's PATH. From a trusted checkout of the native branch, run
 
 ```sh
-git clone https://github.com/vulcan-forge/sourccey-kiosk.git
-cd sourccey-kiosk
-uv run setup/setup.py --build
+cd ~/sourccey-kiosk
+python3 setup/setup.py --build
 ```
 
-If the Pi has no uv yet, run `python3 setup/setup.py --build` instead. Both entry
-points use uv to create the Python 3.12 robot environment, install the pinned
-CPU dependencies and check compatibility. Setup reuses an available uv
-(0.8.4 or newer) or downloads a checksum-verified ARM64 executable for the
-kiosk account. The service runs the prepared interpreter directly at boot.
+The kiosk build compiles the locked Rust service with relay support before
+bundling the touchscreen. The host has no Python environment to provision.
 
 This builds the fullscreen package with locked Bun and Rust dependencies,
 retains caches and uses a local development signing key under
@@ -74,7 +66,7 @@ python3 setup/setup.py --bundle ~/release --public-key ~/update-public.pem
 A missing or mismatched release fails without building. For a checkout-free
 download install, copy trusted `setup/setup.py`, `deploy/provision.py`,
 `deploy/updater.py`, `deploy/progress.py`, `deploy/runtime_setup.py`, `deploy/hardware_setup.py` and `deploy/battery_setup.py` with the same relative paths and specify the tag or latest.
-The signed package supplies its matching runtime installer and revision pins.
+The signed package supplies its matching runtime installer and runtime metadata.
 
 Setup starts the robot host with motor actions disabled on full installs.
 It restarts LightDM automatically from a console or SSH when no desktop is in use.
@@ -84,17 +76,10 @@ Reboot before testing hardware if setup changed Pi boot settings. Existing SSH
 sessions and systemd user managers may retain old groups until a full logout
 and login or reboot.
 
-Full provisioning needs internet for OS and
-Python dependencies, including CPU PyTorch. Some Python hardware dependencies
-may compile. The release path avoids compiling Tauri and Next on the Pi.
-Use `--ui-only` to skip runtime setup. On a prepared image with OS dependencies
-already installed or cached, `--bundle DIR --offline` keeps the existing runtime.
-For a normal stable update, open **Software updates** and choose **Install and
-restart kiosk**. Finish driving, QA or calibration first. The kiosk pauses
-active observations, restores them with actions off and checks hardware.
-An app update leaves the active Python environment unchanged.
-To upgrade that environment deliberately, rerun full setup for the desired
-release with all sessions stopped.
+Provisioning needs OS libraries including libzmq5. A matching prebuilt
+release avoids compiling Rust or Next on the Pi. Use full setup to migrate
+the previous host. Once on the native branch, use **Software updates** to
+install matching signed versions. Finish driving, QA and calibration first.
 
 ## What provisioning changes
 
@@ -104,10 +89,9 @@ release with all sessions stopped.
 - Installs production USB port aliases, enables I²C/SPI in the Pi boot
   configuration, and adds the login to available robot device groups. Keep the
   production wiring layout. Resolve conflicting aliases before proceeding.
-- Installs the pinned Vulcan LeRobot and Sourccey robot profile into a reusable
-  per-user Python 3.12 environment. The signed package contains the source
-  revisions and ARM64 CPU constraints. The installed supervisor lives in
-  `/opt/sourccey-host`. Its systemd service runs as the kiosk account.
+- Installs the signed package's native executable in `/opt/sourccey-host`.
+  The systemd unit runs it as the kiosk account. Keep the Pi on an isolated
+  network. The default installed unit allows LAN observations.
 - Preserves NetworkManager profiles. Changing the account password requires
   the current password. A new kiosk may show a reminder even if the previous
   desktop changed it. Production is the default cloud environment. Select
@@ -118,23 +102,9 @@ release with all sessions stopped.
   without replacing existing device choices. Speaker and microphone software
   switches default to on when the profile permits them. Pair with a code from the matching Vulcan app; see
   [connection and migration details](robot-runtime.md#vulcan-app-connection).
-- Full setup commissions the standard GoldenMate 12.8 V 10 Ah 4S LiFePO4
-  battery before starting the host. Use `--skip-battery` for a different pack.
-  Keep power connected throughout setup. The installer only programs the
-  BQ34Z100 (0x0100) running firmware 0x0201 with factory chemistry 0x0107
-  and Update Status 0x00 or 0x04. It checks the data image checksum,
-  runs a dry run, writes data flash only and verifies 0x4203 and 0x06.
-  Learned and unfamiliar profiles are preserved. If I2C is unavailable,
-  enable it and repeat full setup after reboot with the host stopped.
-  UI updates, rollbacks and runtime repairs never commission the gauge.
-  Verify pack voltage and current direction before relying on charge estimates.
-  The kiosk marks the gauge red at 90% estimated error or higher, on invalid
-  telemetry or when the battery reports a different chemistry.
-- Full setup tests the Pi IMU driver imports in the host Python environment,
-  including on previously installed releases. If the probe fails, setup installs
-  the pinned gpiod dependency and retries. Runtime repair in this release
-  includes the same test. Confirm actual sensor readings under Home > Hardware
-  connections > IMU after the observation host starts.
+- Checks the GoldenMate battery gauge without writing to it. Use
+  `--skip-battery` for other packs. See [battery checks](battery.md).
+- Verify actual IMU samples in hardware connections after startup.
 - With one USB audio adapter matching 0c76:1203, setup maps capture, playback and the
   Speaker mixer to its ALSA card name. It preserves customized profiles.
   Setup preserves existing audio switch choices. Enabling a switch alone never
@@ -156,8 +126,7 @@ systemctl --user status sourccey-kiosk
 
 The doctor checks service status, network manager, device paths, battery and
 the local protocol without requesting movement. Allow a few seconds for the
-first battery sample. Check Settings → Service logs for errors. The runtime
-log is also available at `/var/log/sourccey-host/runtime.log`.
+first battery sample. Use `journalctl -u sourccey-host -b` for host diagnostics.
 
 1. Boot without internet. Check the touchscreen, Wi-Fi, Ethernet, hotspot,
    password keyboard, temperature and battery. Test registration separately.
@@ -176,40 +145,9 @@ log is also available at `/var/log/sourccey-host/runtime.log`.
 5. Measure [physical boot and readiness](performance.md), then test a signed
    upgrade and rollback on a spare image before customer deployment.
 
-The system service starts observations in the background after a short delay;
-motor devices remain closed until control is explicitly enabled. Tap **Calibrate** once with the arms supported in the illustrated pose to start
-standard calibration. Advanced calibration and QA still require explicit
-confirmation before seeking mechanical limits and replacing saved ranges.
-The supervisor checks that actions are off and no controller owns the robot.
-It waits for the observation process to exit and for a fresh screen heartbeat
-before starting the job.
-The supervisor serializes hardware jobs and samples battery
-while idle. Hardware sessions run the pinned package's shared `sourccey-host` entry point.
-The kiosk contains no device/control loop or WebSocket implementation. Viewing
-opens cameras without motor initialization. Enabling actions adds motor control
-and touchscreen driving to that same observation host. Standalone local mode
-remains available for diagnostics without cameras. Both paths disable the added
-robot-side startup ramp. Touchscreen drive reuses the
-desktop's keyboard mapper: it starts at the requested speed from rest and keeps
-the existing forward/backward and strafe slew while moving. Direction changes
-preserve both axes' smoothing state. Release and command expiry still stop the
-hardware immediately; idle ticks let the mapper settle without sending motion.
-Rotation retains the desktop mapping, which does not apply that translation slew.
-This uses commanded output, not measured wheel speed.
-The runtime revision supplies this behavior; rerun full setup to install it.
-An ordinary UI update or rollback leaves the Python runtime unchanged.
-
-Wheel behavior was compared with desktop revision `63f0648` (December 3, 2026),
-whose LeRobot pin selected Sourccey `0.2.4.dev12`. The keyboard mapping, X/Y slew,
-mecanum conversion and motor driver match that runtime baseline. Protocol,
-session expiry and hardware ownership retain the current kiosk safeguards.
-With the pinned robot packages installed in the active Python environment, run
-`python -m unittest discover -s tests/runtime -v` to check rapid direction changes,
-all three speed levels and immediate release through the real desktop mapper.
-
-The touchscreen stop and software timeouts depend on responsive software and
-hardware. Keep physical stop access during commissioning. UI rollback restores
-only the kiosk package. Restore the saved image for a full migration rollback.
+The Rust service starts with actions off and reads available sensors and
+calibrated joint feedback. A native maintenance job owns the motor interfaces
+exclusively. Sensor workers keep running. See [the bench procedure](../robot/README.md).
 
 ## Computer setup integration
 
@@ -242,13 +180,9 @@ computer-setup repo does not specify one.
 
 The Robot page uses one green **Start Robot** / red **Stop Robot**
 button with a Logs dropdown below, closed by default. Touchscreen arrows and lift controls in the separate
-Controls section below the logs share the observation host with workstation
-control. Stopping actions keeps observations running. Standalone local mode
-leaves cameras unopened; use the supervised observation host to
-verify frames from all five cameras and fresh LiDAR telemetry. The setup does
-not run the old repo's development environment installers or recreate its
-6 GB swap file. Use `--ui-only` for an ordinary kiosk reinstall that should
-skip hardware preparation and runtime installation.
+Controls section share the same hardware owner as workstation control.
+Stopping actions keeps observations running. Verify five distinct camera
+feeds and fresh LiDAR telemetry before testing motion.
 
 ## Install, update and restore from one entry point
 
@@ -265,11 +199,11 @@ obtains the maintenance permit and holds the hardware lock during installation.
 Replace example tags with your published versions.
 
 ```sh
-uv run setup/setup.py --update --tag v0.2.0
-uv run setup/setup.py --update --latest-stable
-uv run setup/setup.py --previous
-uv run setup/setup.py --previous --tag v0.1.0
-uv run setup/setup.py --previous --bundle /srv/releases/v0.1.0 --offline
+python3 setup/setup.py --update --tag v0.2.0
+python3 setup/setup.py --update --latest-stable
+python3 setup/setup.py --previous
+python3 setup/setup.py --previous --tag v0.1.0
+python3 setup/setup.py --previous --bundle /srv/releases/v0.1.0 --offline
 ```
 
 `--previous` restores the previous verified build saved on the Pi without a
@@ -279,7 +213,7 @@ The current release is saved before changing versions, so it remains available
 if you want to switch back. A failed loaded-page check automatically attempts
 to restore the installed package. An interrupted double failure leaves recovery
 material for the procedure in the release guide. Restoring the UI does not
-restore older Python dependencies or firmware.
+restore battery firmware. Verify the running native host version after recovery.
 
 ## DigitalOcean release folders
 
@@ -316,7 +250,7 @@ For initial installation from the server, supply the HTTPS folder and trusted
 public key. The folder address is saved for future background checks.
 
 ```sh
-uv run setup/setup.py --tag v0.2.0 --public-key ~/update-public.pem \
+python3 setup/setup.py --tag v0.2.0 --public-key ~/update-public.pem \
   --release-base-url https://sourccey.nyc3.digitaloceanspaces.com/updater/sourccey-kiosk
 ```
 
@@ -414,34 +348,7 @@ The illustrations use Sourccey v1.1 Fusion URDF meshes and are visual guides onl
 The amber indicator flags missing or incomplete calibration files, or an arm
 that is unavailable during active control.
 
-- **Calibrate** sets arm references from the pose and applies the packaged
-  ranges while preserving lift limits. After completion, use **Calibrate** again
-  to repeat or expand **Saved calibration values** to inspect the last saved arm files.
-- **Advanced** physically seeks limits on the lift and both arms and overwrites
-  stored ranges. After the lift, the left arm starts first and the right arm
-  follows three seconds later. Reserve this procedure for trained operators.
-- **Settings → QA** is a supervised bench test. Use a secure stand with all wheels
-  clear, allow full travel, support the arms against drops, and keep everyone
-  outside the motion area. Keep a physical power cutoff within reach.
-  Review the [OSHA guidance on robot testing and safeguarding](https://www.osha.gov/otm/section-4-safety-hazards/chapter-4)
-  when planning the test area.
-
-QA checks the IMU before motion, runs standard calibration, then a full reset.
-It compares both arms with the starting pose using raw encoder positions and
-offsets. A discrepancy over 45 ticks stops QA. Otherwise standard calibration
-runs again automatically, replacing the measured arm ranges with packaged
-ranges. QA then tests all twelve joints, both lift directions, and the six
-wheel commands W/S, A/D and Z/X at the lowest drive setting. Verify wheel
-rotation visually because the base has no encoder feedback.
-
-The screen shows a stage history, IMU readings, battery voltage, audio device
-availability, a front LiDAR scan and live previews of all five cameras. Only
-the active QA screen receives previews. The service does not store frames.
-Use Settings → Audio for the optional microphone and speaker tests.
-
-Stay on the screen and supervise motion. **Stop now** interrupts the job.
-Losing the screen heartbeat also requests a stop. Software cancellation depends
-on the driver responding. An interrupted job may leave partially written ranges.
-Verify calibration before enabling motion. When the job releases the hardware,
-the supervisor restores previously running observations with actions off.
-A previously idle robot stays idle.
+See the [native bench procedure](../robot/README.md#full-branch-install-and-factory-qa)
+for gates, test order, saved values and recovery. Sensor sections work with
+motion disabled. Full QA requires a secured fixture and an operator.
+Use Settings > Audio to test the microphone and speakers separately.

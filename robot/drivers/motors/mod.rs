@@ -155,7 +155,7 @@ impl Arm {
         }
         Ok(result)
     }
-    fn raw(&mut self) -> io::Result<[u16; 6]> {
+    pub(crate) fn raw(&mut self) -> io::Result<[u16; 6]> {
         let values = self.read_all::<2>(56)?.map(u16::from_le_bytes);
         if values.iter().any(|x| *x > 4095) {
             return Err(invalid("invalid servo position"));
@@ -171,6 +171,44 @@ impl Arm {
             out[i] = c.position(i, value)?;
         }
         Ok(out)
+    }
+    pub(crate) fn current(&mut self, index: usize) -> io::Result<u16> {
+        let raw = u16::from_le_bytes(self.read_all::<2>(69)?[index]);
+        if raw == u16::MAX {
+            return Err(invalid("invalid servo current"));
+        }
+        Ok(raw & 0x7fff)
+    }
+    pub(crate) fn step(&mut self, index: usize, goal: u16) -> io::Result<()> {
+        let Some(c) = &self.enabled else {
+            return Err(invalid("arm disabled"));
+        };
+        let m = c.motors[index];
+        if goal < m.range_min || goal > m.range_max || self.raw()?[index].abs_diff(goal) > 110 {
+            return Err(invalid("invalid calibration step"));
+        }
+        let mut targets = [None; 6];
+        targets[index] = Some(goal);
+        self.goals(targets)
+    }
+    pub(crate) fn envelope(&mut self) -> io::Result<[(u16, u16, i16); 6]> {
+        self.probe()?;
+        let regs = self.read_all::<24>(9)?;
+        let mut result = [(0, 0, 0); 6];
+        for (i, b) in regs.iter().enumerate() {
+            let low = u16::from_le_bytes([b[0], b[1]]);
+            let high = u16::from_le_bytes([b[2], b[3]]);
+            let offset = u16::from_le_bytes([b[22], b[23]]);
+            if low >= high || high > 4095 || offset > 4095 {
+                return Err(invalid("invalid servo limits"));
+            }
+            result[i] = (
+                low,
+                high,
+                (offset & 2047) as i16 * if offset & 2048 != 0 { -1 } else { 1 },
+            );
+        }
+        Ok(result)
     }
     fn goals(&mut self, values: [Option<u16>; 6]) -> io::Result<()> {
         let mut args = [0; 20];
@@ -230,8 +268,9 @@ impl Arm {
                 5 => (500, 400),
                 _ => (1500, 1500),
             };
-            if word(9) != m.range_min
-                || word(11) != m.range_max
+            if word(9) > m.range_min
+                || word(11) < m.range_max
+                || word(11) > 4095
                 || word(31) != offset
                 || bytes[33 - 9] != 0
                 || !(1..=torque).contains(&word(16))
@@ -249,7 +288,10 @@ impl Arm {
         if self.read_all::<2>(42)?.map(u16::from_le_bytes) != now {
             return Err(invalid("hold goals not confirmed"));
         }
-        self.set_torque(true)?;
+        if let Err(e) = self.set_torque(true) {
+            let _ = self.set_torque(false);
+            return Err(e);
+        }
         self.enabled = Some(c.clone());
         Ok(())
     }

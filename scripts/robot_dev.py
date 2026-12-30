@@ -55,11 +55,18 @@ def host_status():
 def compatible(state, pins):
     if state.get("protocol") != 1:
         raise DevError("The installed host uses an unsupported kiosk protocol.")
-    expected = pins["lerobot-robot-sourccey"]
-    actual = state.get("runtime", {}).get("commit")
-    if actual != expected:
+    expected = pins.get("version")
+    runtime = state.get("runtime", {})
+    actual = runtime.get("version")
+    if (
+        pins.get("implementation") != "native"
+        or pins.get("protocol_version") != 3
+        or runtime.get("implementation") != "native"
+        or not expected
+        or actual != expected
+    ):
         raise DevError(
-            f"Runtime mismatch: checkout requires {expected[:12]}, host reports {str(actual)[:12]}. "
+            f"Runtime mismatch: checkout requires {expected}, host reports {str(actual)[:12]}. "
             "Use compatible UI source or explicitly commission a runtime upgrade. Dev mode never upgrades it."
         )
 
@@ -75,7 +82,7 @@ def preflight():
     pins = json.loads((ROOT / "deploy/robot/runtime.json").read_text())
     installed = json.loads(INSTALLED_PINS.read_text())
     if installed != pins:
-        raise DevError("The checkout's runtime pins differ from the installed release. Use compatible UI source.")
+        raise DevError("The checkout's runtime specifications differ from the installed release. Use compatible UI source.")
     compatible(host_status(), pins)
     masked = systemctl("is-enabled", INSTALLED, check=False).stdout.strip()
     if masked in ("masked", "masked-runtime"):

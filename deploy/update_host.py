@@ -30,6 +30,7 @@ def observing(state):
         and sample.get("pid")
         and control.get("actions_enabled") is False
         and control.get("owner") is None
+        and not control.get("drivers")
     )
 
 
@@ -66,7 +67,9 @@ def status():
 
 
 class UpdateHost:
-    def __init__(self):
+    def __init__(self, runner):
+        self.runner = runner
+        self.native = False
         self.paused = False
         self.epoch = None
 
@@ -90,6 +93,32 @@ class UpdateHost:
             # current observation session alone if any other owner is present.
             if any(pid != str(state["sample"]["pid"]) for pid, _ in controllers):
                 raise HostBusy("Stop the separate robot controller before updating.")
+            if (state.get("runtime") or {}).get("implementation") == "native":
+                # Unlike the old child process, the Rust supervisor owns the
+                # hardware lock for its entire lifetime. Fence control first.
+                pid = str(state["sample"]["pid"])
+                if (
+                    controllers != [(pid, "sourccey-host")]
+                    or self.runner(
+                        [
+                            "systemctl",
+                            "show",
+                            "--property=MainPID",
+                            "--value",
+                            "sourccey-host.service",
+                        ]
+                    ).stdout.strip()
+                    != pid
+                ):
+                    raise HostBusy(
+                        "The native service identity changed. Retry when idle."
+                    )
+                ack = request("pause_update", epoch=state["epoch"])
+                if ack.get("paused") is not True:
+                    raise HostBusy("The robot did not confirm its update pause.")
+                self.native = self.paused = True
+                self.runner(["systemctl", "stop", "sourccey-host.service"])
+                return
             # The supervisor rejects this stop if ownership changed since status.
             request("stop", epoch=state["epoch"])
             self.paused = True
@@ -118,6 +147,36 @@ class UpdateHost:
             ) from exc
 
     def restore(self):
+        if self.native:
+            # Start only the fixed unit after the caller releases the lock.
+            # No action enable, leases or input are restored across restart.
+            self.runner(["systemctl", "start", "sourccey-host.service"])
+            deadline = time.monotonic() + 45
+            warning = "Could not verify the restarted native host. Check service logs."
+            while time.monotonic() < deadline:
+                try:
+                    state = status()
+                    if observing(state):
+                        missing = missing_hardware(state["sample"])
+                        if not missing:
+                            return ""
+                        warning = "No fresh reading from " + ", ".join(missing) + "."
+                    elif state["mode"] != "observe" or state.get("stopping"):
+                        return "Robot state changed. Check the new session."
+                except (
+                    OSError,
+                    ControlError,
+                    KeyError,
+                    TypeError,
+                    ValueError,
+                    AttributeError,
+                ):
+                    pass  # systemd start may return before the socket exists.
+                time.sleep(1)
+            return warning
+        return self.restore_legacy()
+
+    def restore_legacy(self):
         """Return a warning on failure. A hardware fault must not roll back the UI."""
         try:
             state = status()

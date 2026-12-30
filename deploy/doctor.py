@@ -19,7 +19,7 @@ def main():
             failed.append(name)
 
     conflicts = active_control_processes()
-    check("Control processes stopped for commissioning", not conflicts, str(conflicts))
+
 
     for name, args in [
         ("Architecture", ["dpkg", "--print-architecture"]),
@@ -80,10 +80,24 @@ def main():
             runtime = state.get("runtime", {})
             check(
                 "Running host revision",
-                runtime.get("commit") == pins["lerobot-robot-sourccey"],
+                runtime.get("implementation") == pins.get("implementation") == "native"
+                and pins.get("protocol_version") == 3
+                and bool(runtime.get("version"))
+                and runtime["version"] == pins.get("version"),
                 str(runtime),
             )
             sample = state["sample"]
+            control = sample.get("control") or {}
+            check(
+                "Observation service disarmed and exclusive",
+                state.get("mode") == "observe"
+                and not state.get("stopping")
+                and control.get("actions_enabled") is False
+                and not control.get("owner")
+                and not control.get("drivers")
+                and conflicts == [(str(sample.get("pid")), "sourccey-host")],
+                str(conflicts),
+            )
             battery = sample.get("battery") or {}
             voltage = battery.get("voltage")
             chem = battery.get("chem_id")
@@ -104,7 +118,7 @@ def main():
                 check(
                     "IMU",
                     sample["imu"] is True,
-                    "Host telemetry requires the Pi gpiod driver and I2C.",
+                    "Check the IMU identity and I2C wiring.",
                 )
     except (OSError, ValueError, KeyError) as exc:
         check("Host socket", False, str(exc))

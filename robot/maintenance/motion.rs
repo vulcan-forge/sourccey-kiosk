@@ -1,0 +1,463 @@
+use super::{checkpoint, wait, Report};
+use crate::{
+    calibration::{profile::Profile, ArmCalibration, LiftCalibration, Side, JOINTS},
+    drivers::motors::{Arm, Base, LiftSensor},
+};
+use serde_json::json;
+use std::{
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+const SIDES: [Side; 2] = [Side::Left, Side::Right];
+fn name(side: Side) -> &'static str {
+    if side == Side::Left {
+        "left"
+    } else {
+        "right"
+    }
+}
+
+pub fn release(report: &mut Report<'_>) -> io::Result<()> {
+    let mut result = Ok(());
+    for side in SIDES {
+        report(json!({"stage":format!("Releasing {} arm",name(side))}))?;
+        result = result.and(Arm::open(side).and_then(|mut a| a.release()));
+    }
+    result
+}
+
+fn powered<T>(
+    arm: &mut Arm,
+    profile: &ArmCalibration,
+    report: &mut Report<'_>,
+    run: impl FnOnce(&mut Arm, &mut Report<'_>) -> io::Result<T>,
+) -> io::Result<T> {
+    checkpoint(report)?;
+    arm.enable(profile)?;
+    let result = run(arm, report);
+    // Neither cancellation nor a failed sample may skip cleanup.
+    let hold = arm.hold();
+    arm.release()?;
+    hold?;
+    result
+}
+
+fn next_step(from: u16, to: u16) -> u16 {
+    if from < to {
+        to.min(from.saturating_add(50))
+    } else {
+        to.max(from.saturating_sub(50))
+    }
+}
+fn check_feedback(
+    actual: u16,
+    after: u16,
+    to: u16,
+    current: u16,
+    threshold: u16,
+    stalled: &mut u8,
+) -> io::Result<bool> {
+    if after.abs_diff(actual) > 110 || after.abs_diff(to) > actual.abs_diff(to) + 12 {
+        return Err(io::Error::other("Unexpected encoder travel"));
+    }
+    if current > threshold {
+        return Ok(true);
+    }
+    *stalled = if after.abs_diff(actual) < 3 {
+        *stalled + 1
+    } else {
+        0
+    };
+    if *stalled >= 3 {
+        return Err(io::Error::other("No encoder progress"));
+    }
+    Ok(false)
+}
+fn traverse(
+    arm: &mut Arm,
+    i: usize,
+    to: u16,
+    search: bool,
+    report: &mut Report<'_>,
+) -> io::Result<u16> {
+    let mut actual = arm.raw()?[i];
+    let started = Instant::now();
+    let mut stalled = 0;
+    let threshold = if i == 1 { 375 } else { 75 };
+    while actual.abs_diff(to) > 8 {
+        checkpoint(report)?;
+        if started.elapsed() > Duration::from_secs(12) {
+            return Err(io::Error::other("Joint travel timed out"));
+        }
+        let goal = next_step(actual, to);
+        arm.step(i, goal)?;
+        wait(report, 100)?;
+        let after = arm.raw()?[i];
+        let current = arm.current(i)?;
+        if check_feedback(actual, after, to, current, threshold, &mut stalled)? {
+            arm.hold()?;
+            if search {
+                return Ok(after);
+            }
+            return Err(io::Error::other("Excess current on return"));
+        }
+        actual = after;
+    }
+    Ok(actual)
+}
+fn return_verified(origin: [u16; 6], feedback: [u16; 6]) -> io::Result<()> {
+    if origin
+        .into_iter()
+        .zip(feedback)
+        .any(|(a, b)| a.abs_diff(b) > 45)
+    {
+        return Err(io::Error::other("Arm did not return to fixture"));
+    }
+    Ok(())
+}
+fn calibrate_arm(
+    side: Side,
+    full: bool,
+    report: &mut Report<'_>,
+) -> io::Result<(ArmCalibration, [u16; 6])> {
+    let label = name(side);
+    report(json!({"stage":format!("Checking {label} fixture")}))?;
+    let mut arm = Arm::open(side)?;
+    let envelope = arm.envelope()?;
+    checkpoint(report)?;
+    arm.release()?;
+    wait(report, 120)?;
+    let start = arm.raw()?;
+    wait(report, 70)?;
+    if start
+        .into_iter()
+        .zip(arm.raw()?)
+        .any(|(a, b)| a.abs_diff(b) > 8)
+    {
+        return Err(io::Error::other(
+            "Support arm in a stable fixture before calibration",
+        ));
+    }
+    let mut cal = ArmCalibration::from_fixture(side, start, envelope)?;
+    if full {
+        let original = cal.clone();
+        powered(&mut arm, &original, report, |a, r| {
+            for (index, m) in cal.motors.iter_mut().enumerate() {
+                let home = start[index];
+                let mut lo = home;
+                let mut hi = home;
+                let positive_first = side == Side::Left;
+                for positive in [positive_first, !positive_first] {
+                    let end = if positive { m.range_max } else { m.range_min };
+                    if home.abs_diff(end) < 40 {
+                        continue;
+                    }
+                    r(
+                        json!({"stage":format!("{label} {} limit",JOINTS[index]),"detail":if positive{"Increasing"}else{"Decreasing"}}),
+                    )?;
+                    let measured = traverse(a, index, end, true, r)?;
+                    if measured.abs_diff(home) * 10 < end.abs_diff(home) * 8 {
+                        return Err(io::Error::other(
+                            "Unexpected early stop. Check fixture and obstructions.",
+                        ));
+                    }
+                    if positive {
+                        hi = measured.min(end)
+                    } else {
+                        lo = measured.max(end)
+                    }
+                    traverse(a, index, home, false, r)?;
+                    wait(r, 100)?;
+                    return_verified(start, a.raw()?)?;
+                }
+                if hi <= lo {
+                    return Err(io::Error::other("Unverified joint span"));
+                }
+                m.range_min = lo;
+                m.range_max = hi;
+            }
+            return_verified(start, a.raw()?)
+        })?;
+    }
+    return_verified(start, arm.raw()?)?;
+    arm.feedback(&cal)?;
+    Ok((cal, start))
+}
+
+#[derive(Default)]
+struct Stable {
+    anchor: Option<(u16, Duration)>,
+}
+impl Stable {
+    fn endpoint(&mut self, raw: u16, elapsed: Duration) -> bool {
+        if elapsed < Duration::from_secs(1) {
+            return false;
+        }
+        match self.anchor {
+            Some((v, since)) if v.abs_diff(raw) <= 2 => {
+                elapsed.saturating_sub(since) >= Duration::from_secs(3)
+            }
+            _ => {
+                self.anchor = Some((raw, elapsed));
+                false
+            }
+        }
+    }
+}
+fn seek(
+    base: &mut Base,
+    sensor: &mut LiftSensor,
+    up: bool,
+    report: &mut Report<'_>,
+) -> io::Result<u16> {
+    let mut stable = Stable::default();
+    let start = Instant::now();
+    let mut previous = sensor.adc()?;
+    let result = (|| loop {
+        checkpoint(report)?;
+        let t = start.elapsed();
+        if t >= Duration::from_secs(60) {
+            return Err(io::Error::other("Lift limit timeout"));
+        }
+        let reading = sensor.adc()?;
+        if reading.abs_diff(previous) > 64 {
+            return Err(io::Error::other("Unstable lift sensor"));
+        }
+        previous = reading;
+        if stable.endpoint(reading, t) {
+            return Ok(reading);
+        }
+        base.seek(up)?;
+        wait(report, 20)?;
+    })();
+    base.stop_lift()?;
+    let endpoint = result?;
+    wait(report, 250)?;
+    if sensor.adc()?.abs_diff(endpoint) > 12 {
+        return Err(io::Error::other("Lift stopped away from measured limit"));
+    }
+    Ok(endpoint)
+}
+fn calibrate_lift(
+    root: &Path,
+    chip: Option<i32>,
+    full: bool,
+    report: &mut Report<'_>,
+) -> io::Result<LiftCalibration> {
+    let mut sensor = LiftSensor::open()?;
+    if !full {
+        let cal = Profile::previous_lift(root)?;
+        sensor.read(&cal)?;
+        return Ok(cal);
+    }
+    let mut base = outputs(chip)?;
+    report(json!({"stage":"Verifying bottom lift limit"}))?;
+    let bottom = seek(&mut base, &mut sensor, false, report)?;
+    report(json!({"stage":"Verifying top lift limit"}))?;
+    let top = seek(&mut base, &mut sensor, true, report)?;
+    LiftCalibration::from_stops(bottom, top)
+}
+
+pub fn calibrate(
+    root: &Path,
+    chip: Option<i32>,
+    job: &str,
+    report: &mut Report<'_>,
+) -> io::Result<()> {
+    let mut reference = None;
+    let modes: &[bool] = match job {
+        "qa" => &[false, true, false],
+        "full" => &[true],
+        "calibrate" => &[false],
+        _ => return Err(io::Error::other("Unknown calibration")),
+    };
+    let mut result: Option<Profile> = None;
+    for (n, &full) in modes.iter().enumerate() {
+        report(
+            json!({"stage":format!("Calibration {}/{} · {}",n+1,modes.len(),if full{"Advanced"}else{"Standard"})}),
+        )?;
+        let lift = if n > 0 && !full {
+            // The final fixture pass follows the advanced lift sweep. A
+            // previous generation may have different limits.
+            let measured = &result
+                .as_ref()
+                .ok_or_else(|| io::Error::other("No lift profile"))?
+                .lift;
+            LiftSensor::open()?.read(measured)?;
+            measured.clone()
+        } else {
+            calibrate_lift(root, chip, full, report)?
+        };
+        let (left, l) = calibrate_arm(Side::Left, full, report)?;
+        let (right, r) = calibrate_arm(Side::Right, full, report)?;
+        if let Some((a, b)) = reference {
+            return_verified(a, l)?;
+            return_verified(b, r)?;
+        }
+        reference = Some((l, r));
+        // QA verifies a final standard pose without discarding the measured
+        // travel envelope from the advanced pass.
+        if full || result.is_none() {
+            result = Some(Profile {
+                arms: [left, right],
+                lift,
+            })
+        }
+    }
+    report(json!({"stage":"Committing verified calibration"}))?;
+    result
+        .ok_or_else(|| io::Error::other("No calibration"))?
+        .save(root, &mut || checkpoint(report))
+}
+fn outputs(chip: Option<i32>) -> io::Result<Base> {
+    Base::open(
+        chip.ok_or_else(|| io::Error::other("RP1 GPIO chip must be configured"))?,
+        false,
+    )
+}
+fn arms(profile: &Profile, report: &mut Report<'_>) -> io::Result<()> {
+    for (side, cal) in SIDES.into_iter().zip(&profile.arms) {
+        let mut arm = Arm::open(side)?;
+        powered(&mut arm, cal, report, |a, r| {
+            for (i, joint) in JOINTS.iter().enumerate() {
+                r(json!({"stage":format!("{} arm · {joint}",name(side))}))?;
+                let start = a.feedback(cal)?[i];
+                let target = start
+                    + if start > if i == 5 { 50. } else { 0. } {
+                        -2.8
+                    } else {
+                        2.8
+                    };
+                for dest in [target, start] {
+                    checkpoint(r)?;
+                    let mut goals = [None; 6];
+                    goals[i] = Some(dest);
+                    a.command(cal, goals)?;
+                    let mut reached = false;
+                    for _ in 0..24 {
+                        wait(r, 50)?;
+                        let p = a.feedback(cal)?[i];
+                        if (p - start).abs() > 6. {
+                            return Err(io::Error::other("Unexpected joint travel"));
+                        }
+                        if (dest - p).abs() <= 0.9 {
+                            reached = true;
+                            break;
+                        }
+                    }
+                    if !reached {
+                        return Err(io::Error::other("Joint failed to reach target"));
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+fn lift(profile: &Profile, chip: Option<i32>, report: &mut Report<'_>) -> io::Result<()> {
+    let mut sensor = LiftSensor::open()?;
+    let mut base = outputs(chip)?;
+    let sign = if sensor.read(&profile.lift)? > 0. {
+        -1.
+    } else {
+        1.
+    };
+    for dir in [sign, -sign] {
+        report(json!({"stage":if dir>0.{"Lift up"}else{"Lift down"}}))?;
+        let before = sensor.read(&profile.lift)?;
+        let target = (before + dir * 7.).clamp(-100., 100.);
+        for _ in 0..15 {
+            checkpoint(report)?;
+            let cur = sensor.read(&profile.lift)?;
+            if !(-0.5..=15.).contains(&((cur - before) * dir)) {
+                return Err(io::Error::other("Lift travel outside envelope"));
+            }
+            base.lift(cur, target)?;
+            wait(report, 20)?;
+        }
+        base.stop_lift()?;
+        wait(report, 150)?;
+        if !(0.5..=15.).contains(&((sensor.read(&profile.lift)? - before) * dir)) {
+            return Err(io::Error::other("Lift feedback mismatch"));
+        }
+    }
+    Ok(())
+}
+pub fn qa(
+    section: &str,
+    root: &Path,
+    chip: Option<i32>,
+    report: &mut Report<'_>,
+) -> io::Result<()> {
+    match section {
+        "calibration" => calibrate(root, chip, "qa", report),
+        "arms" => arms(&Profile::read(root)?, report),
+        "lift" => lift(&Profile::read(root)?, chip, report),
+        "wheels" => {
+            let mut base = outputs(chip)?;
+            for (label, x, y, t) in [
+                ("Forward", 1., 0., 0.),
+                ("Backward", -1., 0., 0.),
+                ("Left", 0., 1., 0.),
+                ("Right", 0., -1., 0.),
+                ("Rotate left", 0., 0., 1.),
+                ("Rotate right", 0., 0., -1.),
+            ] {
+                report(
+                    json!({"stage":label,"detail":"Watch wheel rotation. No encoder feedback."}),
+                )?;
+                for _ in 0..9 {
+                    checkpoint(report)?;
+                    base.drive(x * 0.8, y * 0.8, t * 0.8)?;
+                    wait(report, 20)?;
+                }
+                base.stop()?;
+                wait(report, 650)?;
+            }
+            Ok(())
+        }
+        _ => Err(io::Error::other("Unknown motion test")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn feedback_detects_stall_wrong_direction_and_current() {
+        let mut stalled = 0;
+        for _ in 0..2 {
+            assert!(!check_feedback(120, 120, 300, 5, 75, &mut stalled).unwrap());
+        }
+        assert!(check_feedback(120, 121, 300, 5, 75, &mut stalled).is_err());
+        assert!(!check_feedback(120, 165, 300, 10, 75, &mut stalled).unwrap());
+        assert_eq!(stalled, 0);
+        assert!(check_feedback(165, 130, 300, 0, 75, &mut stalled).is_err());
+        assert!(check_feedback(165, 285, 300, 0, 75, &mut stalled).is_err());
+        assert!(check_feedback(165, 170, 300, 76, 75, &mut stalled).unwrap());
+    }
+    #[test]
+    fn limits_require_continuous_stability() {
+        let mut filter = Stable::default();
+        for i in 0..230 {
+            assert!(!filter.endpoint(200 + i, Duration::from_millis(i as u64 * 25)))
+        }
+        assert!(!filter.endpoint(440, Duration::from_secs(6)));
+        assert!(!filter.endpoint(440, Duration::from_millis(8999)));
+        assert!(filter.endpoint(440, Duration::from_secs(9)));
+    }
+    #[test]
+    fn trajectory_is_bounded_and_cannot_wrap() {
+        for i in 0..4096 {
+            for limit in [0, 1000, 4095] {
+                let n = next_step(i, limit);
+                assert!(n.abs_diff(i) <= 50);
+                assert!(n.abs_diff(limit) <= i.abs_diff(limit))
+            }
+        }
+        assert!(return_verified([1000; 6], [1046; 6]).is_err());
+    }
+}

@@ -1,4 +1,3 @@
-import hashlib
 import importlib.util
 import io
 import json
@@ -8,7 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy"))
 import battery_setup as battery
@@ -22,172 +21,178 @@ cli = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cli)
 
 
+class GaugeBus:
+    """Allow only identification queries and temporary page selectors."""
+
+    def __init__(self):
+        self.command = None
+        self.page = None
+        self.index = None
+        self.closed = False
+        self.identity = {0: 1, 1: 0x0100, 2: 0x0201, 8: 0x4203}
+        self.words = {
+            4: 9000,
+            6: 10000,
+            8: 13000,
+            10: 65536 - 2000,
+            12: 2982,
+            14: 0x280,
+            44: 10,
+            60: 10000,
+            104: 9000,
+            106: 10000,
+        }
+        self.status = 6
+        self.corrupt = False
+        self.scale = 1
+
+    def close(self):
+        self.closed = True
+
+    def write_word_data(self, address, reg, value):
+        if (address, reg) != (0x55, 0) or value not in self.identity:
+            raise AssertionError("Unexpected gauge command")
+        self.command = value
+
+    def write_byte_data(self, address, reg, value):
+        if address != 0x55:
+            raise AssertionError("Unexpected address")
+        if reg == 0x3E:
+            self.page = value
+        elif reg == 0x3F:
+            self.index = value
+        elif (reg, value) != (0x61, 0):
+            raise AssertionError("Unexpected persistent write")
+
+    def read_word_data(self, address, reg):
+        if address != 0x55:
+            raise AssertionError("Unexpected address")
+        return self.identity[self.command] if reg == 0 else self.words[reg]
+
+    def read_byte_data(self, address, reg):
+        if address != 0x55:
+            raise AssertionError("Unexpected address")
+        if reg == 0x60:
+            return ((255 - sum(self.block)) & 255) ^ int(self.corrupt)
+        return {2: 90, 3: 2, 0x20: 1, 0x21: self.scale}[reg]
+
+    def read_i2c_block_data(self, address, reg, length):
+        if (address, reg, length) != (0x55, 0x40, 32):
+            raise AssertionError("Invalid data window")
+        self.block = [0x27, 0x10, self.index, self.page, self.status] + [0] * 27
+        return self.block
+
+
 class Commission(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.image = self.root / battery.IMAGE
-        self.image.write_bytes(b"fixture")
-        self.flash = Mock()
-        self.flash.__file__ = str(self.root / "flash.py")
-        golden = Mock(flash_bq34z100=self.flash)
-        modules = patch.dict(sys.modules, {battery.PACKAGE + ".golden": golden})
-        modules.start()
-        self.addCleanup(modules.stop)
-        checksum = patch.object(
-            battery, "IMAGE_SHA256", hashlib.sha256(b"fixture").hexdigest()
-        )
-        checksum.start()
-        self.addCleanup(checksum.stop)
+        self.bus = GaugeBus()
+        self.adapter = Mock()
+        self.adapter.SMBus.return_value = self.bus
+        self.enterContext(patch.dict(sys.modules, {"smbus": self.adapter}))
+        self.enterContext(patch.object(battery.time, "sleep"))
 
-    def test_setup_catches_driver_using_removed_bus_method_without_opening_ports(self):
-        class Bus:
-            def __init__(self):
-                raise AssertionError("Must not open hardware")
+    def test_identified_learned_gauge_read_only(self):
+        self.assertTrue(battery.commission())
+        self.assertTrue(self.bus.closed)
+        self.assertTrue(battery.check_capacities())
+        with redirect_stdout(io.StringIO()) as out:
+            battery.diagnose()
+        self.assertIn('"current_a": -2.0', out.getvalue())
+        self.assertIn('"voltage": 13.0', out.getvalue())
+        self.assertIn("Update Status 0x06", out.getvalue())
 
-            def set_half_turn_homings(self):
-                pass
+    def test_factory_incomplete_and_unknown_chemistry_are_unchanged(self):
+        for chem, status in [*battery.FACTORY, (0x4203, 5), (0x1212, 6)]:
+            self.bus.identity[8] = chem
+            self.bus.status = status
+            self.assertFalse(battery.commission())
 
-            def sync_read(self):
-                pass
+    def test_unsupported_identity_and_sealed_gauges_do_not_select_pages(self):
+        for key, value in [(1, 0), (2, 0), (0, 0x2000)]:
+            with patch.dict(self.bus.identity, {key: value}):
+                self.assertFalse(battery.commission())
+                self.assertIsNone(self.bus.page)
+        self.adapter.SMBus.side_effect = OSError("no gauge")
+        self.assertFalse(battery.commission())
 
-        class LegacyCalibrator:
-            def __init__(self, arm):
-                self.bus = arm.bus
-
-            def default_calibrate(self):
-                return self.bus.set_position_homings({"shoulder_lift": 3800})
-
-        with self.assertRaisesRegex(AttributeError, "set_position_homings"):
-            runtime_setup.check_arm_homing(Bus, LegacyCalibrator)
-
-    def test_setup_rejects_uncentered_shoulder_even_when_homing_succeeds(self):
-        from types import SimpleNamespace
-
-        class Bus:
-            def operation(self, *args, **kwargs):
-                pass
-
-            set_half_turn_homings = sync_read = write = write_calibration = operation
-
-        class Unprotected:
-            def __init__(self, arm):
-                self.bus = arm.bus
-                self.is_right = arm.config.orientation == "right"
-
-            def default_calibrate(self):
-                offset = -296 if self.is_right else 296
-                self.bus.write(
-                    "Homing_Offset", "shoulder_lift", offset, normalize=False
-                )
-                result = {
-                    "shoulder_lift": SimpleNamespace(
-                        homing_offset=offset,
-                        drive_mode=int(not self.is_right),
-                        **self._load_default_calibration()["shoulder_lift"],
-                    )
-                }
-                self.bus.write_calibration(result)
-                return result
-
-        with self.assertRaisesRegex(RuntimeError, "Incompatible Sourccey shoulder"):
-            runtime_setup.check_arm_homing(Bus, Unprotected)
-
-    def test_live_factory_state_is_checked_twice_then_verified(self):
-        identity = dict(device_type="0x0100", fw_version="0x0201", chem_id="0x0107")
-        for status in ("0x00", "0x04"):
-            self.flash.reset_mock()
-            states = [identity, {"value": status}] * 2
-            states += [dict(identity, chem_id="0x4203"), {"value": "0x06"}]
-            with patch.object(battery, "read", side_effect=states) as read:
-                battery.commission()
-                self.assertEqual(read.call_count, 6)
-            calls = self.flash.run_flashstream_file.call_args_list
-            self.assertEqual([c.kwargs["dry_run"] for c in calls], [True, False])
-            self.assertTrue(all(c.kwargs["strict_compare"] for c in calls))
-            self.assertTrue(all(c.kwargs["fs_file"] == self.image for c in calls))
-
-    def test_preserves_learned_unknown_and_unreadable_gauges(self):
-        for state in [(0x4203, 6), (0x0107, 6), (0x4203, 4), (0x0107, 5), (0, 0)]:
-            with patch.object(battery, "gauge_state", return_value=state):
-                battery.commission()
-        for info in [
-            {},
-            {"device_type": "0x0100", "fw_version": "0x0200"},
-            {"device_type": "0x9999"},
-        ]:
-            with patch.object(battery, "read", return_value=info):
-                battery.commission()
-        self.flash.run_flashstream_file.assert_not_called()
-
-    def test_bad_image_or_changed_gauge_never_written(self):
-        with patch.object(battery, "gauge_state", side_effect=[(263, 0), (263, 4)]):
+    def test_corrupt_data_and_non_read_commands_are_refused(self):
+        with battery.reader() as gauge:
             with self.assertRaises(ValueError):
-                battery.commission()
-        self.assertTrue(self.flash.run_flashstream_file.call_args.kwargs["dry_run"])
-        self.image.write_bytes(b"bad")
-        with patch.object(battery, "gauge_state", return_value=(263, 0)):
+                gauge.control(0x41)
             with self.assertRaises(ValueError):
-                battery.commission()
-        self.flash.run_flashstream_file.assert_called_once()
+                gauge.read_df_block(82, 1)
+        self.bus.corrupt = True
+        self.assertFalse(battery.commission())
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            cli.learning.Gauge().snapshot()
 
-    def test_failed_verification_is_fatal_without_retry(self):
-        with patch.object(battery, "gauge_state", return_value=(263, 0)):
-            with self.assertRaises(RuntimeError):
-                battery.commission()
-        self.assertEqual(self.flash.run_flashstream_file.call_count, 2)
+    def test_bench_reader_uses_signed_measurements_and_rechecks_identity(self):
+        gauge = cli.learning.Gauge()
+        data = gauge.snapshot()
+        sample = data["sample"]
+        self.assertEqual(sample["ma"], -2000)
+        self.assertEqual(sample["mv"], 13000)
+        self.assertTrue(sample["fc"] and sample["rest"] and sample["qen"])
+        self.assertEqual(sample["status"], 6)
+        self.assertNotEqual(data["blocks"]["80"], data["blocks"]["80.1"])
+        self.bus.scale = 2
+        with self.assertRaisesRegex(ValueError, "scaling"):
+            gauge.read()
+        self.bus.identity[8] = 0x107
+        with self.assertRaisesRegex(ValueError, "chemistry"):
+            gauge.read()
 
-    def test_uses_installed_interpreter_as_kiosk_login(self):
-        python = "/home/sourccey/.local/share/sourccey/78da7de78b1fb9ab/bin/python"
+    def test_installer_executes_standalone_as_unprivileged_system_python(self):
         with (
             patch.object(Path, "exists", return_value=True),
-            patch.object(
-                Path, "read_text", return_value=f"Environment=KIOSK_PYTHON={python}\n"
-            ),
             patch.object(provision.subprocess, "run") as run,
         ):
             provision.commission_battery("sourccey", Mock())
         self.assertEqual(
             run.call_args.args[0],
-            ["runuser", "-u", "sourccey", "--", python, "-I", "-", "--commission"],
+            [
+                "runuser",
+                "-u",
+                "sourccey",
+                "--",
+                "/usr/bin/python3",
+                "-I",
+                "-",
+                "--commission",
+            ],
         )
         code = compile(run.call_args.kwargs["input"], "battery_setup.py", "exec")
-        gauge = Mock()
-        gauge.read_df_block.side_effect = lambda cls, _: {
-            82: bytes.fromhex("3443001706"),
-            64: bytes.fromhex("00000001"),
-            104: bytes(8),
-        }[cls]
-        bus = Mock()
-        bus.read_byte_data.return_value = 1
-        bus.read_word_data.return_value = 10000
-        adapter = Mock()
-        adapter.SMBus.return_value = MagicMock()
-        adapter.SMBus.return_value.__enter__.return_value = bus
-        with (
-            patch.dict(
-                sys.modules,
-                {
-                    battery.CONFIG: Mock(BQ34Z100R2=Mock(return_value=gauge)),
-                    "smbus2": adapter,
-                },
-            ),
-            patch.object(sys, "argv", run.call_args.args[0][-2:]),
-            patch.object(
-                battery.subprocess,
-                "check_output",
-                side_effect=[
-                    '{"device_type":"0x0100","fw_version":"0x0201","chem_id":"0x4203"}',
-                    '{"value":"0x06"}',
-                ],
-            ) as read,
-        ):
+        with patch.object(sys, "argv", ["-", "--commission"]):
+            exec(code, {"__name__": "__main__"})
+            self.bus.words[6] = 19000
             with self.assertRaises(SystemExit) as warning:
                 exec(code, {"__name__": "__main__"})
             self.assertEqual(warning.exception.code, 21)
-        self.assertEqual(read.call_count, 2)
-        self.flash.run_flashstream_file.assert_not_called()
+            self.bus.corrupt = True
+            with self.assertRaises(SystemExit) as skipped:
+                exec(code, {"__name__": "__main__"})
+            self.assertEqual(skipped.exception.code, 20)
+
+    def test_native_probe_rejects_unsupported_protocol_before_staging(self):
+        (self.root / "robot").mkdir()
+        (self.root / "robot/runtime.json").write_text(
+            json.dumps(
+                dict(implementation="native", protocol_version=2, version="1.0.0")
+            )
+        )
+        with (
+            patch.object(runtime_setup, "HERE", self.root),
+            patch.object(runtime_setup, "account_home", return_value=self.root),
+            patch.object(runtime_setup.subprocess, "run") as run,
+            patch.object(runtime_setup.tempfile, "NamedTemporaryFile") as stage,
+            self.assertRaisesRegex(ValueError, "metadata"),
+        ):
+            runtime_setup.activate_host("kiosk")
+        stage.assert_not_called()
+        run.assert_not_called()
 
     def test_usb_speaker_migrates_only_unmodified_defaults(self):
         path = self.root / "events.json"
@@ -227,13 +232,11 @@ class Commission(unittest.TestCase):
             patch.object(cli.learning, "survey") as survey,
             patch.object(cli.learning, "Gauge") as direct,
             patch.object(cli, "require_stopped") as stopped,
-            patch.object(battery, "reflash") as flash,
         ):
             cli.main(["learn"])
             survey.assert_called_once_with(host, self.root)
             stopped.assert_not_called()
             direct.assert_not_called()
-            flash.assert_not_called()
             with self.assertRaises(ValueError):
                 cli.main(["export"])
             with (
@@ -246,7 +249,7 @@ class Commission(unittest.TestCase):
         lock = self.root / "motion.lock"
         lock.touch()
         unit = self.root / "account.conf"
-        unit.write_text(f"User=kiosk\nEnvironment=KIOSK_PYTHON={sys.executable}\n")
+        unit.write_text("[Service]\nUser=kiosk\n")
         with (
             patch.object(cli, "UNIT", unit),
             patch.object(cli, "LOCK", lock),
@@ -254,7 +257,6 @@ class Commission(unittest.TestCase):
             patch.object(cli.pwd, "getpwuid", return_value=Mock(pw_name="kiosk")),
             patch.object(cli.subprocess, "check_output", return_value="active"),
             patch.object(cli.learning, "Gauge") as direct,
-            patch.object(battery, "reflash") as flash,
         ):
             for argv in (
                 ["learn", "--bench"],
@@ -266,7 +268,6 @@ class Commission(unittest.TestCase):
             with cli.motion_lock(lock), self.assertRaises(cli.UpdateError):
                 cli.main(["learn", "--bench"])
             direct.assert_not_called()
-            flash.assert_not_called()
 
     def test_live_status_does_not_open_gauge(self):
         with (
@@ -291,9 +292,38 @@ class Commission(unittest.TestCase):
             )
             cli.main([])
         gauge.assert_not_called()
+        self.adapter.SMBus.assert_not_called()
         client.sendall.assert_called_once_with(b'{"op":"status"}\n')
         self.assertIn("Unreliable charge estimate", output.getvalue())
         self.assertIn("0x0107", output.getvalue())
+
+    def test_direct_diagnostics_bind_to_the_installed_account_and_require_lock(self):
+        unit = self.root / "account.conf"
+        unit.write_text("[Service]\nUser=kiosk\n")
+        lock = self.root / "motion.lock"
+        with (
+            patch.object(cli, "UNIT", unit),
+            patch.object(cli, "LOCK", lock),
+            patch.object(cli.os, "geteuid", return_value=0) as uid,
+            patch.object(
+                cli.pwd, "getpwuid", return_value=Mock(pw_name="other")
+            ) as user,
+            patch.object(cli.subprocess, "check_output", return_value="inactive"),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            with self.assertRaisesRegex(ValueError, "without sudo"):
+                cli.main(["diagnose"])
+            uid.return_value = 1000
+            with self.assertRaisesRegex(ValueError, "without sudo"):
+                cli.main(["diagnose"])
+            user.return_value.pw_name = "kiosk"
+            with self.assertRaisesRegex(ValueError, "lock unavailable"):
+                cli.main(["diagnose"])
+            self.adapter.SMBus.assert_not_called()
+            lock.touch()
+            cli.main(["diagnose"])
+            self.assertIn("0x4203", output.getvalue())
+            self.assertTrue(self.bus.closed)
 
     def test_capacity_diagnostics_separate_design_and_filtered_estimates(self):
         bus, gauge = Mock(), Mock()
@@ -322,56 +352,18 @@ class Commission(unittest.TestCase):
         self.assertTrue(battery.capacity_warning({"max_capacity_ah": 19.101}))
         self.assertFalse(battery.capacity_warning({"max_capacity_ah": 10.1}))
 
-    def test_reflash_requires_explicit_mode(self):
-        with (
-            patch.object(battery, "reflash") as flash,
-            patch.object(sys, "stderr", io.StringIO()),
-        ):
-            for args in [
-                [],
-                ["--firmware"],
-                ["--confirm"],
-                ["--dry-run", "--confirm-goldenmate"],
-            ]:
+    def test_legacy_reflash_is_disabled_even_with_confirmation(self):
+        with patch.object(sys, "stderr", io.StringIO()) as output:
+            for args in ([], ["--firmware"], ["--confirm-goldenmate"], ["--dry-run"]):
                 with self.assertRaises(SystemExit):
                     cli.main(["reflash", *args])
-        flash.assert_not_called()
+        self.assertIn("flashing is unavailable", output.getvalue())
+        self.adapter.SMBus.assert_not_called()
 
     def test_refuses_active_host(self):
         with patch.object(cli.subprocess, "check_output", return_value="active\n"):
             with self.assertRaisesRegex(ValueError, "Stop the robot host"):
                 cli.require_stopped()
-
-    def test_manual_dry_runs_only_parse_selected_image(self):
-        firmware = self.root / battery.FIRMWARE
-        firmware.write_bytes(b"firmware")
-        with patch.object(
-            battery, "FIRMWARE_SHA256", hashlib.sha256(b"firmware").hexdigest()
-        ):
-            for full in (False, True):
-                self.flash.reset_mock()
-                battery.reflash(battery.LEARNED, firmware=full, dry_run=True)
-                self.flash.run_flashstream_file.assert_called_once_with(
-                    fs_file=firmware if full else self.image,
-                    bus=1,
-                    dry_run=True,
-                    strict_compare=True,
-                )
-
-    def test_manual_firmware_restore_verifies_result(self):
-        firmware = self.root / battery.FIRMWARE
-        firmware.write_bytes(b"firmware")
-        with (
-            patch.object(
-                battery, "FIRMWARE_SHA256", hashlib.sha256(b"firmware").hexdigest()
-            ),
-            patch.object(battery, "gauge_state", return_value=battery.LEARNED) as state,
-        ):
-            battery.reflash(battery.LEARNED, firmware=True)
-        self.assertEqual(state.call_count, 2)
-        calls = self.flash.run_flashstream_file.call_args_list
-        self.assertEqual([c.kwargs["dry_run"] for c in calls], [True, False])
-        self.assertTrue(all(c.kwargs["fs_file"] == firmware for c in calls))
 
     def test_audio_mapping_uses_unique_matching_adapter(self):
         path = self.root / "events.json"
@@ -390,37 +382,6 @@ class Commission(unittest.TestCase):
         self.assertEqual(profile["mixer_card"], "Device_1")
         self.assertEqual(
             profile["microphone_devices"]["microphone"], "plughw:CARD=Device_1,DEV=0"
-        )
-
-    def test_cached_imu_probe_repairs_as_login_and_rechecks(self):
-        with (
-            patch.object(
-                runtime_setup.subprocess,
-                "run",
-                side_effect=[Mock(returncode=1), Mock(), Mock(), Mock()],
-            ) as run,
-            patch.object(
-                runtime_setup.subprocess, "check_output", return_value="/home/pi/uv"
-            ),
-        ):
-            runtime_setup.ensure_imu("pi", "/venv/bin/python")
-        commands = [call.args[0] for call in run.call_args_list]
-        self.assertEqual(commands[0], commands[2])
-        self.assertIn("import gpiod, board", commands[0][-1])
-        self.assertIn("gpiod==2.3.0", commands[1])
-        self.assertTrue(
-            all(cmd[:4] == ["runuser", "-u", "pi", "--"] for cmd in commands)
-        )
-        self.assertIn("check", commands[3])
-
-    def test_healthy_imu_requires_no_package_install(self):
-        with patch.object(
-            runtime_setup.subprocess, "run", return_value=Mock(returncode=0)
-        ) as run:
-            runtime_setup.ensure_imu("pi", "/venv/bin/python")
-        run.assert_called_once()
-        self.assertEqual(
-            run.call_args.kwargs["stdin"], runtime_setup.subprocess.DEVNULL
         )
 
     def test_default_audio_enabled_but_reinstall_preserves_switches(self):

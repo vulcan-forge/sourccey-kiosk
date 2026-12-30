@@ -66,7 +66,7 @@ jobs:
       - name: Install build dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git python3 openssl build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev patchelf zstd
+          apt-get install -y --no-install-recommends ca-certificates curl git python3 openssl build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev patchelf zstd libzmq5
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -83,9 +83,17 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            robot
           shared-key: bookworm-arm64-release
       - run: bun install --frozen-lockfile
+      - name: Build and probe the native host bundled in the signed ARM64 package
+        run: |
+          cargo fmt --manifest-path robot/Cargo.toml -- --check
+          cargo clippy --manifest-path robot/Cargo.toml --locked --features relay --all-targets -- -D warnings
+          cargo build --manifest-path robot/Cargo.toml --locked --release --features relay
+          robot/target/release/sourccey-host --self-test
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - uses: actions/download-artifact@v4
         with:

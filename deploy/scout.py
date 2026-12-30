@@ -139,7 +139,12 @@ def main():
         if key in ("MemTotal", "MemAvailable"):
             memory[key] = value.strip()
     restore_paths = [
-        home / ".cache/huggingface/lerobot",
+        # Preserve existing calibration and pairing identities through migration.
+        home / ".local/share/sourccey",
+        home / ".config/sourccey-kiosk",
+        home / ".local/share/sourccey/calibration",
+        home / ".local/share/sourccey/pairing",
+        Path("/etc/systemd/system/sourccey-host.service.d"),
         home / ".config/autostart",
         home / ".config/labwc/autostart",
         home / ".config/lxsession/LXDE-pi/autostart",
@@ -171,6 +176,7 @@ def main():
         },
         "system_services": units(),
         "user_services": units(user=True),
+        "native_host_installed": Path("/opt/sourccey-host/sourccey-host").is_file(),
         "devices": [device(name) for name in ALIASES],
         "backlights": backlights,
         "restore_inventory": [

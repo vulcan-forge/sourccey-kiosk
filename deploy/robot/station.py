@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
-CACHE = Path.home() / ".cache/huggingface/lerobot"
+CACHE = Path.home() / ".local/share/sourccey"
 SETTINGS = Path.home() / ".config/sourccey-kiosk"
 RUNTIME_LOG = Path("/var/log/sourccey-host/runtime.log")
 DOMAINS = {
@@ -483,51 +483,10 @@ def field(data, key):
     return value
 
 
-ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
-
-
-def complete_calibration(value):
-    if not isinstance(value, dict):
-        return False
-    for joint in ARM_JOINTS:
-        motor = value.get(joint)
-        if not isinstance(motor, dict) or not all(
-            type(motor.get(field)) is int
-            for field in ("id", "drive_mode", "homing_offset", "range_min", "range_max")
-        ):
-            return False
-        if motor["range_min"] >= motor["range_max"]:
-            return False
-    return True
-
-
 def _handle(data):
     op = data["op"]
     name = field(data, "name")
     password = field(data, "password")
-    if op == "calibration":
-        root = (
-            Path(os.environ.get("HF_LEROBOT_CALIBRATION", str(CACHE / "calibration")))
-            / "robots/sourccey_follower"
-        )
-        result = {}
-        for side in ("left", "right"):
-            path = root / ("sourccey_" + side + ".json")
-            try:
-                value = (
-                    json.loads(path.read_text())
-                    if path.stat().st_size <= 65536
-                    else None
-                )
-                result[side] = {"saved": complete_calibration(value)}
-                if result[side]["saved"] and data.get("include_values") is True:
-                    result[side]["joints"] = {
-                        name: {field: value[name][field] for field in ("id", "drive_mode", "homing_offset", "range_min", "range_max")}
-                        for name in ARM_JOINTS
-                    }
-            except (OSError, ValueError):
-                result[side] = {"saved": False}
-        return result
     if op == "system":
         return dict(
             **system_info(),

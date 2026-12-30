@@ -1,91 +1,94 @@
-"""Commission the standard GoldenMate 12.8 V 10 Ah pack during full Pi setup."""
+"""Read-only standard pack checks. Also executed standalone on stdin by provisioning."""
 
-import hashlib
 import json
-import subprocess
 import sys
-from pathlib import Path
+import time
+from contextlib import closing, contextmanager
 
-PACKAGE = "lerobot_robot_sourccey.battery"
-CONFIG = PACKAGE + ".configure_bq34z100"
-IMAGE = "0100_2_01-bq34z100.df.fs"
-IMAGE_SHA256 = "ae913f11641c178d9a5af4de4e15bd536638c73820994d15acd3e55d25116192"
-
-
-FIRMWARE = "0100_2_01-bq34z100.bq.fs"
-FIRMWARE_SHA256 = "f2d89a65c2fd93421c3eaf5c0405026e3cb5038293815f8ef641034f8a499fa2"
 LEARNED = (0x4203, 0x06)
 FACTORY = {(0x0107, 0x00), (0x0107, 0x04)}
+ADDRESS = 0x55
 
 
-def read(*args):
-    output = subprocess.check_output(
-        [sys.executable, "-I", "-m", CONFIG, *args], text=True, timeout=30
-    )
-    return json.loads(output)
+class GaugeReader:
+    """BQ34Z100-R2, TI SLUUCO5A sections 2.1, 2.2.36 and table 7-1.
+
+    Only read subcommands and page selectors are sent to the device. There
+    is no unseal, data, checksum, calibration or flash programming path.
+    """
+
+    def __init__(self, bus):
+        self.bus = bus
+        if (self.control(1), self.control(2)) != (0x0100, 0x0201):
+            raise ValueError(
+                "Unsupported gauge or firmware. Expected BQ34Z100 0x0100/0x0201."
+            )
+        self.chem_id = self.control(8)
+
+    def control(self, subcommand):
+        if subcommand not in (0, 1, 2, 8):
+            raise ValueError("Unsupported gauge read.")
+        self.bus.write_word_data(ADDRESS, 0, subcommand)
+        time.sleep(0.01)
+        return self.bus.read_word_data(ADDRESS, 0)
+
+    def read_df_block(self, cls, index=0):
+        if cls not in (36, 48, 64, 80, 81, 82, 88, 89, 104) or not (
+            index == 0 or (cls == 80 and index == 1)
+        ):
+            raise ValueError("Unsupported diagnostic block.")
+        if self.control(0) & (1 << 13):
+            raise ValueError("Gauge sealed. Cannot verify diagnostic blocks.")
+        bus = self.bus
+        bus.write_byte_data(ADDRESS, 0x61, 0)
+        bus.write_byte_data(ADDRESS, 0x3E, cls)
+        bus.write_byte_data(ADDRESS, 0x3F, index)
+        time.sleep(0.02)
+        data = bytes(bus.read_i2c_block_data(ADDRESS, 0x40, 32))
+        checksum = bus.read_byte_data(ADDRESS, 0x60)
+        if (
+            len(data) != 32
+            or data in (bytes(32), b"\xff" * 32)
+            or (sum(data) + checksum) & 0xFF != 0xFF
+        ):
+            raise ValueError(f"Invalid gauge block {cls}/{index} or checksum.")
+        return data
+
+
+@contextmanager
+def reader():
+    # Import only for direct access. Live status never touches the I2C bus.
+    from smbus import SMBus
+
+    with closing(SMBus(1)) as bus:
+        yield GaugeReader(bus)
 
 
 def gauge_state():
-    info = read("info")
-    print(f"Gauge {info['device_type']}, firmware {info['fw_version']}", flush=True)
-    if (int(info["device_type"], 0), int(info["fw_version"], 0)) != (0x0100, 0x0201):
-        raise ValueError(
-            "Unsupported gauge or firmware. Expected BQ34Z100 0x0100/0x0201."
-        )
-    chem = int(info["chem_id"], 0)
-    status = int(read("read-field", "--field", "update_status")["value"], 0)
-    print(f"Battery chemistry 0x{chem:04X}, Update Status 0x{status:02X}", flush=True)
+    with reader() as gauge:
+        chem = gauge.chem_id
+        status = gauge.read_df_block(82)[4]
+    print(
+        f"Gauge 0x0100, firmware 0x0201. Chemistry 0x{chem:04X}, Update Status 0x{status:02X}",
+        flush=True,
+    )
     return chem, status
 
 
 def commission():
     try:
         state = gauge_state()
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        subprocess.SubprocessError,
-    ) as exc:
-        print(f"Battery setup skipped. Could not verify gauge. {exc}", flush=True)
+    except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"Battery check skipped. Could not verify gauge. {exc}", flush=True)
         return False
     if state == LEARNED:
-        print("GoldenMate gauge already learned. Preserving calibration.")
+        print("Expected GoldenMate chemistry and learned status.")
         return True
-    # A learning flag alone cannot identify the pack. Never reset a learned
-    # gauge, a partially learned 0x05 gauge, or an unfamiliar chemistry.
-    if state not in FACTORY:
-        print("Battery setup skipped. Review the existing gauge profile before use.")
-        return False
-    reflash(state)
-    return True
-
-
-def reflash(state, *, firmware=False, dry_run=False):
-    from lerobot_robot_sourccey.battery.golden import flash_bq34z100 as flash
-
-    image = Path(flash.__file__).with_name(FIRMWARE if firmware else IMAGE)
-    expected = FIRMWARE_SHA256 if firmware else IMAGE_SHA256
-    if hashlib.sha256(image.read_bytes()).hexdigest() != expected:
-        raise ValueError("Unexpected GoldenMate battery image. No write attempted.")
-    flash.run_flashstream_file(fs_file=image, bus=1, dry_run=True, strict_compare=True)
-    if dry_run:
-        print("Image checksum and command parsing passed. No flash attempted.")
-        return
-    if gauge_state() != state:
-        raise ValueError(
-            "Gauge changed during the preflight check. No write attempted."
-        )
-    print(
-        "Programming GoldenMate gauge. Keep power connected until verified.", flush=True
-    )
-    flash.run_flashstream_file(fs_file=image, bus=1, dry_run=False, strict_compare=True)
-    if gauge_state() != LEARNED:
-        raise RuntimeError(
-            "Battery verification failed. Expected chemistry 0x4203 and status 0x06."
-        )
-    print("Verified GoldenMate chemistry and learned status.")
+    if state in FACTORY:
+        print("Factory profile. Commission separately with validated bench tools.")
+    else:
+        print("Review the existing gauge profile before use.")
+    return False
 
 
 def capacity_warning(data):
@@ -156,11 +159,8 @@ def capacity_diagnostics(gauge, bus):
 
 
 def read_capacities():
-    from lerobot_robot_sourccey.battery.configure_bq34z100 import BQ34Z100R2
-    from smbus2 import SMBus
-
-    with SMBus(1) as bus:
-        return capacity_diagnostics(BQ34Z100R2(1, 0x55), bus)
+    with reader() as gauge:
+        return capacity_diagnostics(gauge, gauge.bus)
 
 
 def check_capacities():
@@ -182,27 +182,47 @@ def check_capacities():
     return True
 
 
+def measurements(gauge):
+    bus = gauge.bus
+    scale = bus.read_byte_data(ADDRESS, 0x21)
+    voltage_scale = bus.read_byte_data(ADDRESS, 0x20)
+    if min(scale, voltage_scale) < 1:
+        raise ValueError("Invalid gauge scaling.")
+
+    def word(reg):
+        return bus.read_word_data(ADDRESS, reg)
+
+    current = word(0x0A)
+    return dict(
+        chem_id=gauge.chem_id,
+        voltage=word(8) * voltage_scale / 1000,
+        current_a=(current if current < 32768 else current - 65536) * scale / 1000,
+        state_of_charge=bus.read_byte_data(ADDRESS, 0x02),
+        remaining_capacity_ah=word(4) * scale / 1000,
+        max_capacity_ah=word(6) * scale / 1000,
+        max_error=bus.read_byte_data(ADDRESS, 0x03),
+    )
+
+
 def diagnose():
-    state = gauge_state()
+    with reader() as gauge:
+        report(measurements(gauge))
+        state = gauge.chem_id, gauge.read_df_block(82)[4]
+        print(f"Update Status 0x{state[1]:02X}")
     if state == LEARNED:
         print("Expected GoldenMate chemistry and learning status.")
     elif state in FACTORY:
-        print("Factory profile. Full setup can commission this gauge.")
+        print("Factory profile. Commission separately with validated bench tools.")
     else:
-        print("Existing profile needs review. Automatic setup will preserve it.")
-    from dataclasses import asdict
-
-    from lerobot_robot_sourccey.battery.battery import get_battery_data
-
-    report(asdict(get_battery_data()))
+        print("Existing profile needs review.")
     check_capacities()
 
 
-# The installer supplies this file on stdin to the pinned, unprivileged runtime.
+# Provisioning supplies this file on stdin to the unprivileged system interpreter.
 if __name__ == "__main__" and sys.argv == ["-", "--commission"]:
     if not commission():
-        raise SystemExit(20)  # Unverified, no write attempted.
-    # Capacity checks are advisory. They never trigger a second write or
+        raise SystemExit(20)  # Profile unverified.
+    # Capacity checks are advisory. They cannot modify the gauge or
     # change the outcome of the mandatory chemistry/learning verification.
     try:
         if not check_capacities():

@@ -22,7 +22,9 @@ pub fn check_host(state: &Value, expected: &str) -> Result<(), String> {
     if state["protocol"].as_u64() != Some(1) {
         return Err("The installed robot host uses an unsupported UI protocol.".into());
     }
-    if state["runtime"]["commit"].as_str() != Some(expected) {
+    if state["runtime"]["implementation"] != "native"
+        || state["runtime"]["version"].as_str() != Some(expected)
+    {
         return Err(
             "Dev UI/runtime mismatch. Use compatible source; dev mode never upgrades the host."
                 .into(),
@@ -72,9 +74,7 @@ pub fn acquire() -> Result<Option<File>, String> {
             .map_err(|_| "Invalid source runtime pins")?;
         check_host(
             &state,
-            pins["lerobot-robot-sourccey"]
-                .as_str()
-                .ok_or("Missing runtime pin")?,
+            pins["version"].as_str().ok_or("Missing runtime pin")?,
         )?;
         // Compilation has finished. Only now retire the installed UI, never the host.
         let stopped = std::process::Command::new("/usr/bin/systemctl")
@@ -114,11 +114,12 @@ mod tests {
 
     #[test]
     fn dev_requires_matching_installed_protocol_and_runtime() {
-        let state = json!({"protocol": 1, "runtime": {"commit":"expected"}});
+        let state =
+            json!({"protocol": 1, "runtime": {"implementation":"native","version":"expected"}});
         assert!(check_host(&state, "expected").is_ok());
         assert!(check_host(&state, "different").is_err());
         assert!(check_host(
-            &json!({"protocol":2,"runtime":{"commit":"expected"}}),
+            &json!({"protocol":2,"runtime":{"implementation":"native","version":"expected"}}),
             "expected"
         )
         .is_err());

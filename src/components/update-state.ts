@@ -19,8 +19,8 @@ export type UpdateStatus = {
   failed_stage?: string;
   failure?: string;
   hardware_warning?: string;
-  runtime_installed?: Record<string, string>;
-  runtime_target?: Record<string, string>;
+  runtime_installed?: Record<string, string | number>;
+  runtime_target?: Record<string, string | number>;
 };
 export const busyStates = new Set([
   "preparing",

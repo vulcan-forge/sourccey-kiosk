@@ -10,6 +10,7 @@ pub mod calibration;
 pub mod control;
 #[path = "networking/lan.rs"]
 pub mod lan;
+pub mod maintenance;
 pub mod networking;
 #[cfg(feature = "relay")]
 #[path = "networking/relay.rs"]

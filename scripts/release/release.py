@@ -209,11 +209,9 @@ def bundle(
     if not re.fullmatch(r"[a-f0-9]{40}", source_commit):
         raise ValueError("Invalid source commit.")
     runtime = json.loads((ROOT / "deploy/robot/runtime.json").read_text())
-    if set(runtime) != {"lerobot-vulcan", "lerobot-robot-sourccey"} or any(
-        not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{40}", value)
-        for value in runtime.values()
-    ):
-        raise ValueError("Invalid bundled runtime pins.")
+    host_version = tomllib.loads((ROOT / "robot/Cargo.toml").read_text())["package"]["version"]
+    if runtime != {"implementation": "native", "version": host_version, "protocol_version": 3}:
+        raise ValueError("Native runtime metadata does not match the host crate.")
     manifest = {
         "schema": 1,
         "source": {"commit": source_commit, "runtime": runtime},

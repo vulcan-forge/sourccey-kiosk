@@ -659,6 +659,26 @@ class Updater:
             )
         if self.installed_version() != manifest["package"]["deb_version"]:
             raise UpdateError("Installed package version did not match the release.")
+        # Activate the executable from this verified package while still
+        # holding the motion lock. The same path handles rollback/recovery.
+        # Legacy and UI-only installations need explicit full provisioning.
+        runtime_path = self.config.with_name("runtime.json")
+        target = manifest.get("source", {}).get("runtime", {})
+        if (
+            runtime_path.exists()
+            and json.loads(runtime_path.read_text()).get("implementation") == "native"
+            and target.get("implementation") == "native"
+        ):
+            self.runner(
+                [
+                    "/usr/bin/python3", "-I",
+                    "/usr/lib/sourccey-kiosk/provision/runtime_setup.py",
+                    "--activate-host", self.user().pw_name,
+                ],
+                timeout=60,
+            )
+            if json.loads(runtime_path.read_text()) != target:
+                raise UpdateError("Installed host metadata differs from the signed package.")
         self.restart_and_wait(manifest["version"])
         return manifest
 
@@ -747,7 +767,7 @@ class Updater:
             and json.loads(permit.read_text())["expires_at"] > time.time()
         ):
             self.require_maintenance()
-        host = UpdateHost() if self.config.with_name("runtime.json").exists() else None
+        host = UpdateHost(self.runner) if self.config.with_name("runtime.json").exists() else None
         self.status(
             "installing",
             "Checking robot activity before installation.",

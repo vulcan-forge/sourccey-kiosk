@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect, qualify or restore the GoldenMate 12.8 V 10 Ah 4S LiFePO4 gauge on an installed Pi."""
+"""Inspect or qualify the GoldenMate 12.8 V 10 Ah 4S LiFePO4 gauge on an installed Pi."""
 
 import argparse
 import json
@@ -97,26 +97,12 @@ def main(argv=None):
         help="Show latest stored sample and phase, without accessing the gauge",
     )
     commands.add_parser("export", help="Package a completed bench run for review")
-    flash = commands.add_parser(
-        "reflash",
-        help="Restore the learned profile, including on an already learned gauge",
-        allow_abbrev=False,
-    )
-    flash.add_argument(
-        "--firmware", action="store_true", help="Also replace gauge firmware 0x0201"
-    )
-    mode = flash.add_mutually_exclusive_group(required=True)
-    mode.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Check gauge and image without programming",
-    )
-    mode.add_argument(
-        "--confirm-goldenmate",
-        action="store_true",
-        help="Overwrite existing calibration and learning on the standard pack",
-    )
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] == "reflash":
+        parser.error(
+            "Gauge flashing is unavailable on the native kiosk. Use validated bench tooling."
+        )
+    args = parser.parse_args(arguments)
     if args.action in (None, "status"):
         live_status()
         return
@@ -132,18 +118,11 @@ def main(argv=None):
             return learning.survey(host_status, learning.ROOT)
 
     config = UNIT.read_text()
-    python = re.search(r"^Environment=KIOSK_PYTHON=(/\S+)$", config, re.M)
     user = re.search(r"^User=(\S+)$", config, re.M)
-    if not python or not user:
-        raise ValueError(
-            "Cannot determine the installed robot account and interpreter."
-        )
+    if not user:
+        raise ValueError("Cannot determine the installed robot account.")
     if os.geteuid() == 0 or pwd.getpwuid(os.geteuid()).pw_name != user[1]:
         raise ValueError(f"Run this command as {user[1]} without sudo.")
-    if sys.executable != python[1]:
-        os.execv(
-            python[1], [python[1], "-I", str(Path(__file__).resolve()), *sys.argv[1:]]
-        )
     if not LOCK.is_file():
         raise ValueError(
             "Robot hardware lock unavailable. Check the installed runtime."
@@ -161,10 +140,6 @@ def main(argv=None):
         elif args.action == "learn" and args.bench:
             with run_lock():
                 learning.monitor(learning.Gauge(), learning.ROOT)
-        elif args.action == "reflash":
-            battery.reflash(
-                battery.gauge_state(), firmware=args.firmware, dry_run=args.dry_run
-            )
 
 
 if __name__ == "__main__":
@@ -176,6 +151,7 @@ if __name__ == "__main__":
         )
     except (
         OSError,
+        ImportError,
         ValueError,
         KeyError,
         RuntimeError,

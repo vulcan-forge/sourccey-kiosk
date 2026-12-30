@@ -6,8 +6,8 @@ Sourccey adapter. No extra MCP server runs on the robot.
 
 **This is a bench trial.** The installation below disables actuation for the
 entire trial. Hardware behavior, end-to-end timings, stop latency, GPIO polarity,
-calibration and failure recovery still need measurements on a Pi 5. The
-ordinary kiosk setup and signed releases still use the previous host.
+calibration and failure recovery still need measurements on a Pi 5. The branch packages Rust for full installs too.
+Use this trial first. It swaps only the service and leaves the installed UI in place.
 
 ## Try the prebuilt package
 
@@ -21,7 +21,7 @@ Copy the trusted archive to the Pi. Extract and run from a new directory.
 
 ```sh
 mkdir sourccey-trial
-tar -xzf sourccey-native-arm64.tar.gz -C sourccey-trial
+tar -xzf sourccey-native-qa-arm64.tar.gz -C sourccey-trial
 cd sourccey-trial
 sha256sum -c SHA256SUMS
 sudo python3 native_trial.py trial
@@ -39,18 +39,19 @@ A temporary systemd override replaces the single host process. The installer
 checks for a fresh native response with actions disabled, and removes the
 override and restarts the previous service if the startup check fails.
 Service readiness does not imply working hardware. Inspect sensor status
-and compare the actual image from each camera in Studio. Avoid pairing,
-commissioning, software updates and maintenance during this trial.
+and compare the actual image from each camera in Studio. Keep commissioning, pairing, updates and drive disabled. A matching branch
+UI can also run individual sensor QA. Older screens may lack those controls.
 
 ```sh
 journalctl -u sourccey-host -b -n 80 --no-pager
 sudo python3 native_trial.py rollback
 ```
 
-The override also disappears on reboot. The original Python environment,
-device pairing and calibration files are retained. The installer uses the
+The override also disappears on reboot. The trial leaves the native
+profile copies and the inactive trial binary in place. It preserves original
+pairing and calibration files. The installer uses the
 system Python for preflight and rollback. The standalone control service has
-no Python or LeRobot dependency.
+no Python dependency.
 
 ## Integration
 
@@ -63,10 +64,9 @@ no Python or LeRobot dependency.
   LSM6DSOX and LIS3MDL sensing, LD19 scans and local audio diagnostics.
   Cameras require 320 × 240 MJPEG. Other camera and IMU variants need separate
   validation. The optional lift and PWM driver needs liblgpio.
-- `calibration/` imports the existing arm and lift files under
-  `HF_LEROBOT_CALIBRATION/robots` or the standard LeRobot cache. Automatic
-  calibration, torque service, battery commissioning and factory QA still
-  use the original maintenance environment.
+- `calibration/` validates saved arm and lift data. `maintenance/` handles
+  standard fixture calibration, supervised end-stop searches, torque release,
+  factory QA and live previews. All use the host's local control socket.
 - `safety/` validates ranges and tracks independent monotonic leases for each
   arm, base and lift. Touchscreen drive is exclusive. Commands require fresh
   deadlines and expire within 500 ms. Explicit stop disarms actions. Arm
@@ -95,35 +95,53 @@ least one complete reported state group or a healthy camera. A discovered
 host with no usable observations cannot be controlled.
 
 No datasets, training, replay or models run on the Pi. The desktop owns
-LeRobot dataset conversion and persistence. The tests check the actual
-Studio decoder, command encoder and sockets. They do not certify exported
-LeRobot datasets or a future connector revision.
+dataset conversion and persistence. The tests exercise the Studio decoder,
+command encoder and local sockets. They do not certify exported datasets.
 
-### Development and commissioning
+## Full branch install and factory QA
 
-Normal provisioning keeps the pinned host. For development with the
-existing Python manager, install this branch's manager and audio adapter
-alongside its original helpers and the binary at
-`/opt/sourccey-host/sourccey-host`. The optional manager switch
-`SOURCCEY_NATIVE_HOST=1` delegates observation and drive sessions to the
-binary while retaining its hardware lock, Unix datagram controls and
-maintenance handoff. Keep the manager's discovery on an isolated LAN.
-Standalone mode and supervised mode are mutually exclusive.
+The trial never enables actuator maintenance. To test the matching kiosk
+on a separate development image, run `python3 setup/setup.py --build` from
+the checkout as the Pi user. A plain setup may fetch a previous release.
+Use a private test LAN. The installed unit enables LAN observations by
+default. Set `SOURCCEY_NATIVE_LAN=0` in `/etc/sourccey-kiosk/native.env`
+to keep the full installation local. Restart the service only when idle.
 
-The standalone trial explicitly clears the GPIO chip, LAN motion and relay
-settings. Before considering motion, independently verify RP1 chip identity,
-motor wiring, wheel and lift direction, calibrated joint limits and emergency
-stop behavior on a secured fixture with an independent cutoff. Inspect control
-loss under disconnection, stuck devices and CPU load. Compare the reported
-joint values with the pinned runtime, one hardware owner at a time.
-The development driver limits a joint step to 3 normalized units and a lift
-step to 8. Large absolute trajectories are not supported. The native host is
-not a replacement for a physical emergency stop.
+The default configuration supports individual sensor QA. A trained operator
+must verify the fixture, independent power cutoff, emergency stop, motor
+limits, GPIO chip identity, wiring and polarity before enabling powered tests.
+Secure the base with wheels clear and support both arms against a drop.
+Allow full travel. Keep everyone outside the motion area.
 
-Standalone pairing prompts, full calibration and factory QA, mixer controls,
-remote audio and some cloud manual operations remain incomplete. The hosted
-relay is opt-in, needs a previously paired profile and has only been tested
-over loopback. Keep the original host for normal operation.
+For supervised bench work only, the full installation reads two settings in
+`/etc/sourccey-kiosk/native.env`. `SOURCCEY_NATIVE_MAINTENANCE=1` enables
+local motor maintenance and `SOURCCEY_NATIVE_GPIOCHIP` selects the verified
+RP1 chip number for the lift and wheels. A GPIO setting also makes base
+control available to the host. Keep network control and relay disabled.
+Remove these overrides and restart the idle service after testing.
+
+1. From **Settings > QA** test the IMU, battery, audio connections, LiDAR
+   and five cameras individually. Confirm live images and actual sound separately.
+2. From **Robot > Calibrate** follow the pose guide. Standard calibration
+   releases torque, reads the fixture and uses the configured servo limits.
+   It retains previous lift limits or uses the initial ADC range if absent.
+3. Advanced calibration moves the lift and sweeps each arm in turn. It rejects
+   incompatible servo settings, encoder wrap, early stops and failed returns.
+   It never reprograms servo EEPROM. Commission incompatible motors separately.
+4. Full QA checks the IMU, repeats standard, advanced and standard calibration,
+   retains the measured ranges, jogs twelve joints and tests lift feedback.
+   Confirm all six wheel directions visually. A pass means commands completed.
+   The robot has no wheel feedback in this test. Sensor checks follow.
+5. Stay on the screen. Stop on any unexpected behavior. The Rust worker checks
+   for cancellation and a 1.5 s UI heartbeat lease between operations. This is
+   not a measured stop time. Use the independent cutoff for emergencies.
+
+A completed calibration replaces `~/.local/share/sourccey/calibration/robots/profile.json`
+atomically after both arms and the lift validate. Later QA failures do not undo
+that commit. Keep a backup. Check status after cancellation, power loss or a
+restart. Measure actual stop latency and inspect the fixture before enabling
+any network control. Remote audio, mixer control and some hosted actions are
+still incomplete. See the repository's `docs/robot-runtime.md` for migration.
 
 ## Build and verify
 
@@ -138,7 +156,7 @@ cargo test --locked --all-features
 python3 -m unittest discover -s tests
 cargo build --release --locked --features relay
 target/release/sourccey-host --self-test
-python3 package.py target/release/sourccey-host sourccey-native-arm64.tar.gz
+python3 package.py target/release/sourccey-host sourccey-native-qa-arm64.tar.gz
 cargo test --locked --release --lib codec_benchmark -- --ignored --nocapture
 ```
 
@@ -147,12 +165,3 @@ and `STUDIO_PYTHON` to its interpreter with pyzmq and protobuf. The Windows
 fixture also needs `VULCAN_TEST_ZMQ` pointing to a trusted libzmq DLL.
 Run `cargo test --locked --all-features studio_ -- --include-ignored`.
 The opt-in manual ARM64 workflow exercises the native service without hardware.
-In the workstation's LeRobot environment, run
-`python tests/check_lerobot.py target/release/sourccey-host` using a binary
-built for the workstation to compare feature order with the installed plugin.
-
-For release evaluation, compare cold boot to first valid sensor reading,
-first JPEG and usable controls against the same Pi image. Record median,
-p95 and worst-case command-to-feedback and stop times with five cameras
-active and with a slow viewer. Codec microbenchmarks exclude transport,
-scheduling, USB and mechanical delay.

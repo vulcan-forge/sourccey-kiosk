@@ -23,6 +23,8 @@ pub struct Hardware {
 impl Hardware {
     /// Passive reads only. Never claim GPIO outputs or enable torque on startup.
     pub fn open(root: &Path, chip: Option<i32>) -> Self {
+        let saved = crate::calibration::profile::Profile::read(root);
+        let native = root.join("profile.json").exists();
         let buses = std::array::from_fn(|i| {
             let (side, name) = if i == 0 {
                 (Side::Left, "left")
@@ -30,10 +32,18 @@ impl Hardware {
                 (Side::Right, "right")
             };
             let load = || -> io::Result<JointBus> {
-                let cal = ArmCalibration::load(
-                    &root.join(format!("sourccey_follower/sourccey_{name}.json")),
-                    side,
-                )?;
+                let cal = if native {
+                    saved
+                        .as_ref()
+                        .map_err(|_| io::Error::other("Invalid native profile"))?
+                        .arms[i]
+                        .clone()
+                } else {
+                    ArmCalibration::load(
+                        &root.join(format!("sourccey_follower/sourccey_{name}.json")),
+                        side,
+                    )?
+                };
                 let mut arm = Arm::open(side)?;
                 arm.probe()?;
                 arm.feedback(&cal)?;
@@ -47,11 +57,14 @@ impl Hardware {
                 .map_err(|e| eprintln!("{name} unavailable: {e}"))
                 .ok()
         });
-        let lift =
+        let lift = if native {
+            saved.map(|v| v.lift)
+        } else {
             LiftCalibration::load(&root.join("sourccey_z_actuator/sourccey_z_actuator.json"))
-                .and_then(|cal| LiftSensor::open().map(|sensor| (sensor, cal)))
-                .map_err(|e| eprintln!("Lift unavailable: {e}"))
-                .ok();
+        }
+        .and_then(|cal| LiftSensor::open().map(|sensor| (sensor, cal)))
+        .map_err(|e| eprintln!("Lift unavailable: {e}"))
+        .ok();
         Self {
             buses,
             base: None,

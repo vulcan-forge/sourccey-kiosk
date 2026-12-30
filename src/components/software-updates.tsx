@@ -330,20 +330,22 @@ export function SoftwareUpdates({ expanded = false }: { expanded?: boolean }) {
                 ([name, revision]) => (
                   <div key={name}>
                     <dt>
-                      {name === "lerobot-robot-sourccey"
-                        ? "Sourccey"
-                        : "LeRobot"}
+                      {name === "protocol_version"
+                        ? "Studio protocol"
+                        : name === "version"
+                          ? "Service version"
+                          : "Service"}
                     </dt>
                     <dd>
                       <span>
                         Installed{" "}
                         <code>
-                          {status.runtime_installed?.[name]?.slice(0, 8) ||
+                          {status.runtime_installed?.[name] ??
                             "unavailable"}
                         </code>
                       </span>
                       <span>
-                        Bundled <code>{revision.slice(0, 8)}</code>
+                        Bundled <code>{revision}</code>
                       </span>
                     </dd>
                   </div>

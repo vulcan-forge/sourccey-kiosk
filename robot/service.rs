@@ -14,14 +14,12 @@ use std::{
     env,
     fs::{self, File},
     io,
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::{fs::MetadataExt, net::UnixDatagram},
-    },
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{sync_channel, Receiver, SyncSender},
+        Arc,
     },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -49,39 +47,15 @@ fn mono() -> u64 {
     t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
 }
 const LOCK: &str = "/run/sourccey-motion.lock";
-const SAMPLE: &str = "/run/sourccey-host/sample";
-enum Input {
-    Kiosk(Kiosk),
-    Supervisor(UnixDatagram),
-}
 struct Snapshot {
     state: [Option<f32>; 16],
     status: Value,
     at: u64,
 }
 type Sample = SyncSender<Value>;
-fn writer() -> Sample {
-    let (tx, rx) = sync_channel::<Value>(1);
-    thread::spawn(move || {
-        while let Ok(sample) = rx.recv() {
-            let temp = "/run/sourccey-host/sample.native.tmp";
-            let Ok(bytes) = serde_json::to_vec(&sample) else {
-                continue;
-            };
-            if let Err(e) = fs::write(temp, bytes).and_then(|_| fs::rename(temp, SAMPLE)) {
-                eprintln!("Status publish failed: {e}");
-                RUN.store(false, Ordering::Relaxed);
-                return;
-            }
-        }
-    });
-    tx
-}
 struct Service {
-    input: Input,
+    kiosk: Kiosk,
     _lock: File,
-    local: bool,
-    supervised: bool,
     #[cfg(feature = "relay")]
     relay: Option<Relay>,
 }
@@ -89,80 +63,22 @@ fn flag(key: &str) -> bool {
     env::var(key).as_deref() == Ok("1")
 }
 fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
-    let mut lock = File::open(LOCK)?;
-    let standalone = args == ["--standalone"];
-    let local = !standalone && args.get(1).is_some_and(|v| v == "local");
-    let mut sock = None;
-    if !standalone {
-        if args.len() != 8
-            || args[0] != "--mode"
-            || !matches!(args[1].as_str(), "observe" | "local")
-            || args[2] != "--control-fd"
-            || args[4] != "--lock-fd"
-            || args[6] != "--status-path"
-            || args[7] != SAMPLE
-        {
-            return Err(io::Error::other("Use --standalone or the kiosk manager"));
-        }
-        let fd = |s: &str| {
-            s.parse::<i32>()
-                .ok()
-                .filter(|f| *f >= 3 && *f != lock.as_raw_fd())
-                .ok_or_else(|| io::Error::other("Invalid descriptor"))
-        };
-        let a = fd(&args[3])?;
-        let b = fd(&args[5])?;
-        if a == b {
-            return Err(io::Error::other("Duplicate descriptors"));
-        }
-        let duplicate = |f| -> io::Result<i32> {
-            let dup = unsafe { libc::fcntl(f, libc::F_DUPFD_CLOEXEC, 3) };
-            if dup < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(dup)
-        };
-        // Only adopt known valid, newly duplicated file descriptors.
-        let inherited = unsafe { File::from_raw_fd(duplicate(b)?) };
-        if (inherited.metadata()?.dev(), inherited.metadata()?.ino())
-            != (lock.metadata()?.dev(), lock.metadata()?.ino())
-        {
-            return Err(io::Error::other("Wrong hardware lock"));
-        }
-        let channel = unsafe { UnixDatagram::from_raw_fd(duplicate(a)?) };
-        channel.peer_addr()?;
-        channel.set_nonblocking(true)?;
-        sock = Some(channel);
-        lock = inherited;
-        for f in [a, b] {
-            unsafe {
-                libc::fcntl(f, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-        }
-        let parent = unsafe { libc::getppid() };
-        if parent <= 1
-            || unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } != 0
-            || unsafe { libc::getppid() } != parent
-        {
-            return Err(io::Error::other("Supervisor unavailable"));
-        }
+    if args != ["--standalone"] {
+        return Err(io::Error::other("Expected --standalone"));
     }
+    let lock = File::open(LOCK)?;
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::other("Another host owns the hardware"));
     }
     if Path::new("/run/sourccey-kiosk-updater/maintenance.json").try_exists()? {
         return Err(io::Error::other("Update maintenance active"));
     }
-    let input = if let Some(s) = sock {
-        Input::Supervisor(s)
-    } else {
-        let id: String = serde_json::from_slice(&fs::read(
-            home.join(".config/sourccey-kiosk/device-id.json"),
-        )?)?;
-        Input::Kiosk(Kiosk::start(id)?)
-    };
+    let id: String = serde_json::from_slice(&fs::read(
+        home.join(".config/sourccey-kiosk/device-id.json"),
+    )?)?;
+    let kiosk = Kiosk::start(id)?;
     #[cfg(feature = "relay")]
-    let relay = if !local && flag("SOURCCEY_NATIVE_RELAY") {
+    let relay = if flag("SOURCCEY_NATIVE_RELAY") {
         Some(Relay::start()?)
     } else {
         None
@@ -172,10 +88,8 @@ fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
         return Err(io::Error::other("Build with --features relay"));
     }
     Ok(Service {
-        input,
+        kiosk,
         _lock: lock,
-        local,
-        supervised: !standalone,
         #[cfg(feature = "relay")]
         relay,
     })
@@ -183,20 +97,14 @@ fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
 fn publish(
     rx: Receiver<Snapshot>,
     sample: Sample,
-    local: bool,
-    standalone: bool,
+    sensors: Arc<Sensors>,
+    cameras: Arc<Cameras>,
     #[cfg(feature = "relay")] relay: Option<Relay>,
 ) -> io::Result<()> {
-    let sensors = Sensors::start();
-    let cameras = (!local).then(Cameras::start);
-    let audio = if standalone {
-        Audio::standalone()
-    } else {
-        Audio::start()
-    }
-    .map_err(|e| eprintln!("Audio unavailable: {e}"))
-    .ok();
-    let socket = if local || !flag("SOURCCEY_NATIVE_LAN") {
+    let audio = Audio::standalone()
+        .map_err(|e| eprintln!("Audio unavailable: {e}"))
+        .ok();
+    let socket = if !flag("SOURCCEY_NATIVE_LAN") {
         None
     } else {
         Some(Socket::observations("tcp://*:5556")?)
@@ -248,7 +156,7 @@ fn publish(
             }
         }
         data["motors"] = motors;
-        data["cameras"] = cameras.as_ref().map_or_else(|| json!({}), Cameras::status);
+        data["cameras"] = cameras.status();
         data["native_host"] =
             json!({"version":env!("CARGO_PKG_VERSION"),"base_velocity":"commanded"});
         if now >= next_sample || previous != data["control"] {
@@ -270,7 +178,7 @@ fn publish(
         if !sending {
             continue;
         }
-        let frames = cameras.as_ref().unwrap().frames();
+        let frames = cameras.frames();
         let borrowed: Vec<_> = frames
             .iter()
             .map(|(name, bytes)| (*name, bytes.as_ref()))
@@ -317,24 +225,22 @@ pub fn run(args: &[String]) -> io::Result<()> {
     }
     let home = PathBuf::from(env::var_os("HOME").ok_or_else(|| io::Error::other("HOME not set"))?);
     let mut service = acquire(args, &home)?;
-    let calibration = env::var_os("HF_LEROBOT_CALIBRATION")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".cache/huggingface/lerobot/calibration"));
+    let calibration = home.join(".local/share/sourccey/calibration/robots");
     let chip = env::var("SOURCCEY_NATIVE_GPIOCHIP")
         .ok()
         .and_then(|v| v.parse::<i32>().ok())
         .filter(|n| (0..=64).contains(n));
     let allow_lan = flag("SOURCCEY_NATIVE_LAN_CONTROL");
-    let mut cmd = if service.local || !flag("SOURCCEY_NATIVE_LAN") {
+    let mut cmd = if !flag("SOURCCEY_NATIVE_LAN") {
         None
     } else {
         Some(Socket::commands("tcp://*:5555")?)
     };
     let (tx, rx) = sync_channel(1);
     let (sample, kiosk_rx) = sync_channel(1);
-    let sample = if service.supervised { writer() } else { sample };
-    let local = service.local;
-    let standalone = !service.supervised;
+    let sensors = Arc::new(Sensors::start());
+    let cameras = Arc::new(Cameras::start());
+    let publishers = (sensors.clone(), cameras.clone());
     #[cfg(feature = "relay")]
     let relay = service.relay.clone();
     let publisher = thread::Builder::new()
@@ -343,18 +249,19 @@ pub fn run(args: &[String]) -> io::Result<()> {
             publish(
                 rx,
                 sample,
-                local,
-                standalone,
+                publishers.0,
+                publishers.1,
                 #[cfg(feature = "relay")]
                 relay,
             )
         })?;
-    let mut c = Controller::new(Hardware::open(&calibration.join("robots"), chip));
-    if local
-        && (!c.local(br#"{"actions":true,"request_id":"local"}"#, mono(), wall()) || !c.enabled())
-    {
-        return Err(io::Error::other("Local drive unavailable"));
-    }
+    let mut c = Controller::new(Hardware::open(&calibration, chip));
+    let bench = sourccey_host::maintenance::Bench {
+        root: &calibration,
+        chip,
+        sensors: &sensors,
+        cameras: &cameras,
+    };
     let mut buf = [0; MAX_COMMAND_BYTES];
     let (mut next_tick, mut next_obs) = (0, 0);
     let mut blocked_until = 0;
@@ -374,21 +281,57 @@ pub fn run(args: &[String]) -> io::Result<()> {
         let was = c.enabled();
         let mut changed = false;
         for _ in 0..8 {
-            let data = match &mut service.input {
-                Input::Kiosk(k) => {
-                    if let Ok(v) = kiosk_rx.try_recv() {
-                        k.sample(&v)
-                    }
-                    let Some(packet) = k.recv()? else { break };
-                    packet
-                }
-                Input::Supervisor(s) => match s.recv(&mut buf) {
-                    Ok(0) => return Err(io::Error::other("Supervisor lost")),
-                    Ok(n) => buf[..n].to_vec(),
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(e) => return Err(e),
-                },
+            if let Ok(v) = kiosk_rx.try_recv() {
+                service.kiosk.sample(&v)
+            }
+            let Some(data) = service.kiosk.recv()? else {
+                break;
             };
+            if let Ok(msg) = serde_json::from_slice::<Value>(&data) {
+                if let (Some(job), Some(id)) =
+                    (msg["maintenance"].as_str(), msg["session"].as_str())
+                {
+                    if job == "cancel" || !service.kiosk.maintenance_alive(id) {
+                        continue;
+                    }
+                    if c.enabled() {
+                        c.stop();
+                        service.kiosk.report(
+                            id,
+                            json!({"result":"failed","error":"Control state changed"}),
+                        );
+                        break;
+                    }
+                    // Drop all motor descriptors while retaining the exclusive host lock.
+                    drop(c);
+                    let mut report = |update: Value| {
+                        if !RUN.load(Ordering::Relaxed)
+                            || publisher.is_finished()
+                            || !service.kiosk.maintenance_alive(id)
+                        {
+                            return Err(io::Error::other("Operator confirmation expired"));
+                        }
+                        if !update.is_null() {
+                            service.kiosk.report(id, update)
+                        }
+                        Ok(())
+                    };
+                    let result = bench.run(job, msg["section"].as_str(), &mut report);
+                    let summary = match result {
+                        Ok(()) => json!({"stage":"Complete","result":"passed"}),
+                        Err(e) => {
+                            json!({"stage":"Stopped","error":e.to_string(),"result":"failed"})
+                        }
+                    };
+                    service.kiosk.report(id, summary);
+                    c = Controller::new(Hardware::open(&calibration, chip));
+                    last_publish = mono();
+                    next_obs = 0;
+                    next_tick = 0;
+                    blocked_until = mono() + 500;
+                    break;
+                }
+            }
             changed |= c.local(&data, mono(), wall());
             if !c.enabled() {
                 break;

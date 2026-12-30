@@ -4,12 +4,12 @@ import contextlib
 import hashlib
 import json
 import os
-from pathlib import Path
 import platform
 import shutil
 import socket
 import subprocess
 import time
+from pathlib import Path
 
 UNIT = "sourccey-host.service"
 DROP = Path("/run/systemd/system/sourccey-host.service.d/90-native-trial.conf")
@@ -86,6 +86,10 @@ def trial(folder, lan):
     account, src = preflight(folder)
     if not idle(status()):
         raise RuntimeError("Stop all motion and maintenance on the kiosk first.")
+    migration = folder / "migrate_profile.py"
+    if not migration.is_file():
+        raise RuntimeError("Missing profile migration helper")
+    call("runuser", "-u", account, "--", "/usr/bin/python3", "-I", str(migration))
     tmp = HOST.with_suffix(".trial")
     with tmp.open("xb") as out, src.open("rb") as inp:
         shutil.copyfileobj(inp, out)
@@ -99,9 +103,9 @@ def trial(folder, lan):
         tmp.unlink(missing_ok=True)
     DROP.parent.mkdir(parents=True, exist_ok=True)
     config = (
-        "[Service]\nExecStart=\n"
+        "[Service]\nExecStart=\nEnvironmentFile=\n"
         f"ExecStart={HOST} --standalone\n"
-        "UnsetEnvironment=SOURCCEY_NATIVE_GPIOCHIP SOURCCEY_NATIVE_LAN_CONTROL SOURCCEY_NATIVE_RELAY\n"
+        "UnsetEnvironment=SOURCCEY_NATIVE_GPIOCHIP SOURCCEY_NATIVE_MAINTENANCE SOURCCEY_NATIVE_LAN_CONTROL SOURCCEY_NATIVE_RELAY\n"
         f"Environment=SOURCCEY_NATIVE_LAN={int(lan)}\n"
     )
     with DROP.open("x") as file:

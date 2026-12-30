@@ -60,10 +60,6 @@ class Provisioning(unittest.TestCase):
                 self.subTest(legacy=legacy),
                 patch.object(subprocess, "run", side_effect=install),
                 patch.object(provision, "activate_devices") as activate,
-                patch.object(
-                    provision, "installed_python", return_value="/env/bin/python"
-                ),
-                patch.object(provision, "ensure_imu") as imu,
                 patch.object(provision, "setup_audio") as audio,
                 patch.object(
                     provision.pwd,
@@ -73,7 +69,7 @@ class Provisioning(unittest.TestCase):
                 ),
             ):
                 provision.install_runtime("pi", progress)
-            for action in (activate, imu, audio):
+            for action in (activate, audio):
                 self.assertEqual(action.call_count, int(legacy))
 
     def test_missing_bus_reports_warning_without_opening_gauge(self):
@@ -92,7 +88,6 @@ class Provisioning(unittest.TestCase):
     def test_unverified_gauge_warns_but_flash_failure_stops_setup(self):
         with (
             patch.object(Path, "exists", return_value=True),
-            patch.object(provision, "installed_python", return_value="/env/bin/python"),
             patch.object(
                 subprocess,
                 "run",
@@ -108,51 +103,91 @@ class Provisioning(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 provision.commission_battery("pi", Mock())
 
-    @unittest.skipUnless(sys.platform == "linux", "Pi filesystem layout")
-    def test_runtime_first_install_cache_hit_and_missing_interpreter(self):
+    def test_native_install_and_failed_replacement_preserve_existing_host(self):
         home = self.root / "home/pi"
+        home.mkdir(parents=True)
+        package = self.root / "payload"
+        (package / "robot").mkdir(parents=True)
+        (package / "systemd").mkdir()
+        for name in (
+            "robot/runtime.json",
+            "robot/99-robot-hardware-ports.rules",
+            "systemd/sourccey-host.service",
+        ):
+            (package / name).write_bytes((runtime_setup.HERE / name).read_bytes())
+        binary = package / "robot/sourccey-host"
+        binary.write_bytes(b"initial")
+        installed = self.root / "opt/sourccey-host/sourccey-host"
         progress = Progress(self.root / "progress.json")
 
         def path(value):
-            if str(value).startswith(("/etc/", "/opt/")):
-                return self.root / str(value).lstrip("/")
+            if isinstance(value, str) and value.startswith(("/etc/", "/opt/")):
+                return self.root / value.lstrip("/")
             return Path(value)
 
-        def command(args, **kwargs):
-            if "venv" in args:
-                python = args[-1] / "bin/python"
-                python.parent.mkdir(exist_ok=True, parents=True)
-                python.touch()
-            if "touch" in args:
-                args[-1].touch()
-            return Mock(stdout="/tools/uv", returncode=0)
-
         with (
+            patch.object(runtime_setup, "HERE", package),
             patch.object(runtime_setup, "Progress", return_value=progress),
             patch.object(runtime_setup, "Path", side_effect=path),
             patch.object(
-                runtime_setup.pwd, "getpwnam", return_value=Mock(pw_dir=str(home))
+                runtime_setup.pwd,
+                "getpwnam",
+                return_value=Mock(pw_dir=str(home), pw_uid=1000),
             ),
             patch.object(
                 runtime_setup.runpy, "run_path", return_value={"install": Mock()}
             ),
-            patch.object(subprocess, "run", side_effect=command) as run,
+            patch.object(
+                subprocess,
+                "run",
+                return_value=Mock(stdout="Native host 0.1.0 protocol 3, OK"),
+            ) as run,
             patch.object(runtime_setup, "setup_audio") as audio,
-            patch.object(runtime_setup, "ensure_imu") as imu,
         ):
-            for phase in ("fresh", "cached", "broken"):
-                if phase == "broken":
-                    imu.call_args.args[1].unlink()
-                run.reset_mock()
-                runtime_setup.install("pi")
-                commands = [c.args[0] for c in run.call_args_list]
-                installs = [
-                    cmd for cmd in commands if "pip" in cmd and "install" in cmd
-                ]
-                self.assertEqual(len(installs), int(phase != "cached"))
-                for install in installs:
-                    self.assertIn("gpiod", install)
-                    self.assertIn("cpu", install)
-                self.assertTrue(progress.data["pi_devices_configured"])
-            self.assertEqual(audio.call_count, 3)
-            self.assertEqual(imu.call_count, 3)
+            runtime_setup.install("pi")
+            self.assertEqual(installed.read_bytes(), b"initial")
+            self.assertTrue(progress.data["pi_devices_configured"])
+            audio.assert_called_once_with("pi", home)
+            commands = [c.args[0] for c in run.call_args_list]
+            self.assertFalse(any("pip" in cmd or "venv" in cmd for cmd in commands))
+            self.assertIn(
+                [
+                    "runuser",
+                    "-u",
+                    "pi",
+                    "--",
+                    "/usr/bin/python3",
+                    "-I",
+                    str(package / "migrate_profile.py"),
+                ],
+                commands,
+            )
+            self.assertTrue(
+                any(
+                    cmd[:4] == ["runuser", "-u", "pi", "--"]
+                    and cmd[-1] == "--self-test"
+                    for cmd in commands
+                )
+            )
+            self.assertEqual(
+                (
+                    self.root
+                    / "etc/systemd/system/sourccey-host.service.d/account.conf"
+                ).read_text(),
+                "[Service]\nUser=pi\n",
+            )
+            binary.write_bytes(b"new")
+            run.return_value.stdout = "Unexpected release"
+            with self.assertRaises(ValueError):
+                runtime_setup.activate_host("pi")
+            self.assertEqual(installed.read_bytes(), b"initial")
+            run.return_value.stdout = "Native host 0.1.0 protocol 3, OK"
+            runtime_setup.activate_host("pi")
+            self.assertEqual(installed.read_bytes(), b"new")
+            self.assertEqual(list(installed.parent.iterdir()), [installed])
+
+    def test_host_rejects_privileged_or_invalid_account(self):
+        with patch.object(runtime_setup.pwd, "getpwnam", return_value=Mock(pw_uid=0)):
+            for account in ("root", "user\\nExtra", "-leading"):
+                with self.assertRaises(ValueError):
+                    runtime_setup.activate_host(account)

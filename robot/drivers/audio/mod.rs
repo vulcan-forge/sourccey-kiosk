@@ -3,6 +3,18 @@
 use serde_json::{json, Value};
 use std::io;
 
+/// Resolve the trusted speaker and microphone routes by enumerating procfs.
+/// This never opens a PCM, tests sound or changes a local permission.
+#[cfg(target_os = "linux")]
+pub fn presence() -> io::Result<[bool; 2]> {
+    let config: Value = serde_json::from_slice(&std::fs::read("/etc/sourccey-kiosk/events.json")?)?;
+    Ok([false, true].map(|mic| linux::route(&config, mic).is_some()))
+}
+#[cfg(not(target_os = "linux"))]
+pub fn presence() -> io::Result<[bool; 2]> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 pub struct Audio {
     session: String,
     #[cfg(target_os = "linux")]
@@ -244,25 +256,30 @@ mod linux {
             writeln!(conn, "{reply}")
         }
         fn route(&self, mic: bool) -> Option<String> {
-            let (devices, id, kind) = if mic {
-                ("microphone_devices", "microphone", "capture")
-            } else {
-                ("speaker_devices", "speaker", "playback")
-            };
-            let route = self.config[devices][id].as_str()?;
-            let pcms = fs::read_to_string("/proc/asound/pcm").ok()?;
-            let entries: Vec<_> = pcms.lines().filter(|line| line.contains(kind)).collect();
-            for line in &entries {
-                let (n, d) = line.split(':').next()?.split_once('-')?;
-                let index = n.parse::<u32>().ok()?;
-                let device = d.parse::<u32>().ok()?;
-                let card = fs::read_to_string(format!("/proc/asound/card{index}/id")).ok()?;
-                if policy::matches(route, card.trim(), device, entries.len()) {
-                    return Some(format!("plughw:CARD={},DEV={device}", card.trim()));
-                }
-            }
-            None
+            route(&self.config, mic)
         }
+    }
+    pub(super) fn route(config: &Value, mic: bool) -> Option<String> {
+        let (devices, id, kind) = if mic {
+            ("microphone_devices", "microphone", "capture")
+        } else {
+            ("speaker_devices", "speaker", "playback")
+        };
+        let route = config[devices][id].as_str()?;
+        let pcms = fs::read_to_string("/proc/asound/pcm").ok()?;
+        let entries: Vec<_> = pcms.lines().filter(|line| line.contains(kind)).collect();
+        for line in &entries {
+            let (n, d) = line.split(':').next()?.split_once('-')?;
+            let index = n.parse::<u32>().ok()?;
+            let device = d.parse::<u32>().ok()?;
+            let card = fs::read_to_string(format!("/proc/asound/card{index}/id")).ok()?;
+            if policy::matches(route, card.trim(), device, entries.len()) {
+                return Some(format!("plughw:CARD={},DEV={device}", card.trim()));
+            }
+        }
+        None
+    }
+    impl Shared {
         fn handle(&self, req: &Value) -> Result<Value> {
             let op = req["op"].as_str().ok_or("Missing operation")?;
             if op != "audioStatus" && req["session_id"] != self.session {

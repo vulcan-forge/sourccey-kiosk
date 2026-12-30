@@ -1,8 +1,8 @@
 # Releases and robot updates
 
-The robot installs a prebuilt Linux ARM64 Debian package. It never compiles the
-kiosk or refreshes LeRobot during an update. The UI, updater, and robot runtime
-have independent lifecycles.
+The Linux ARM64 Debian package includes the Rust robot service. A first
+migration from the old host needs full provisioning with the previous host
+stopped. Verify the new service and UI together before deploying a release.
 
 ## Tag-only builds
 
@@ -113,7 +113,7 @@ Private signing material exists only in temporary files during signing and is
 removed afterward.
 
 The signed `update.json` records the version, platform, package SHA-256/size,
-source commit and exact LeRobot/Sourccey runtime pins. The publisher verifies those
+source commit, native host version and protocol. The publisher verifies those
 against the tag checkout and the independently configured public-key variable.
 Every version folder and GitHub mirror contains exactly five public files:
 
@@ -303,7 +303,7 @@ idle robots stay idle. An incomplete transaction requires recovery first.
 The updater waits up to 45 seconds for the IMU, 12 arm motors and five cameras
 to report with actions off. Missing readings appear under **Check hardware**
 on Home and in Software updates. This warning records the post-update check.
-It does not trigger rollback. App updates preserve the installed Python runtime.
+It does not trigger rollback. The updater activates the packaged host on existing native installations.
 
 ### Administrator maintenance
 
@@ -428,7 +428,7 @@ signed `latest.json`.
 
 Fresh installs and existing installed kiosks use the same signed release
 bundle. Initial provisioning installs the OS/hardware prerequisites and the
-pinned Python environment. `--update` changes the kiosk package and retains
+packaged Rust service. `--update` changes the kiosk package and retains
 the previous version. Device-side checks and downloads are automatic.
 Installation remains an explicit action while the robot session is stopped.
 Physical Pi installation and power-on timing still require hardware validation.

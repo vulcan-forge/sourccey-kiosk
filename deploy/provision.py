@@ -15,7 +15,7 @@ from pathlib import Path
 
 from hardware_setup import activate_devices
 from progress import Progress
-from runtime_setup import ensure_imu, setup_audio
+from runtime_setup import setup_audio
 from updater import (
     UpdateError,
     Updater,
@@ -102,15 +102,6 @@ def main() -> None:
             raise
 
 
-def installed_python():
-    # Use the installed release's interpreter, always as its unprivileged owner.
-    unit = Path("/etc/systemd/system/sourccey-host.service.d/account.conf")
-    match = re.search(r"^Environment=KIOSK_PYTHON=(/[^\s]+)$", unit.read_text(), re.M)
-    if not match:
-        raise ValueError("Cannot identify the installed robot interpreter.")
-    return match[1]
-
-
 def commission_battery(user, progress):
     if not Path("/dev/i2c-1").exists():
         return (
@@ -121,7 +112,7 @@ def commission_battery(user, progress):
         "Checking the GoldenMate battery gauge. Keep power connected.",
     )
     result = subprocess.run(
-        ["runuser", "-u", user, "--", installed_python(), "-I", "-", "--commission"],
+        ["runuser", "-u", user, "--", "/usr/bin/python3", "-I", "-", "--commission"],
         input=Path(__file__).with_name("battery_setup.py").read_bytes(),
         cwd="/",
     )
@@ -221,7 +212,6 @@ def install_runtime(user, progress):
     ):
         return
     activate_devices()
-    ensure_imu(user, installed_python())
     setup_audio(user, Path(pwd.getpwnam(user).pw_dir))
 
 
@@ -259,6 +249,7 @@ def install(args, manifest):
             "network-manager",
             "dnsmasq-base",
             "python3-pexpect",
+            *(["libzmq5", "python3-smbus"] if args.runtime else []),
         ],
         check=True,
     )
@@ -278,7 +269,7 @@ def install(args, manifest):
         )
     if args.runtime:
         progress.set(
-            "repairing_runtime", "Installing this release's pinned robot runtime."
+            "repairing_runtime", "Installing the robot service bundled with this release."
         )
         install_runtime(args.kiosk_user, progress)
     trusted.parent.mkdir(mode=0o755, exist_ok=True)

@@ -64,7 +64,7 @@ display configuration, cooling, and power supply so comparisons are meaningful.
   frames through React state or base64 JSON by default.
 - Keep dependencies local and pinned. Install/update outside the normal boot
   path. Measure required device waits instead of adding fixed startup sleeps.
-- Measure before replacing Python hardware code or the current display session.
+- Measure native control jitter, stop latency and sensor age on the target Pi.
 
 Any budget increase should explain the user-facing feature, raw/gzip cost, and
 measured effect on the Pi. Asset budgets cannot detect every CPU, GPU, or memory

@@ -18,6 +18,27 @@ class ReleaseFixture(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+        # Package verification compares each member to its build input. Keep
+        # a private inert replacement for the generated ARM executable so
+        # Debian tests require neither a second architecture nor a Rust build.
+        native = self.root / "sourccey-host"
+        native.write_bytes(b"inert host fixture")
+        native.chmod(0o755)
+        config = ROOT / "src-tauri/tauri.conf.json"
+        read_text = Path.read_text
+
+        def fixture_config(path, *args, **kwargs):
+            raw = read_text(path, *args, **kwargs)
+            if path == config:
+                conf = json.loads(raw)
+                files = conf["bundle"]["linux"]["deb"]["files"]
+                host = "/usr/lib/sourccey-kiosk/provision/robot/sourccey-host"
+                self.assertEqual(files[host], "../robot/target/release/sourccey-host")
+                files[host] = str(native)
+                return json.dumps(conf)
+            return raw
+
+        self.enterContext(patch.object(Path, "read_text", fixture_config))
         # Never contend with the live service when running the suite on a Pi.
         lock = self.root / "motion.lock"
         lock.touch()

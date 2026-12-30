@@ -21,7 +21,7 @@ class ManagedDevelopment(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.calls = []
-        self.host = {"protocol": 1, "mode": "remote", "runtime": {"commit": "a" * 40},
+        self.host = {"protocol": 1, "mode": "remote", "runtime": {"implementation": "native", "version": "0.1.0"},
                      "sample": {"pid": 123, "control": {"actions_enabled": True, "owner": "lan"}}}
         self.requests = []
         test = self
@@ -51,12 +51,12 @@ class ManagedDevelopment(unittest.TestCase):
             self.addCleanup(change.stop)
 
     def pins(self):
-        return {"lerobot-robot-sourccey": "a" * 40}
+        return {"implementation": "native", "version": "0.1.0", "protocol_version": 3}
 
     def test_compatibility_is_checked_without_sending_any_action_request(self):
         robot_dev.compatible(robot_dev.host_status(), self.pins())
         with self.assertRaisesRegex(robot_dev.DevError, "Runtime mismatch"):
-            robot_dev.compatible(robot_dev.host_status(), {"lerobot-robot-sourccey": "b" * 40})
+            robot_dev.compatible(robot_dev.host_status(), dict(self.pins(), version="0.2.0"))
         self.host["protocol"] = 2
         with self.assertRaisesRegex(robot_dev.DevError, "protocol"):
             robot_dev.compatible(robot_dev.host_status(), self.pins())
@@ -82,7 +82,7 @@ class ManagedDevelopment(unittest.TestCase):
         source.parent.mkdir(parents=True)
         source.write_text(json.dumps(self.pins()))
         installed = self.root / "installed-pins.json"
-        installed.write_text(json.dumps({"lerobot-robot-sourccey": "b" * 40}))
+        installed.write_text(json.dumps(dict(self.pins(), version="0.2.0")))
         binary = self.root / "installed-ui"
         binary.touch()
         with (
@@ -92,7 +92,7 @@ class ManagedDevelopment(unittest.TestCase):
             patch.object(robot_dev.os, "geteuid", return_value=1000),
             patch.object(robot_dev, "systemctl") as commands,
         ):
-            with self.assertRaisesRegex(robot_dev.DevError, "runtime pins differ"):
+            with self.assertRaisesRegex(robot_dev.DevError, "runtime specifications differ"):
                 robot_dev.preflight()
         commands.assert_not_called()
         self.assertEqual(self.requests, [])

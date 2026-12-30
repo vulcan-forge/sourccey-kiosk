@@ -4,16 +4,17 @@ After=systemd-tmpfiles-setup.service
 ConditionPathExists=/etc/sourccey-kiosk/runtime.json
 
 [Service]
-# Provisioning supplies the unprivileged account and pinned interpreter.
+# Provisioning supplies the unprivileged account and verified native executable.
 User=sourccey-host
-ExecStart=/usr/bin/python3 -u /opt/sourccey-host/manager.py
+ExecStart=/opt/sourccey-host/sourccey-host --standalone
 RuntimeDirectory=sourccey-host
 RuntimeDirectoryMode=0700
 LogsDirectory=sourccey-host
 LogsDirectoryMode=0700
 WorkingDirectory=/run/sourccey-host
 StandardError=inherit
-Environment=PYNPUT_BACKEND=dummy
+Environment=SOURCCEY_NATIVE_LAN=1
+EnvironmentFile=-/etc/sourccey-kiosk/native.env
 UMask=0077
 NoNewPrivileges=yes
 KillMode=mixed

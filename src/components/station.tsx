@@ -30,6 +30,8 @@ export type State = {
   mode: string;
   message: string;
   stopping: boolean;
+  runtime?: { implementation?: string; version?: string };
+  untorque_available?: boolean;
   maintenance_available?: boolean;
   maintenance_handoff?: boolean;
   maintenance_starting?: boolean;
@@ -42,7 +44,7 @@ export type State = {
     }
   >;
   maintenance?: {
-    job: "calibrate" | "full" | "qa";
+    job: "calibrate" | "full" | "qa" | "untorque";
     section?: string;
     stage: string;
     detail?: string;
@@ -135,6 +137,14 @@ export function usePoll<T>(op: string, ms: number) {
 }
 
 export function label(s?: State) {
+  if (s?.runtime?.implementation === "native" && s.protocol === 1) {
+    if (s.stopping) return s.message || "Stopping";
+    if (s.maintenance?.result === "running") return s.maintenance.stage;
+    if (s.mode === "observe" && s.sample.control?.actions_enabled !== false)
+      return "Waiting for observations";
+    if (s.mode === "remote" && s.sample.control?.actions_enabled !== true)
+      return "Waiting for action confirmation";
+  }
   return !s
     ? "Runtime not connected"
     : s.protocol !== 1
@@ -1121,19 +1131,35 @@ export function Logs() {
     </details>
   );
 }
-function Tail({cleared, clear}: {cleared:string; clear:(marker:string)=>void}) {
+function Tail({
+  cleared,
+  clear,
+}: {
+  cleared: string;
+  clear: (marker: string) => void;
+}) {
   const lines = usePoll<string>("logs", 2500)?.trim() ?? "";
   // This clears the visible tail only. Service log deletion lives in Settings.
   const position = cleared ? lines.lastIndexOf(cleared) : -1;
-  const tail = position < 0 ? lines : lines.slice(position + cleared.length).trim();
+  const tail =
+    position < 0 ? lines : lines.slice(position + cleared.length).trim();
   return (
     <>
-      <button type="button" className="tail-clear" aria-label="Clear logs"
-        disabled={!tail} onClick={() => clear(lines.split("\n").slice(-3).join("\n"))}>
+      <button
+        type="button"
+        className="tail-clear"
+        aria-label="Clear logs"
+        disabled={!tail}
+        onClick={() => clear(lines.split("\n").slice(-3).join("\n"))}
+      >
         Clear logs
       </button>
       <pre aria-label="Robot service log output" tabIndex={0}>
-        {tail ? tail.split("\n").reverse().join("\n") : cleared ? "No new logs" : "Start Robot for logs"}
+        {tail
+          ? tail.split("\n").reverse().join("\n")
+          : cleared
+            ? "No new logs"
+            : "Start Robot for logs"}
       </pre>
     </>
   );

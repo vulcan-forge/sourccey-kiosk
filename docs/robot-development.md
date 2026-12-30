@@ -11,7 +11,7 @@ bun run robot:dev:stop
 ```
 
 These commands manage the touchscreen UI only. They never start, restart,
-upgrade, disarm or enable `sourccey-host`. The installed LeRobot/Sourccey host
+upgrade, disarm or enable `sourccey-host`. The installed Rust host
 remains the only action listener, camera owner, observation publisher and relay.
 Opening the dev UI sends status requests, not action-enable requests. An existing
 LAN/cloud control session continues. If touchscreen driving loses its UI during

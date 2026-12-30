@@ -317,7 +317,7 @@ test("development preview identifies itself and cannot request install or runtim
               maintenance_ready: true,
               version: "0.0.1-rc.9",
               current_version: "0.0.1-rc.8",
-              runtime_target: { "lerobot-robot-sourccey": "a".repeat(40) },
+              runtime_target: { implementation: "native", version: "0.1.0", protocol_version: 3 },
             };
           throw Error("Dev preview must not request an update job.");
         },
@@ -433,7 +433,7 @@ test("runtime repair and kiosk reinstall stay disabled without maintenance", asy
               message: "Maintenance required",
               configured: true,
               maintenance_ready: false,
-              runtime_target: { "lerobot-robot-sourccey": "a".repeat(40) },
+              runtime_target: { implementation: "native", version: "0.1.0", protocol_version: 3 },
             };
           throw Error("Unauthorized repair");
         },
@@ -470,7 +470,7 @@ test("authorized runtime repair requests only its fixed background job", async (
               message: "Ready",
               configured: true,
               maintenance_ready: true,
-              runtime_target: { "lerobot-robot-sourccey": "a".repeat(40) },
+              runtime_target: { implementation: "native", version: "0.1.0", protocol_version: 3 },
             };
           requests.push(command);
         },

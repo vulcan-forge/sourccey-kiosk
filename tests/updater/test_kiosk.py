@@ -1,9 +1,7 @@
-import io
 import json
 import os
 import shutil
 import sys
-import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -11,7 +9,6 @@ from fixtures import ROOT, ReleaseFixture, updater
 
 sys.path[:0] = [str(ROOT / "setup"), str(ROOT / "deploy/robot")]
 import hardware_setup
-import manager
 import provision
 import runtime_setup
 import station
@@ -29,30 +26,25 @@ class Kiosk(ReleaseFixture):
         self.progress_env.start()
         self.addCleanup(self.progress_env.stop)
 
-    def test_prompt_requires_saved_local_peer_and_idle_robot(self):
-        with patch.object(station, "SETTINGS", self.root), patch.object(station, "CACHE", self.root):
-            p = manager.PairPrompt()
-            host = manager.Supervisor()
+    def test_pairing_peer_requires_saved_local_origin_and_unpaired_robot(self):
+        with (
+            patch.object(station, "SETTINGS", self.root),
+            patch.object(station, "CACHE", self.root),
+        ):
             peer = "192.168.5.10"
-            self.assertIsNone(p.offer(peer))
-            station.handle(dict(op="environment",name="local",api="http://192.168.5.10:8791",portal="http://localhost:3001"))
-            self.assertIsNone(p.offer("192.168.5.11"))
-            for _ in range(14):
-                p.offer(peer)
-            token = p.offer(peer)
-            self.assertLessEqual(len(p.tokens), 12)
-            self.assertTrue(token)
-            p.request(peer, "invalid", host)
-            self.assertIsNone(host.pair_prompt)
-            p.request(peer, token, host)
-            self.assertTrue(host.pair_prompt)
-            self.assertNotIn(token, str(host.status()))
-            self.assertFalse(p.tokens)
-            host.mode="observe"
-            self.assertFalse(host.can_prompt({"control":{"actions_enabled":True}}))
-            self.assertFalse(host.can_prompt({"control":{"actions_enabled":False,"owner":"lan"}}))
+            self.assertFalse(station.pairing_peer(peer))
+            station.handle(
+                dict(
+                    op="environment",
+                    name="local",
+                    api="http://192.168.5.10:8791",
+                    portal="http://localhost:3001",
+                )
+            )
+            self.assertTrue(station.pairing_peer(peer))
+            self.assertFalse(station.pairing_peer("192.168.5.11"))
             station.save(station.credentials(), {"version": 2})
-            self.assertIsNone(p.offer(peer))
+            self.assertFalse(station.pairing_peer(peer))
 
     def test_runtime_installer_imports_with_isolated_python(self):
         import subprocess
@@ -111,28 +103,29 @@ class Kiosk(ReleaseFixture):
                     station.system_info()["devices"]["microphone"], expected
                 )
 
-    def test_existing_user_uv_needs_no_download(self):
-        binary = self.root / ".local/bin/uv"
-        binary.parent.mkdir(parents=True)
-        binary.write_text("#!/bin/sh\necho 'uv 0.9.1'\n")
-        binary.chmod(0o755)
+    def test_reject_legacy_runtime_before_staging_a_host(self):
+        (self.root / "robot").mkdir()
+        metadata = self.root / "robot/runtime.json"
         with (
-            patch.object(shutil, "which", return_value=None),
-            patch.object(
-                runtime_setup.urllib.request, "urlopen", side_effect=AssertionError
-            ),
+            patch.object(runtime_setup, "HERE", self.root),
+            patch.object(runtime_setup, "account_home", return_value=self.root),
+            patch.object(runtime_setup.shutil, "copyfile") as copy,
+            patch.object(runtime_setup.subprocess, "run") as run,
         ):
-            self.assertEqual(runtime_setup.find_uv(self.root), binary)
-
-    def test_invalid_uv_download_never_replaces_existing_binary(self):
-        binary = self.root / "uv"
-        binary.write_bytes(b"original")
-        with patch.object(
-            runtime_setup.urllib.request, "urlopen", return_value=io.BytesIO(b"corrupt")
-        ):
-            with self.assertRaisesRegex(ValueError, "SHA-256"):
-                runtime_setup.bootstrap_uv(binary)
-        self.assertEqual(binary.read_bytes(), b"original")
+            for spec in [
+                {"lerobot-vulcan": "legacy"},
+                {"implementation": "native", "protocol_version": 2, "version": "0.1.0"},
+                {
+                    "implementation": "native",
+                    "protocol_version": 3,
+                    "version": "unknown",
+                },
+            ]:
+                metadata.write_text(json.dumps(spec))
+                with self.assertRaisesRegex(ValueError, "Unsupported native runtime"):
+                    runtime_setup.activate_host("pi")
+            copy.assert_not_called()
+            run.assert_not_called()
 
     def test_exact_tag_and_wrong_signed_version(self):
         source = self.root / "release"
@@ -148,27 +141,6 @@ class Kiosk(ReleaseFixture):
             setup.fetch(dest, self.key, "v0.1.2", download)
         with self.assertRaises(updater.UpdateError):
             setup.fetch(dest, self.key, "v../latest", download)
-
-    def test_runtime_identity_reports_installed_revision_without_source_credentials(
-        self,
-    ):
-        package = Mock(version="0.2.11")
-        package.read_text.return_value = json.dumps(
-            {
-                "url": "https://private-token@example.test/repo.git",
-                "vcs_info": {"commit_id": "a" * 40},
-            }
-        )
-        manager.runtime_identity.cache_clear()
-        try:
-            with patch.object(
-                manager.importlib.metadata, "distribution", return_value=package
-            ):
-                identity = manager.runtime_identity()
-                self.assertEqual(identity, {"version": "0.2.11", "commit": "a" * 40})
-                self.assertNotIn("private-token", json.dumps(identity))
-        finally:
-            manager.runtime_identity.cache_clear()
 
     def test_preflight_is_read_only_and_conflicts_block_build_before_changes(self):
         device = updater.Updater()
@@ -190,164 +162,6 @@ class Kiosk(ReleaseFixture):
                     setup.main()
             build.assert_not_called()
             commands.assert_not_called()
-
-    def test_real_child_exclusion_stale_status_and_stop(self):
-        lock = self.root / "lock"
-        lock.touch()
-        host = manager.Supervisor()
-        with (
-            patch.object(manager, "LOCK", lock),
-            patch.object(manager, "RUN", self.root),
-            patch.dict(manager.JOBS, local=["-c", "import time;time.sleep(10)"]),
-            patch.dict(os.environ, KIOSK_PYTHON=sys.executable),
-        ):
-            old = host.epoch
-            host.handle({"op": "stop"})
-            with self.assertRaises(ValueError):
-                host.handle(dict(op="local", confirmed=True, epoch=old))
-            with updater.motion_lock(lock), self.assertRaises(BlockingIOError):
-                host.start("local")
-            token = host.handle(dict(op="local", confirmed=True, epoch=host.epoch))[
-                "session"
-            ]
-            try:
-                with self.assertRaises(ValueError):
-                    host.start("full")
-                with self.assertRaises(updater.UpdateError), updater.motion_lock(lock):
-                    pass
-                sample = self.root / "sample"
-                sample.write_text(
-                    json.dumps(dict(pid=host.process.pid, at=time.monotonic() - 4))
-                )
-                self.assertFalse(host.status()["sample"])
-                sample.write_text(
-                    json.dumps(dict(pid=host.process.pid, at=time.monotonic()))
-                )
-                drive = dict(
-                    op="drive",
-                    session=token,
-                    seq=1,
-                    key="w",
-                    time=time.time() * 1000,
-                    press=1,
-                    speed=0,
-                )
-                host.handle(drive)
-                with self.assertRaises(ValueError):
-                    host.handle(drive)
-                with self.assertRaises(ValueError):
-                    host.handle(dict(drive, seq=2, session="old"))
-            finally:
-                host.handle({"op": "stop"})
-                host.process.wait(timeout=3)
-                self.assertEqual(host.status()["mode"], "idle")
-            with updater.motion_lock(lock):
-                pass
-
-    def test_observation_host_enables_and_disarms_actions_without_restarting(self):
-        host = manager.Supervisor()
-        host.process = Mock(pid=123, poll=Mock(return_value=None))
-        host.mode = "observe"
-        host.observation_host = True
-        host.channel = Mock()
-        host.session = "observation-session"
-        with patch.object(manager, "RUN", self.root):
-            sample = self.root / "sample"
-
-            def report(enabled):
-                sample.write_text(
-                    json.dumps(
-                        {
-                            "pid": 123,
-                            "at": time.monotonic(),
-                            "control": {
-                                "actions_enabled": enabled,
-                                "request_id": host.control_request,
-                            },
-                        }
-                    )
-                )
-
-            report(False)
-            with patch.object(host, "start") as start:
-                result = host.handle(
-                    {"op": "remote", "confirmed": True, "epoch": host.epoch}
-                )
-                self.assertNotEqual(result["session"], "observation-session")
-                start.assert_not_called()
-            self.assertEqual(
-                json.loads(host.channel.send.call_args.args[0]),
-                {"actions": True, "request_id": host.control_request},
-            )
-            # Even a fresh sample cannot acknowledge an action request it has not processed.
-            report(False)
-            value = json.loads(sample.read_text())
-            value["control"]["request_id"] = "old-request"
-            sample.write_text(json.dumps(value))
-            self.assertEqual(host.status()["mode"], "remote")
-            self.assertGreater(host.transition, 0)
-            report(True)
-            self.assertEqual(host.status()["mode"], "remote")
-            host.handle({"op": "disarm"})
-            self.assertIsNone(host.session)
-            self.assertEqual(
-                json.loads(host.channel.send.call_args.args[0]),
-                {"actions": False, "request_id": host.control_request},
-            )
-            report(False)
-            self.assertEqual(host.status()["mode"], "observe")
-            host.process.send_signal.assert_not_called()
-            # Delayed confirmations cannot re-enable actions after the state changes.
-            with self.assertRaises(ValueError):
-                host.handle({"op": "remote", "confirmed": True, "epoch": "old"})
-
-    def test_touchscreen_input_requires_ready_actions_fresh_token_and_ownership(self):
-        host = manager.Supervisor()
-        host.mode = "remote"
-        host.session = "fresh"
-        host.channel = Mock()
-        state = {"sample": {"control": {"actions_enabled": True, "owner": None}}}
-        request = dict(
-            op="drive",
-            session="fresh",
-            seq=1,
-            key="q",
-            press=1,
-            speed=0,
-            time=time.time() * 1000,
-            begin=True,
-        )
-        with patch.object(host, "status", return_value=state):
-            host.handle(request)
-            self.assertEqual(json.loads(host.channel.send.call_args.args[0])[0], "q")
-            for owner in ("lan", "cloud"):
-                state["sample"]["control"]["owner"] = owner
-                with self.assertRaisesRegex(ValueError, "Workstation owns"):
-                    host.handle(dict(request, seq=2))
-            state["sample"]["control"]["owner"] = "kiosk"
-            host.handle(dict(request, seq=2, key=""))
-            with self.assertRaises(ValueError):
-                host.handle(dict(request, seq=3, session="old"))
-            state["sample"]["control"]["actions_enabled"] = False
-            with self.assertRaisesRegex(ValueError, "not enabled"):
-                host.handle(dict(request, seq=3))
-            state["sample"]["control"]["actions_enabled"] = True
-            host.transition = time.monotonic()
-            with self.assertRaises(ValueError):
-                host.handle(dict(request, seq=3))
-        self.assertEqual(host.channel.send.call_count, 2)
-
-    def test_automatic_start_only_starts_observations_and_stop_suspends_it(self):
-        host = manager.Supervisor()
-        host.auto_observe = True
-        host.next_observe = 0
-        with patch.object(host, "start") as start:
-            host.tick()
-            start.assert_called_once_with("observe")
-            host.handle({"op": "stop"})
-            host.next_observe = 0
-            host.tick()
-            start.assert_called_once()
 
     def test_pair_claim_preserves_identity_and_hides_secret(self):
         with (

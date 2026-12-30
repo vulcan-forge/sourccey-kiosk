@@ -16,7 +16,7 @@ keyboard, logs and signed software updates.
 
 On a fresh Pi 5, run `sudo python3 setup/setup.py` from a trusted full checkout.
 Setup downloads the signed package for the current tag or nearest first-parent
-release tag and bootstraps uv for the pinned robot environment. The package
+release tag. To test the native branch, use the development build below. The package
 determines which touchscreen features are available. Use `--tag vX.Y.Z` to
 select a published release, or `python3 setup/setup.py --build` as a regular
 user on a development Pi to compile unreleased changes.
@@ -133,8 +133,10 @@ required before the first customer release.
 
 ## Runtime boundary
 
-The separate systemd service owns one hardware session at a time. It uses
-the pinned Vulcan LeRobot and Sourccey packages. The observation-only host can stream cameras/sensors with motor actions disabled.
+The [Rust robot service](robot/README.md) owns hardware, observations,
+automatic calibration, torque release and factory QA. It starts with actions
+disabled. The [bench guide](docs/first-robot-trial.md) covers the first trial.
+System Python handles provisioning, updates, OS settings and diagnostics.
 Enable workstation control explicitly before sending fresh actions. The UI communicates over a
 private Unix socket. The workstation retains its own control and observation
 channels. See [Pi installation](docs/pi-install.md) for operating assumptions,

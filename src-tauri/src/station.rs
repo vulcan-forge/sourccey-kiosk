@@ -16,9 +16,9 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
         Some("audioStatus" | "audioDirection" | "audioVolume" | "audioTest")
     );
     match input["op"].as_str().unwrap_or_default() {
-        "status" | "observe" | "disarm" | "remote" | "local" | "stop" | "drive" | "calibrate"
-        | "full" | "qa" | "qaSection" | "maintenancePulse" | "untorque" | "audioStatus"
-        | "audioDirection" | "audioVolume" | "audioTest" => {
+        "status" | "calibration" | "observe" | "disarm" | "remote" | "local" | "stop" | "drive"
+        | "calibrate" | "full" | "qa" | "qaSection" | "maintenancePulse" | "untorque"
+        | "audioStatus" | "audioDirection" | "audioVolume" | "audioTest" => {
             let mut socket = UnixStream::connect(if audio {
                 "/run/sourccey-host/audio-control"
             } else {
@@ -34,10 +34,10 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
                 .read_to_end(&mut output)
                 .map_err(|_| "Robot request timed out")?;
         }
-        "system" | "calibration" | "logs" | "clearLogs" | "environmentStatus" | "saveHotspot"
-        | "hotspotSecret" | "wifiMode" | "pair" | "robotCode" | "robotDisplay" | "pairStatus"
-        | "environment" | "password" | "network" | "join" | "hotspot" | "activate" | "forget"
-        | "disconnect" | "ethernet" | "radio" => {
+        "system" | "logs" | "clearLogs" | "environmentStatus" | "saveHotspot" | "hotspotSecret"
+        | "wifiMode" | "pair" | "robotCode" | "robotDisplay" | "pairStatus" | "environment"
+        | "password" | "network" | "join" | "hotspot" | "activate" | "forget" | "disconnect"
+        | "ethernet" | "radio" => {
             let mut child = Command::new("/usr/bin/python3")
                 .args(["-I", "/usr/lib/sourccey-kiosk/station.py"])
                 .stdin(Stdio::piped())

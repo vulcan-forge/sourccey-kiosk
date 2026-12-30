@@ -60,7 +60,7 @@ fn check(code: i32) -> io::Result<i32> {
 }
 
 /// Front left, front right, rear left, rear right. Inputs are normalized
-/// body velocities in the same frame as the LeRobot Sourccey follower.
+/// body velocities in the same frame as the Sourccey follower.
 pub fn wheels(x: f64, y: f64, theta: f64, invert_forward: bool) -> io::Result<[f64; 4]> {
     if ![x, y, theta].iter().all(|v| (-1.0..=1.0).contains(v)) {
         return Err(invalid("invalid normalized velocity"));
@@ -181,6 +181,9 @@ impl Base {
         }
         result
     }
+    pub(crate) fn seek(&mut self, up: bool) -> io::Result<()> {
+        self.apply(4, if up { -1.0 } else { 1.0 })
+    }
     pub fn stop_lift(&mut self) -> io::Result<()> {
         self.lift = Lift::default();
         self.zero(4)
@@ -219,6 +222,14 @@ impl LiftSensor {
         })
     }
     pub fn read(&mut self, cal: &LiftCalibration) -> io::Result<f64> {
+        let value = cal.position(self.adc()?)?;
+        if self.previous.is_some_and(|x| (value - x).abs() > 40.) {
+            return Err(invalid("unstable lift ADC feedback"));
+        }
+        self.previous = Some(value);
+        Ok(value)
+    }
+    pub(crate) fn adc(&mut self) -> io::Result<u16> {
         let mut total = 0u32;
         let mut low = 1023;
         let mut high = 0;
@@ -235,16 +246,11 @@ impl LiftSensor {
             high = high.max(raw);
             total += u32::from(raw);
         }
-        let value = cal.position(((total + 5) / 10) as u16)?;
-        if low == 0
-            || high == 1023
-            || high - low > 64
-            || self.previous.is_some_and(|x| (value - x).abs() > 40.)
-        {
+
+        if low == 0 || high == 1023 || high - low > 64 {
             return Err(invalid("unstable lift ADC feedback"));
         }
-        self.previous = Some(value);
-        Ok(value)
+        Ok(((total + 5) / 10) as u16)
     }
 }
 impl Drop for LiftSensor {

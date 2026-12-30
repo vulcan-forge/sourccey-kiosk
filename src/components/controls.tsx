@@ -56,7 +56,14 @@ export default function Controls() {
     state?.mode === "remote" && state.sample.control?.actions_enabled === true;
   const accepting = state?.mode === "remote";
   const canEnable =
-    state?.protocol === 1 && ["idle", "observe"].includes(state.mode);
+    state?.protocol === 1 &&
+    (state.runtime?.implementation === "native"
+      ? state.mode === "observe" &&
+        state.sample.control?.actions_enabled === false &&
+        !state.sample.control.owner &&
+        !Object.keys(state.sample.control.drivers ?? {}).length &&
+        state.maintenance?.result !== "running"
+      : ["idle", "observe"].includes(state.mode));
   const saved = usePoll<Record<string, { saved: boolean }>>(
     "calibration",
     10000,
@@ -68,7 +75,8 @@ export default function Controls() {
   );
   const owner = state?.sample.control?.owner;
   const workstation = owner === "lan" || owner === "cloud";
-  const remoteActive = Object.keys(state?.sample.control?.drivers ?? {}).length > 0;
+  const remoteActive =
+    Object.keys(state?.sample.control?.drivers ?? {}).length > 0;
   return (
     <>
       <section className="box robot-controls">
@@ -77,7 +85,8 @@ export default function Controls() {
             className={(accepting ? "stop" : "green") + " action-button"}
             disabled={
               busy ||
-              target === false || (target === true && !accepting) ||
+              target === false ||
+              (target === true && !accepting) ||
               (!canEnable && !accepting) ||
               state?.stopping
             }

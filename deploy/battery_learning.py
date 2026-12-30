@@ -8,6 +8,8 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import battery_setup
+
 ROOT = Path.home() / ".local/state/sourccey/battery"
 SAMPLE_S = 5
 # C/5 for the standard 10 Ah pack. The tighter band is a screening policy,
@@ -218,35 +220,33 @@ def survey(host, root):
 class Gauge:
     """Read only while holding the kiosk hardware lock with the host stopped."""
 
-    def __init__(self):
-        from lerobot_robot_sourccey.battery.configure_bq34z100 import BQ34Z100R2
-
-        self.device = BQ34Z100R2(1, 0x55)
-        control = self.device.read_control_subcmd
-        if (control(1), control(2), control(8)) != (0x0100, 0x0201, 0x4203):
-            raise ValueError(
-                "Expected BQ34Z100-R2 firmware 0201 and GoldenMate chemistry 4203."
-            )
+    @staticmethod
+    def verify(device):
+        if device.chem_id != 0x4203:
+            raise ValueError("Expected GoldenMate chemistry 4203.")
 
     def block(self, cls, index=0):
-        data = bytes(self.device.read_df_block(cls, index))
-        if len(data) != 32 or data in (bytes(32), b"\xff" * 32):
-            raise ValueError(f"Unreadable gauge block {cls}/{index}.")
-        return data
+        with battery_setup.reader() as device:
+            self.verify(device)
+            return device.read_df_block(cls, index)
 
     def read(self):
-        from smbus2 import SMBus
-
-        cs = self.device.read_control_subcmd(0)
-        state = self.block(82)
-        with SMBus(1) as bus:
+        with battery_setup.reader() as device:
+            self.verify(device)
+            bus = device.bus
+            cs = device.control(0)
+            state = device.read_df_block(82)
 
             def word(reg):
                 return bus.read_word_data(0x55, reg)
 
-            if bus.read_byte_data(0x55, 0x21) != 1 or word(0x3C) != 10000:
+            if (
+                bus.read_byte_data(0x55, 0x21) != 1
+                or bus.read_byte_data(0x55, 0x20) != 1
+                or word(0x3C) != 10000
+            ):
                 raise ValueError(
-                    "Check current scaling and design capacity before continuing."
+                    "Check current and voltage scaling and design capacity before continuing."
                 )
             raw = word(0x0A)
             flags = word(0x0E)
