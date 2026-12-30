@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, Logs, refreshRobotStatus, usePoll, type State } from "./station";
+import { robotAccess } from "./connector";
 import Link from "next/link";
 import { Icon } from "./icon";
 
@@ -9,6 +10,7 @@ export default function Controls() {
     [session, set] = useState(""),
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
+  const [selection, select] = useState<{scope:string;parts:string[]}>({scope:"",parts:[]});
   const [target, setTarget] = useState<boolean | null>(null);
   // Only poll at high frequency while confirming an explicit change.
   useEffect(() => {
@@ -42,8 +44,14 @@ export default function Controls() {
       const reply = await call<{ session?: string }>(op, {
         confirmed: true,
         epoch: state?.epoch,
+        ...(op === "remote" && access.profile ? {
+          studioBoot: access.profile.boot, studioParts: grants,
+        } : {}),
       });
-      if (op === "remote") set(reply.session ?? "");
+      if (op === "remote") {
+        selectParts([]);
+        set(reply.session ?? "");
+      }
       setTarget(op === "remote");
       void refreshRobotStatus();
     } catch (error) {
@@ -73,6 +81,11 @@ export default function Controls() {
       saved?.[side]?.saved === false ||
       (actions && state?.sample.capabilities?.arms?.[side]?.ready === false),
   );
+  const access = robotAccess(state?.sample.capabilities, state?.sample.control,
+    !!state?.sample.pid && (accepting || state.mode === "observe"));
+  const scope = JSON.stringify([state?.epoch, access.profile]);
+  const grants = selection.scope === scope ? selection.parts : [];
+  function selectParts(parts:string[]) { select({scope,parts}); }
   const owner = state?.sample.control?.owner;
   const workstation = owner === "lan" || owner === "cloud";
   const remoteActive =
@@ -85,9 +98,8 @@ export default function Controls() {
             className={(accepting ? "stop" : "green") + " action-button"}
             disabled={
               busy ||
-              target === false ||
-              (target === true && !accepting) ||
-              (!canEnable && !accepting) ||
+              target === false || (target === true && !accepting) ||
+              ((!canEnable || access.invalid) && !accepting) ||
               state?.stopping
             }
             aria-pressed={actions}
@@ -117,6 +129,29 @@ export default function Controls() {
         )}
         {state?.message && <p role="status">{state.message}</p>}
         {error && <p role="alert">{error}</p>}
+        {state?.sample.capabilities && (
+          <div aria-label="Studio access" role="group">
+            <strong>Studio access</strong>
+            {access.profile && state.mode === "observe" && (
+              <fieldset disabled={busy || target !== null || state.sample.control?.studio_enabled === false}>
+                <legend>Allow Studio control on next start</legend>
+                {state.sample.control?.studio_enabled === false && <p>Studio control is disabled on this host.</p>}
+                {access.parts.map(part => (
+                  <label key={part} style={{display:"inline-flex",gap:6,padding:10}}>
+                    <input type="checkbox" checked={grants.includes(part)}
+                      onChange={e => selectParts(e.target.checked ? [...grants,part] : grants.filter(p=>p!==part))}/>
+                    {({base:"Base",lift:"Lift",left:"Left arm",right:"Right arm"})[part]}
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            <p className="hint">
+              {access.invalid ? "Unsupported robot profile" : access.parts.map(part =>
+                ({base: "Base", lift: "Lift", left: "Left arm", right: "Right arm"})[part]
+                + " · " + access.status(part)).join("  /  ")}
+            </p>
+          </div>
+        )}
         <Logs />
       </section>
       {actions && (
@@ -132,11 +167,14 @@ export default function Controls() {
             </p>
           ) : remoteActive ? (
             <p role="status">Remote driver active. Wait for release.</p>
-          ) : session && state.sample.capabilities ? (
+          ) : session && state.sample.capabilities && !access.invalid ? (
             <Pad
               key={session}
               session={session}
-              caps={state.sample.capabilities}
+              caps={{ ...state.sample.capabilities,
+                base_ready: state.sample.capabilities.base_ready && access.parts.includes("base"),
+                lift_ready: state.sample.capabilities.lift_ready && access.parts.includes("lift"),
+              }}
             />
           ) : (
             <p className="hint">

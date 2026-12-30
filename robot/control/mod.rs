@@ -26,6 +26,7 @@ pub struct Controller<B: Board> {
     request_id: Option<String>,
     error: Option<&'static str>,
     armed_at: u64,
+    studio_parts: [bool; 4],
 }
 impl<B: Board> Controller<B> {
     pub fn new(board: B) -> Self {
@@ -38,6 +39,7 @@ impl<B: Board> Controller<B> {
             request_id: None,
             error: None,
             armed_at: 0,
+            studio_parts: [false; 4],
         }
     }
     pub fn enabled(&self) -> bool {
@@ -56,13 +58,19 @@ impl<B: Board> Controller<B> {
             }
         }
         let owner = owners.contains(&Some(Source::Kiosk)).then_some("kiosk");
-        json!({"control":{"drivers":drivers,"owner":owner,"actions_enabled":self.enabled,"error":self.error.unwrap_or(""),"request_id":self.request_id},
+        let grants: Vec<_> = PARTS
+            .into_iter()
+            .zip(self.studio_parts)
+            .filter_map(|(part, granted)| granted.then_some(part))
+            .collect();
+        json!({"control":{"studio_parts":grants,"drivers":drivers,"owner":owner,"actions_enabled":self.enabled,"error":self.error.unwrap_or(""),"request_id":self.request_id},
          "capabilities":{"command_expiry":true,"stop_motion":true,"persistent_actions":true,"motion_commands":self.enabled,
          "base_ready":base,"lift_ready":lift,"joint_feedback":true,"joint_units":"normalized","joint_range":[-100,100],"gripper_range":[0,100],
          "arms":{"left":{"ready":left},"right":{"ready":right}}}})
     }
     pub fn stop(&mut self) {
         self.leases = Leases::default();
+        self.studio_parts = [false; 4];
         self.held = None;
         self.last_press = 0;
         if self.enabled && self.board.disable().is_err() {
@@ -102,7 +110,13 @@ impl<B: Board> Controller<B> {
         {
             return false;
         }
-        let Ok(parts) = self.leases.claim(a, s, self.board.ready(), now, wall) else {
+        let mut ready = self.board.ready();
+        if matches!(s, Source::Lan(_)) {
+            for (r, granted) in ready.iter_mut().zip(self.studio_parts) {
+                *r &= granted
+            }
+        }
+        let Ok(parts) = self.leases.claim(a, s, ready, now, wall) else {
             return false;
         };
         if let Err(e) = self.board.apply(a, parts) {
@@ -117,11 +131,16 @@ impl<B: Board> Controller<B> {
         struct Mode {
             actions: bool,
             request_id: String,
+            #[serde(default)]
+            studio_parts: Vec<String>,
         }
         if let Ok(v) = serde_json::from_slice::<Mode>(raw) {
             if v.request_id.is_empty() || v.request_id.len() > 64 {
                 return false;
             }
+            let Ok(grants) = crate::networking::connector::grants(&v.studio_parts) else {
+                return false;
+            };
             self.request_id = Some(v.request_id);
             self.error = None;
             self.stop();
@@ -132,6 +151,7 @@ impl<B: Board> Controller<B> {
                     let _ = self.board.disable();
                 } else {
                     self.enabled = true;
+                    self.studio_parts = grants;
                     self.armed_at = wall
                 }
             }

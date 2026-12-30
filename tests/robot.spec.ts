@@ -146,6 +146,9 @@ test.beforeEach(async ({ page }) => {
                           drivers: Reflect.get(window, "drivers"),
                         },
                         capabilities: {
+                          connector: Reflect.get(window, "profile"),
+                          command_expiry: true,
+                          stop_motion: true,
                           base_ready: true,
                           lift_ready: Reflect.get(window, "liftReady"),
                           arms: {},
@@ -178,7 +181,7 @@ test.beforeEach(async ({ page }) => {
               return {};
             case "system":
               return {
-                ip: "",
+                ip: Reflect.get(window, "networkData")?.ip ?? "",
                 username: "testrobot",
                 thermal: { temperature_celsius: null, fan_speed_rpm: null },
                 devices: Reflect.get(window, "hardwareDevices") ?? {},
@@ -282,6 +285,54 @@ test("one action button enables drive, sends release on blur and keeps observati
   ).toBeEnabled();
   await expect(forward).toHaveCount(0);
 });
+test("network summaries keep long addresses in adapter details", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 480 });
+  const ipv6 = "2001:db8:1234:5678:9abc:def0:1234:5678";
+  const mac = "02:00:00:00:00:01";
+  await page.addInitScript(
+    ({ ipv6, mac }) =>
+      Object.assign(window, {
+        networkData: {
+          ip: ipv6 + " 192.0.2.7",
+          devices: [
+            ["wlan0", "wifi", "connected", "Workshop"],
+            ["eth0", "ethernet", "disconnected", ""],
+          ],
+          addresses: {
+            wlan0: { mac, ips: ["192.0.2.7", ipv6] },
+            eth0: { mac: "02:00:00:00:00:02", ips: [] },
+          },
+        },
+      }) && true,
+    { ipv6, mac },
+  );
+  await page.goto("/settings/network/");
+  const summary = page.locator("#network");
+  await expect(summary).toContainText("192.0.2.7");
+  await expect(summary).not.toContainText(ipv6);
+  await expect(summary).not.toContainText(mac);
+  await page.screenshot({ path: test.info().outputPath("summary.png") });
+  await summary.getByRole("button", { name: "Network details" }).click();
+  const dialog = page.getByRole("dialog");
+  const wifi = dialog.locator("section").filter({ hasText: "wlan0" });
+  await expect(wifi).toContainText(mac);
+  await expect(wifi).toContainText(ipv6);
+  await expect(dialog.getByText("02:00:00:00:00:02")).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("details.png") });
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await dialog.getByRole("button", { name: "Close dialog" }).click();
+  const quick = page.getByRole("button", { name: "Open network settings" });
+  await expect(quick).toContainText("192.0.2.7");
+  await expect(quick).not.toContainText(ipv6);
+  await quick.click();
+  await dialog.getByRole("button", { name: "View network details" }).click();
+  await expect(wifi).toContainText(mac);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await expect(dialog).not.toContainText(mac);
+});
+
 test("touch keyboard edits a network password without persisting it", async ({
   page,
 }) => {
@@ -291,13 +342,49 @@ test("touch keyboard edits a network password without persisting it", async ({
   const input = page
     .getByRole("dialog")
     .getByLabel("Network password", { exact: true });
+  await expect(input).toHaveAttribute("type", "password");
   await input.click();
-  for (const name of ["a", "b", "⌫", "c", "Done"])
+  await page.getByRole("button", { name: "a", exact: true }).click();
+  await page.getByRole("button", { name: "Show network password" }).click();
+  await expect(input).toHaveAttribute("type", "text");
+  await expect(input).toHaveValue("a");
+  for (const name of ["b", "⌫", "c", "Done"])
     await page.getByRole("button", { name, exact: true }).click();
+  await page.getByRole("button", { name: "Hide network password" }).click();
+  await expect(input).toHaveAttribute("type", "password");
   await expect(input).toHaveValue("ac");
   await expect(page.getByRole("dialog")).toContainText("Workshop");
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
 });
+test("Studio part grants require selection for the current host", async ({ page }) => {
+  await page.goto("/robot/");
+  await page.evaluate(() => sessionStorage.setItem("fixtureMode","observe"));
+  await page.addInitScript(() => {
+    Reflect.set(window,"profile",{version:1,device:"bench",boot:"session",revision:"one",parts:["base","lift"]});
+  });
+  await page.reload();
+  const base=page.getByRole("checkbox",{name:"Base"});
+  await expect(base).not.toBeChecked();
+  await base.check();
+  await page.evaluate(()=>Reflect.set(window,"profile",{version:1,device:"bench",boot:"next",revision:"one",parts:["base","lift"]}));
+  await expect(base).not.toBeChecked();
+  await page.getByRole("checkbox",{name:"Lift"}).check();
+  await page.getByRole("button",{name:"Start Robot",exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>Reflect.get(window,"actions").find((x:{op:string})=>x.op==="remote"))).toMatchObject({studioParts:["lift"],studioBoot:"next"});
+});
+
+test("connector limits touchscreen axes and reports Studio access", async ({page}) => {
+  await page.goto("/robot/");
+  await page.evaluate(() => Reflect.set(window, "profile",
+    {version:1,device:"bench",boot:"session",revision:"one",parts:["base"]}));
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
+  await expect(page.getByRole("group", {name:"Studio access"})).toContainText("Base · Ready");
+  await expect(page.getByText("Lift up")).toBeDisabled();
+  await page.evaluate(() => Reflect.set(window, "drivers", {base:"lan"}));
+  await expect(page.getByRole("group", {name:"Studio access"})).toContainText("Base · Studio");
+  await expect(page.getByText("Remote driver active. Wait for release.")).toBeVisible();
+});
+
 test("offline controls stay disabled", async ({ page }) => {
   await page.addInitScript(() => Object.assign(window, { isTauri: false }));
   await page.goto("/robot/");

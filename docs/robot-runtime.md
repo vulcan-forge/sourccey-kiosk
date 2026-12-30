@@ -49,3 +49,42 @@ The terminal helper calls the same private socket. `robot-control status`
 is passive. `robot-control start` requests action acceptance and
 `robot-control stop` disarms. Never rely on a software stop alone. Keep
 the independent power cutoff accessible throughout any powered test.
+
+## Studio connector
+
+The Rust service sends the discovery ID, a fresh boot UUID and a fixed
+physical mapping revision in its connector v1 profile. Change the revision
+in `robot/networking/connector.rs` with any physical remapping. Both shoulder
+and mirrored gripper directions follow Studio protocol 3, including older
+calibration imports. The offline kiosk copy of `src/components/connector.ts`
+should match Studio's `packages/sdk/connector.ts`.
+
+With LAN control explicitly enabled, open Robot and select Studio access
+before Start Robot. No selection means Studio can only observe. Stop before
+changing the selection. Local drive uses its own socket. A selected part still
+requires healthy feedback, local authorization and an available lease.
+The native LAN receiver checks the full binding and rejects duplicate
+command IDs, unknown fields, expired packets and mixed requests containing a
+denied part. A valid stop remains independent of grants. This protocol does
+not authenticate LAN peers. Keep the network isolated.
+
+Use `STUDIO_BRIDGE` and `STUDIO_PYTHON` as in [the native test instructions](../robot/README.md).
+The real socket test runs the Studio profile negotiator and command encoder
+with the Rust telemetry encoder and bound packet receiver. The codec test
+also covers telemetry-only startup before the cameras are ready.
+
+### Reproduce the connection measurement
+
+With the bridge test environment configured, run the following in `robot/`.
+
+```sh
+cargo test --locked --test lan studio_first_observation_benchmark -- --ignored --nocapture
+```
+
+This uses a warm Python process, 50 fresh loopback connections per path,
+a small marker packet and staggered connection times. On the Windows
+development machine, the 66 ms timer measured 35.970 ms median and 64.389 ms
+p95. Waiting on socket writability measured 0.819 ms median and 0.983 ms p95.
+This isolates the wait for the first packet. It excludes discovery, camera
+capture, UI rendering, actual robot control and the Pi network. The active
+motor loop never waits for the observation socket.

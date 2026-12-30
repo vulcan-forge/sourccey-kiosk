@@ -13,6 +13,7 @@ import { BatteryIcon, batteryView, type Battery } from "./battery";
 import { Icon } from "./icon";
 import { HomeUpdateLink } from "./update-activity";
 import { Modal } from "./modal";
+import { compactAddress } from "./network-address";
 import type { AudioState } from "./audio-state";
 const NetworkPanel = lazy(() => import("./wifi-picker"));
 import { usePathname } from "next/navigation";
@@ -56,6 +57,8 @@ export type State = {
     pid?: number;
     control?: {
       actions_enabled?: boolean;
+      studio_parts?: string[];
+      studio_enabled?: boolean;
       owner?: string | null;
       drivers?: Record<string, string>;
       error?: string;
@@ -355,7 +358,7 @@ export function HeaderStatus() {
         >
           <Icon name="network" />
           <span className="header-status-label">
-            Network<small>{sys?.ip || "Status unavailable"}</small>
+            Network<small>{compactAddress(sys?.ip) || "Status unavailable"}</small>
           </span>
         </button>
       </div>
@@ -726,7 +729,7 @@ export function Overview() {
                 <Icon name="ethernet" />
                 Network
               </span>
-              <b className="tile-address">{sys?.ip || "Unavailable"}</b>
+              <b className="tile-address">{compactAddress(sys?.ip) || "Unavailable"}</b>
             </span>
             <Icon name="arrow" className="chevron" />
           </button>

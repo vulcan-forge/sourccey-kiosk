@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { compactAddress } from "./network-address";
 import { call, usePoll, type System } from "./station";
 export default function Settings() {
   const sys = usePoll<System & { username?: string }>("system", 10000);
@@ -52,7 +53,7 @@ export default function Settings() {
         <dl>
           <div className="row">
             <dt>IP Address</dt>
-            <dd>{sys?.ip || "Unavailable"}</dd>
+            <dd>{compactAddress(sys?.ip) || "Unavailable"}</dd>
           </div>
           <div className="row">
             <dt>Username</dt>

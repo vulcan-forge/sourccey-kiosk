@@ -3,12 +3,13 @@
 import ast
 import json
 import math
-from pathlib import Path
 import sys
+from pathlib import Path
 
 sys.path.insert(0, str(Path("robot-protocol").resolve()))
 import sourccey_pb2
-from robot_control import MotionControls, PROTOCOL_VERSION
+from connector import negotiate
+from robot_control import PROTOCOL_VERSION, MotionControls
 
 # Load only the real parser and its byte budget. Importing worker.py would start
 # its stdin command loop and create a ZeroMQ context.
@@ -19,7 +20,12 @@ tree.body = [
     or (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
         and node.targets[0].id == "MAX_CAMERA_BYTES")
 ]
-exec(compile(tree, "worker.py", "exec"))
+parser_scope = {
+    "sourccey_pb2": sourccey_pb2, "PROTOCOL_VERSION": PROTOCOL_VERSION,
+    "math": math, "json": json,
+}
+exec(compile(tree, "worker.py", "exec"), parser_scope)
+parse_observation = parser_scope["parse_observation"]
 source = sys.stdin.buffer
 columns = json.loads(source.readline())
 for size in (4, 127, 128, 16383, 16384, 100000):
@@ -29,6 +35,12 @@ for size in (4, 127, 128, 16383, 16384, 100000):
     assert obs["state"] == {name: float(i) for i, name in enumerate(columns)}
     assert len(frames["front_left"]) == size
     assert len(obs["telemetry"]["padding"]) == size
+
+
+length = int.from_bytes(source.read(4), "little")
+version, obs, frames = parse_observation(source.read(length))
+assert version == 3 and not frames and not obs["state"]
+negotiate({"device_id": "bench"}, obs["telemetry"])
 
 
 class Collector:

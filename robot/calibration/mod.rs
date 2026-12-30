@@ -80,6 +80,9 @@ impl ArmCalibration {
             // saved before positive-up became the shoulder convention.
             if index == 1 {
                 motor.drive_mode = u8::from(side == Side::Left);
+            } else if index == 5 {
+                // Protocol 3 follower jaws are mirrored. Override stale profiles.
+                motor.drive_mode = u8::from(side == Side::Right);
             }
             motors.push(motor);
         }
@@ -171,8 +174,14 @@ mod tests {
                 c.position(1, 100).unwrap(),
                 if side == Side::Left { 100. } else { -100. }
             );
-            assert_eq!(c.position(5, 100).unwrap(), 0.);
-            assert_eq!(c.ticks(5, 100.).unwrap(), 3100);
+            assert_eq!(
+                c.position(5, 100).unwrap(),
+                if side == Side::Left { 0. } else { 100. }
+            );
+            assert_eq!(
+                c.ticks(5, 100.).unwrap(),
+                if side == Side::Left { 3100 } else { 100 }
+            );
             for i in 0..6 {
                 for tick in 100..=3100 {
                     let normalized = c.position(i, tick).unwrap();

@@ -101,3 +101,34 @@ fn malformed_frames_never_enable_or_move() {
     assert_eq!(c.board.moves, 0);
     assert!(!c.enabled());
 }
+
+#[test]
+fn lan_grants_are_per_part_and_cleared_by_stop() {
+    let mut c = Controller::new(Fake::default());
+    let lan = Source::Lan("127.0.0.1".parse().unwrap());
+    let mut a = Action {
+        values: [None; 16],
+        untorque: [None; 2],
+        stop: false,
+        expires_at_ms: 1300,
+        prefer_joint_feedback: false,
+    };
+    a.values[13] = Some(0.4);
+    c.local(ENABLE, 10, 1000);
+    assert!(!c.accept(&a, lan, 11, 1001));
+    c.stop();
+    c.local(
+        br#"{"actions":true,"request_id":"x","studio_parts":["base"]}"#,
+        10,
+        1000,
+    );
+    assert_eq!(c.status()["control"]["studio_parts"], json!(["base"]));
+    a.values[12] = Some(0.);
+    assert!(!c.accept(&a, lan, 11, 1001));
+    assert_eq!(c.board.moves, 0);
+    a.values[12] = None;
+    assert!(c.accept(&a, lan, 12, 1002));
+    a.stop = true;
+    assert!(c.accept(&a, lan, 13, 1003));
+    assert_eq!(c.status()["control"]["studio_parts"], json!([]));
+}

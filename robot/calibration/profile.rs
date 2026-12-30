@@ -166,7 +166,7 @@ impl ArmCalibration {
             }
             doc[JOINTS[i]] = json!(Motor {
                 id: side.first() + i as u8,
-                drive_mode: u8::from(i == 5 || (left && i == 1)),
+                drive_mode: u8::from((!left && i == 5) || (left && i == 1)),
                 homing_offset: offset,
                 range_min: low as u16,
                 range_max: high as u16
@@ -206,6 +206,17 @@ mod tests {
     fn fixture_does_not_cross_seams() {
         assert!(ArmCalibration::from_fixture(Side::Right, [1024; 6], [(1, 4094, 0); 6]).is_err());
         assert!(LiftCalibration::from_stops(2, 50).is_err());
+        for side in [Side::Left, Side::Right] {
+            let a = arm(side);
+            let m = a.motors[5];
+            let (closed, open) = if side == Side::Left {
+                (m.range_min, m.range_max)
+            } else {
+                (m.range_max, m.range_min)
+            };
+            assert_eq!(a.ticks(5, 0.).unwrap(), closed);
+            assert_eq!(a.ticks(5, 100.).unwrap(), open);
+        }
         assert_eq!(arm(Side::Left).position(1, 3800).unwrap(), -100.);
         assert_eq!(arm(Side::Right).position(1, 296).unwrap(), -100.);
     }

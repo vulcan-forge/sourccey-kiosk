@@ -524,9 +524,35 @@ mod station {
                     if op == "observe" {
                         return Ok((json!({}), None));
                     }
+                    let mut selected = Vec::<String>::new();
+                    if let Some(request) = r.get("studioParts") {
+                        let profile = &self.sample["capabilities"]["connector"];
+                        if profile["version"] != 1
+                            || profile["boot"].as_str().is_none()
+                            || profile["boot"] != r["studioBoot"]
+                        {
+                            return Err("Robot changed. Review Studio access again.");
+                        }
+                        selected = serde_json::from_value(request.clone())
+                            .map_err(|_| "Invalid Studio selection")?;
+                        crate::networking::connector::grants(&selected)?;
+                        if !selected.is_empty()
+                            && (self.sample["control"]["studio_enabled"] != true
+                                || selected.iter().any(|part| {
+                                    !profile["parts"]
+                                        .as_array()
+                                        .is_some_and(|all| all.iter().any(|p| p == part))
+                                }))
+                        {
+                            return Err("Studio control disabled or part unavailable.");
+                        }
+                    }
                     self.prompt = None;
                     jobs.status = Value::Null;
-                    let packet = self.transition(true, &mut token);
+                    let mut packet = self.transition(true, &mut token);
+                    if !selected.is_empty() {
+                        packet["studio_parts"] = json!(selected);
+                    }
                     Ok((json!({"session":self.session}), Some(packet)))
                 }
                 "drive" => {
@@ -898,6 +924,35 @@ mod tests {
         s.request(&arm(), 10., 0, token).unwrap();
         s.update(sample(true));
         s
+    }
+    #[test]
+    fn grants_require_current_boot_and_an_enabled_transport() {
+        let mut s = State::new("first".into());
+        let mut frame = sample(false);
+        frame["capabilities"] =
+            json!({"connector":{"version":1,"boot":"b","parts":["base","lift"]}});
+        let mut req = arm();
+        req["studioParts"] = json!(["base"]);
+        req["studioBoot"] = json!("b");
+        s.update(frame.clone());
+        assert!(s.request(&req, 10., 0, token).is_err());
+        frame["control"]["studio_enabled"] = json!(true);
+        s.update(frame);
+        for bad in [
+            json!(["base", "base"]),
+            json!(["left"]),
+            json!(["other"]),
+            json!(1),
+        ] {
+            req["studioParts"] = bad;
+            assert!(s.request(&req, 10., 0, token).is_err());
+        }
+        req["studioParts"] = json!(["base"]);
+        req["studioBoot"] = json!("old");
+        assert!(s.request(&req, 10., 0, token).is_err());
+        req["studioBoot"] = json!("b");
+        let packet = s.request(&req, 10., 0, token).unwrap().1.unwrap();
+        assert_eq!(packet["studio_parts"], json!(["base"]));
     }
     #[test]
     fn requires_explicit_epoch_and_matching_ack() {

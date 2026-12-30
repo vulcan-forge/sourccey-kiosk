@@ -2,6 +2,7 @@
 //! allocations. Unknown control fields fail closed. An observation only includes
 //! complete groups because proto3 decoders infer zero for omitted scalar fields.
 use serde_json::{json, Value};
+pub mod connector;
 
 pub const PROTOCOL_VERSION: u8 = 3;
 pub const DISCOVERY_PORT: u16 = 42111;
@@ -135,6 +136,15 @@ fn column(key: &[u8]) -> WireResult<usize> {
 /// A successful decode is not authorization. The caller must verify ownership,
 /// readiness, freshness at actual dispatch, and hardware-specific constraints.
 pub fn decode_action(packet: &[u8], now_ms: u64) -> WireResult<Action> {
+    decode_packet(packet, now_ms, None).map(|(a, _)| a)
+}
+fn decode_packet(
+    packet: &[u8],
+    now_ms: u64,
+    binding: Option<&[u8]>,
+) -> WireResult<(Action, Option<[u8; 16]>)> {
+    let mut bound = false;
+    let mut command_id = None;
     if packet.len() > MAX_COMMAND_BYTES {
         return Err("oversized command");
     }
@@ -182,6 +192,18 @@ pub fn decode_action(packet: &[u8], now_ms: u64) -> WireResult<Action> {
             64 => version = input.varint()?,
             80 => deadline = input.varint()?,
             88 => prefer_joint_feedback = input.flag()?,
+            98 if binding.is_some() => {
+                let bytes = input.bytes()?;
+                bound = Some(bytes) == binding;
+            }
+            106 if binding.is_some() => {
+                command_id = Some(
+                    input
+                        .bytes()?
+                        .try_into()
+                        .map_err(|_| "invalid command id")?,
+                )
+            }
             _ => return Err("unknown command field"),
         }
     }
@@ -205,13 +227,19 @@ pub fn decode_action(packet: &[u8], now_ms: u64) -> WireResult<Action> {
     if updates & (1 << 18) != 0 && (!flags[2] || updates != 1 << 18) {
         return Err("invalid stop command");
     }
-    Ok(Action {
-        values: std::array::from_fn(|i| (updates & (1 << i) != 0).then_some(values[i])),
-        untorque: std::array::from_fn(|i| (updates & (1 << (16 + i)) != 0).then_some(flags[i])),
-        stop: flags[2],
-        expires_at_ms: deadline,
-        prefer_joint_feedback,
-    })
+    if !flags[2] && binding.is_some() && (!bound || command_id.is_none()) {
+        return Err("missing or foreign connector identity");
+    }
+    Ok((
+        Action {
+            values: std::array::from_fn(|i| (updates & (1 << i) != 0).then_some(values[i])),
+            untorque: std::array::from_fn(|i| (updates & (1 << (16 + i)) != 0).then_some(flags[i])),
+            stop: flags[2],
+            expires_at_ms: deadline,
+            prefer_joint_feedback,
+        },
+        command_id,
+    ))
 }
 
 fn varint(out: &mut Vec<u8>, mut n: usize) {
@@ -273,7 +301,14 @@ pub fn encode_observation(
     for (i, (start, end)) in GROUPS.iter().copied().enumerate() {
         present |= group(out, i, &values[start..end]);
     }
-    if !present {
+    // Studio v1 verifies the profile and clock before admitting a camera-free
+    // observation. Never manufacture motor feedback during device startup.
+    if !(present
+        || telemetry["capabilities"]["connector"]["version"] == 1
+            && telemetry["host_time_ms"]
+                .as_u64()
+                .is_some_and(|t| (1..1 << 53).contains(&t)))
+    {
         return Err("no complete observation");
     }
     out.extend([48, PROTOCOL_VERSION, 58]);

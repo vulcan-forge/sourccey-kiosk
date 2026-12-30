@@ -1,9 +1,9 @@
 """Assemble the offline Pi trial on a build machine using only the standard library."""
 import hashlib
 import io
-from pathlib import Path
-import tarfile
 import sys
+import tarfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 

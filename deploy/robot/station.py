@@ -193,8 +193,11 @@ def pairing(refresh, code="", registration=None):
         return {"environment": env, "portal": domain, "status": None}
     path = credentials()
     state = read(path, {})
-    if not code and state.get("relay_http_base_url") not in (None, api):
-        raise ValueError("Pairing environment mismatch")
+    # A local Studio PC can change addresses. Never send the old token to the
+    # new server or erase it just because the operator opened pairing settings.
+    # Only a completed registration below can replace the saved connection.
+    if state.get("relay_http_base_url") != api:
+        state = {}
     if code:
         code = code.strip().lower()
         if not re.fullmatch(r"[a-f0-9]{32}", code):
@@ -304,15 +307,19 @@ def number(path):
         return None
 
 
-def system_info():
+def thermal_info():
     temp = number("/sys/class/thermal/thermal_zone0/temp")
     fan = next((number(p) for p in Path("/sys/class/hwmon").glob("*/fan1_input")), None)
-    thermal = dict(
+    return dict(
         temperature_celsius=temp / 1000 if temp is not None else None,
         status="unknown",
         fan_speed_rpm=fan,
         fan_running=fan > 0 if fan is not None else None,
     )
+
+
+def system_info():
+    thermal = thermal_info()
     devices = {
         name: Path("/dev", name).exists()
         for name in (
@@ -359,6 +366,27 @@ def rows(output):
     ]
 
 
+def interface_addresses(devices):
+    names = {name for name, kind, *_ in devices if kind in ("wifi", "ethernet")}
+    try:
+        links = json.loads(subprocess.check_output(
+            ["/usr/sbin/ip", "-j", "address", "show"], timeout=2
+        ))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        # Address details are optional. Keep network controls available.
+        return {}
+    return {
+        link["ifname"]: {
+            "mac": link.get("address"),
+            "ips": [
+                addr["local"] for addr in link.get("addr_info", [])
+                if addr.get("scope") == "global" and "local" in addr
+            ],
+        }
+        for link in links if link.get("ifname") in names
+    }
+
+
 def network():
     devices = rows(nm("-f", "DEVICE,TYPE,STATE,CONNECTION", "device"))
     saved = rows(nm("-f", "UUID,NAME,TYPE", "connection", "show"))
@@ -398,6 +426,7 @@ def network():
     )
     return dict(
         devices=devices,
+        addresses=interface_addresses(devices),
         saved=[
             p
             for p in saved
@@ -470,6 +499,56 @@ def start_hotspot(name, password):
             nm("connection", "delete", "uuid", str(uuid.UUID(stored["uuid"])))
         except ValueError:
             pass
+
+
+class WifiJoinError(Exception):
+    """Only fixed, user-facing messages may cross the kiosk boundary."""
+
+
+JOIN_WAIT = 60
+
+
+def join_wifi(name, password):
+    if not name or len(name.encode()) > 32:
+        raise WifiJoinError("Enter a Wi-Fi name between 1 and 32 bytes.")
+    # Supply one answer on a private pipe. Never put the key in argv or
+    # wait for a particular terminal prompt before delivering it.
+    timeout = f"Wi-Fi did not connect within {JOIN_WAIT} seconds. Refresh and try again."
+    try:
+        result = subprocess.run(
+            [
+                "/usr/bin/nmcli", "--wait", str(JOIN_WAIT), "--ask",
+                "device", "wifi", "connect", name,
+            ],
+            input=(password + "\n").encode() if password else b"",
+            capture_output=True,
+            timeout=JOIN_WAIT + 5,
+            env=dict(os.environ, LC_ALL="C.UTF-8"),
+        )
+    except subprocess.TimeoutExpired:
+        raise WifiJoinError(timeout) from None
+    except OSError:
+        raise WifiJoinError("Could not start the NetworkManager Wi-Fi tool.") from None
+    if result.returncode == 0:
+        return
+
+    # nmcli output may include identifiers or echoed input. Never return it.
+    error = result.stderr.lower()
+    if result.returncode == 3:
+        raise WifiJoinError(timeout)
+    if result.returncode == 8:
+        raise WifiJoinError("NetworkManager is not running.")
+    if b"not authorized" in error or b"permission denied" in error:
+        raise WifiJoinError("NetworkManager denied permission to join Wi-Fi.")
+    if b"ip configuration" in error or b"dhcp" in error:
+        raise WifiJoinError("Wi-Fi could not obtain an IP address. Check the router's DHCP settings.")
+    if result.returncode == 10 or b"no network with ssid" in error:
+        raise WifiJoinError("Wi-Fi network or adapter not found. Refresh the network list.")
+    if b"secrets" in error or b"password" in error or b"authentication failed" in error:
+        raise WifiJoinError("Wi-Fi authentication failed. Check the password and saved connection.")
+    raise WifiJoinError(
+        f"Wi-Fi activation failed (nmcli exit {result.returncode}). Check the NetworkManager log."
+    )
 
 
 def field(data, key):
@@ -596,22 +675,11 @@ def _handle(data):
         save(SETTINGS / "password-set", True)
         return {}
     if op == "join":
-        import pexpect
-
-        with pexpect.spawn(
-            "/usr/bin/nmcli",
-            ["-w", "20", "--ask", "device", "wifi", "connect", name],
-            env=dict(os.environ, LC_ALL="C"),
-            encoding="utf-8",
-            timeout=24,
-            echo=False,
-        ) as child:
-            if child.expect([r"(?i)(password|psk)[^\r\n]*:", pexpect.EOF]) == 0:
-                child.sendline(password)
-                child.expect(pexpect.EOF)
-            child.close()
-            if child.exitstatus != 0:
-                raise ValueError("Could not join Wi-Fi")
+        join_wifi(name, password)
+        try:
+            return network()
+        except Exception:
+            raise WifiJoinError("Wi-Fi connected, but status could not refresh. Reopen Wi-Fi.") from None
     elif op == "hotspot":
         start_hotspot(name, password)
     elif op == "saveHotspot":
@@ -679,6 +747,8 @@ def handle(data):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
+            if data["op"] == "join":
+                raise WifiJoinError("Another network change is in progress. Try again shortly.") from exc
             raise ValueError(
                 "Another network setting is being changed. Try again shortly."
             ) from exc
@@ -688,6 +758,8 @@ def handle(data):
 if __name__ == "__main__":
     try:
         print(json.dumps({"data": handle(json.loads(sys.stdin.buffer.read(4096)))}))
+    except WifiJoinError as exc:
+        print(json.dumps({"error": str(exc)}))
     except Exception:
         print(
             json.dumps(

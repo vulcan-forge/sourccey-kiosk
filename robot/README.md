@@ -90,12 +90,16 @@ host uses the current Studio protocol 3 positive-up shoulders, normalized
 joints, and grippers from 0 to 100. Protocol 2 commands are rejected.
 Run `sourccey-host --schema` to inspect the ordered 16 state keys and 18
 action keys, including the two torque flags. Missing groups stay absent.
-Base velocities report commands, not measured odometry. Studio needs at
-least one complete reported state group or a healthy camera. A discovered
-host with no usable observations cannot be controlled.
+Base velocities report commands, not measured odometry. The connector can
+open an observation-only session using clocked telemetry while cameras and
+joint feedback are starting. No synthetic joint data is published.
+Each LAN motion packet requires a matching device, boot and mapping revision,
+a fresh 16-byte ID and a deadline within 300 ms. Before Start Robot, grant
+Studio only the parts you intend to use. Stopping clears all grants. A
+previous Studio build can observe but its unbound commands cannot move the robot.
 
 No datasets, training, replay or models run on the Pi. The desktop owns
-dataset conversion and persistence. The tests exercise the Studio decoder,
+dataset conversion and persistence. The tests exercise the Studio v1 decoder,
 command encoder and local sockets. They do not certify exported datasets.
 
 ## Full branch install and factory QA

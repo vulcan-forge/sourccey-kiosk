@@ -11,7 +11,19 @@ type Handle = *mut c_void;
 #[repr(C, align(8))]
 struct Message([u8; 64]);
 
+// zmq_pollitem_t uses SOCKET on Windows and an int fd on Unix.
+#[repr(C)]
+struct PollItem {
+    socket: Handle,
+    #[cfg(windows)]
+    fd: usize,
+    #[cfg(not(windows))]
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
 struct Api {
+    poll: unsafe extern "C" fn(*mut PollItem, c_int, std::os::raw::c_long) -> c_int,
     _lib: Library,
     new: unsafe extern "C" fn() -> Handle,
     term: unsafe extern "C" fn(Handle) -> c_int,
@@ -48,6 +60,7 @@ impl Api {
                 };
             }
             Ok(Self {
+                poll: sym!("poll"),
                 new: sym!("ctx_new"),
                 term: sym!("ctx_term"),
                 socket: sym!("socket"),
@@ -148,6 +161,23 @@ impl Socket {
             return Err(self.api.error());
         }
         Ok(events & 2 != 0)
+    }
+    /// Only on the observation worker. Wake on a completed peer handshake,
+    /// without busy-polling or waiting for the next scheduled video frame.
+    pub fn wait_writable(&self, ms: u16) -> io::Result<bool> {
+        assert!(!self.input);
+        let mut item = PollItem {
+            socket: self.socket,
+            fd: 0,
+            events: 2,
+            revents: 0,
+        };
+        // SAFETY: one initialized item, owned socket and finite timeout.
+        if unsafe { (self.api.poll)(&mut item, 1, ms.into()) } < 0 {
+            // A signal may interrupt poll. Check readiness without retrying.
+            return self.writable();
+        }
+        Ok(item.revents & 2 != 0)
     }
     pub fn send(&self, data: &[u8]) -> io::Result<bool> {
         assert!(!self.input);

@@ -6,7 +6,7 @@ use sourccey_host::{
     control::{hardware::Hardware, kiosk::Kiosk, Controller},
     drivers::{audio::Audio, cameras::Cameras},
     lan::Socket,
-    networking::{decode_action, encode_observation, MAX_COMMAND_BYTES},
+    networking::{connector::Connector, encode_observation, MAX_COMMAND_BYTES},
     safety::Source,
     telemetry::Sensors,
 };
@@ -55,6 +55,7 @@ struct Snapshot {
 type Sample = SyncSender<Value>;
 struct Service {
     kiosk: Kiosk,
+    connector: Connector,
     _lock: File,
     #[cfg(feature = "relay")]
     relay: Option<Relay>,
@@ -76,6 +77,8 @@ fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
     let id: String = serde_json::from_slice(&fs::read(
         home.join(".config/sourccey-kiosk/device-id.json"),
     )?)?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+    let connector = Connector::new(&id, boot.trim()).map_err(io::Error::other)?;
     let kiosk = Kiosk::start(id)?;
     #[cfg(feature = "relay")]
     let relay = if flag("SOURCCEY_NATIVE_RELAY") {
@@ -89,6 +92,7 @@ fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
     }
     Ok(Service {
         kiosk,
+        connector,
         _lock: lock,
         #[cfg(feature = "relay")]
         relay,
@@ -96,6 +100,7 @@ fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
 }
 fn publish(
     rx: Receiver<Snapshot>,
+    profile: Value,
     sample: Sample,
     sensors: Arc<Sensors>,
     cameras: Arc<Cameras>,
@@ -110,27 +115,40 @@ fn publish(
         Some(Socket::observations("tcp://*:5556")?)
     };
     let mut packet = Vec::with_capacity(512 * 1024);
-    let lan_control = flag("SOURCCEY_NATIVE_LAN_CONTROL");
+    let lan_control = socket.is_some() && flag("SOURCCEY_NATIVE_LAN_CONTROL");
     let mut next_sample = 0;
     let mut previous = Value::Null;
     let mut next_sensor = 0;
     let mut sensor_values = Value::Null;
-    while let Ok(snapshot) = rx.recv() {
+    while let Ok(mut snapshot) = rx.recv() {
         let now = mono();
         if now.saturating_sub(snapshot.at) > 100 {
             continue;
         }
-        let lan_ready = socket
-            .as_ref()
-            .map(Socket::writable)
-            .transpose()?
-            .unwrap_or(false);
+
         #[cfg(feature = "relay")]
         let cloud_ready = relay.as_ref().and_then(Relay::generation).is_some();
         #[cfg(not(feature = "relay"))]
         let cloud_ready = false;
+        let changed = previous != snapshot.status["control"];
+        let lan_ready = match &socket {
+            None => false,
+            Some(s)
+                if !changed
+                    && !cloud_ready
+                    && snapshot.status["control"]["actions_enabled"] == false =>
+            {
+                let wait = 64u64.saturating_sub(now.saturating_sub(snapshot.at));
+                s.wait_writable(wait as u16)?
+            }
+            Some(s) => s.writable()?,
+        };
+        let now = mono();
+        if now.saturating_sub(snapshot.at) > 100 {
+            continue;
+        }
         let sending = lan_ready || cloud_ready;
-        if !sending && now < next_sample && previous == snapshot.status["control"] {
+        if !sending && now < next_sample && !changed {
             continue;
         }
         if now >= next_sensor {
@@ -142,8 +160,10 @@ fn publish(
             next_sensor = now + 100
         }
         let mut data = sensor_values.clone();
-        data["control"] = snapshot.status["control"].clone();
-        data["capabilities"] = snapshot.status["capabilities"].clone();
+        data["control"] = snapshot.status["control"].take();
+        data["capabilities"] = snapshot.status["capabilities"].take();
+        data["capabilities"]["connector"] = profile.clone();
+
         data["host_time_ms"] = json!(wall());
         let mut motors = json!({});
         for (key, reading) in sourccey_host::networking::COLUMNS[..12]
@@ -159,17 +179,18 @@ fn publish(
         data["cameras"] = cameras.status();
         data["native_host"] =
             json!({"version":env!("CARGO_PKG_VERSION"),"base_velocity":"commanded"});
-        if now >= next_sample || previous != data["control"] {
+        if now >= next_sample || changed {
             let mut map = json!({});
             if let Some(items) = data["cameras"].as_object() {
                 for (name, state) in items {
                     map[name] = state["healthy"].clone()
                 }
             }
-            let report = json!({"at":snapshot.at as f64/1000.,"pid":std::process::id(),"native_version":env!("CARGO_PKG_VERSION"),
+            let mut report = json!({"at":snapshot.at as f64/1000.,"pid":std::process::id(),"native_version":env!("CARGO_PKG_VERSION"),
                 "control":data["control"],"capabilities":data["capabilities"],"cameras":map,"motors":data["motors"],
                 "events":audio.as_ref().map_or_else(||json!({}),Audio::status),"imu":data["imu"]["healthy"],"lidar":data["lidar"]["healthy"],
                 "battery":(data["battery"]["healthy"]==true).then_some(&data["battery"])});
+            report["control"]["studio_enabled"] = json!(lan_control);
             if sample.try_send(report).is_ok() {
                 previous = data["control"].clone();
                 next_sample = now + 200
@@ -243,11 +264,13 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let publishers = (sensors.clone(), cameras.clone());
     #[cfg(feature = "relay")]
     let relay = service.relay.clone();
+    let profile = service.connector.profile().clone();
     let publisher = thread::Builder::new()
         .name("observations".into())
         .spawn(move || {
             publish(
                 rx,
+                profile,
                 sample,
                 publishers.0,
                 publishers.1,
@@ -346,7 +369,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
                     break;
                 };
                 let time = wall();
-                if let Ok(a) = decode_action(&buf[..n], time) {
+                if let Ok(a) = service.connector.receive(&buf[..n], time) {
                     if a.stop || (allow_lan && mono() >= blocked_until) {
                         c.accept(&a, Source::Lan(peer), mono(), time);
                     }
@@ -360,7 +383,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         if let Some(r) = &service.relay {
             if let Some((id, raw)) = r.recv() {
                 let time = wall();
-                if let Ok(a) = decode_action(&raw, time) {
+                if let Ok(a) = sourccey_host::networking::decode_action(&raw, time) {
                     if a.stop || (mono() >= blocked_until && Some(id) == r.generation()) {
                         c.accept(&a, Source::Cloud(id), mono(), time);
                     }

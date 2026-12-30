@@ -159,6 +159,20 @@ fn studio_roundtrip() {
             .unwrap();
         input.write_all(&packet).unwrap();
     }
+    let c = connector::Connector::new("bench", "fresh").unwrap();
+    encode_observation(
+        &mut packet,
+        &[None; 16],
+        &[],
+        &json!({"schema_version":1,"host_time_ms":1000,
+        "capabilities":{"connector":c.profile()},"control":{"studio_parts":[]}}),
+        false,
+    )
+    .unwrap();
+    input
+        .write_all(&(packet.len() as u32).to_le_bytes())
+        .unwrap();
+    input.write_all(&packet).unwrap();
     drop(input);
     let result = child.wait_with_output().unwrap();
     assert!(result.status.success());
