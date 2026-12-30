@@ -307,15 +307,19 @@ def number(path):
         return None
 
 
-def system_info():
+def thermal_info():
     temp = number("/sys/class/thermal/thermal_zone0/temp")
     fan = next((number(p) for p in Path("/sys/class/hwmon").glob("*/fan1_input")), None)
-    thermal = dict(
+    return dict(
         temperature_celsius=temp / 1000 if temp is not None else None,
         status="unknown",
         fan_speed_rpm=fan,
         fan_running=fan > 0 if fan is not None else None,
     )
+
+
+def system_info():
+    thermal = thermal_info()
     devices = {
         name: Path("/dev", name).exists()
         for name in (

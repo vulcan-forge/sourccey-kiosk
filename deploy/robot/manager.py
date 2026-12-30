@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from maintenance import MOTION, SECTIONS
-from station import credentials, device_id, kiosk_version, system_info, pairing_peer
+from station import credentials, device_id, kiosk_version, thermal_info, pairing_peer
 
 RUN = Path("/run/sourccey-host")
 LOCK = Path("/run/sourccey-motion.lock")
@@ -575,10 +575,20 @@ class PairPrompt:
 
 def discovery():
     prompts = PairPrompt()
-    next_check = 0
     version = None
+
+    def refresh_version():
+        # dpkg-query can take up to two seconds. Version is optional display
+        # metadata. Never hold up a reply or the pairing channel to obtain it.
+        nonlocal version
+        version = kiosk_version()
+
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind(("", 42111))
+        identity = device_id()
+        lookup = threading.Thread(target=refresh_version, daemon=True)
+        lookup.start()
+        next_check = time.monotonic() + 30
         while True:
             data, peer = udp.recvfrom(1024)
             if data.startswith(b"SOURCCEY_SHOW_PAIR_CODE_V1 "):
@@ -589,15 +599,12 @@ def discovery():
             with manager.guard:
                 state = manager.status()
             sample = state["sample"]
-            if time.monotonic() >= next_check:
-                version = kiosk_version()
-                next_check = time.monotonic() + 30
             payload = dict(
                 kiosk_version=version,
                 pair_prompt_token=prompts.offer(peer[0]),
                 discovery_magic=MAGIC,
                 protocol="sourccey-lan/v1",
-                id=device_id(),
+                id=identity,
                 name="Sourccey",
                 model="Sourccey",
                 robot_type="sourccey",
@@ -606,12 +613,16 @@ def discovery():
                 command_port=5555,
                 observation_port=5556,
                 battery_data=sample.get("battery"),
-                thermal_data=system_info()["thermal"],
+                thermal_data=thermal_info(),
             )
             try:
                 udp.sendto(json.dumps(payload).encode(), peer)
             except OSError:
                 continue
+            if time.monotonic() >= next_check and not lookup.is_alive():
+                lookup = threading.Thread(target=refresh_version, daemon=True)
+                lookup.start()
+                next_check = time.monotonic() + 30
 
 
 if __name__ == "__main__":
