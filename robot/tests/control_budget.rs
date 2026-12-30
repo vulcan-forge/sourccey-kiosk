@@ -71,6 +71,31 @@ fn measure<T>(label: &str, mut op: impl FnMut() -> T) -> usize {
 
 #[test]
 fn control_hot_path_does_not_allocate() {
+    use serde_json::json;
+    use sourccey_host::{networking::COLUMNS, telemetry::update_motors};
+    let state = [Some(0.); 16];
+    let build = || {
+        let mut motors = json!({});
+        let age = black_box(3u64);
+        for (key, reading) in COLUMNS[..12].iter().zip(black_box(&state)) {
+            if reading.is_some() {
+                motors[key.trim_end_matches(".pos")] =
+                    json!({"connected":true,"age_s":age as f64 / 1000.});
+            }
+        }
+        motors
+    };
+    let mut motors = json!({});
+    update_motors(&mut motors, &state, 3);
+    assert_eq!(motors, build());
+    assert!(measure("Build motor map", build) > 0);
+    assert_eq!(
+        measure("Refresh motor map", || {
+            update_motors(black_box(&mut motors), black_box(&state), black_box(3));
+        }),
+        0
+    );
+
     let mut c = Controller::new(Bench);
     assert!(c.local(
         br#"{"actions":true,"request_id":"id","studio_parts":["base","lift"]}"#,

@@ -125,8 +125,7 @@ fn publish(
     let mut previous = None;
     let mut cached = None;
     let mut next_sensor = 0;
-    let mut data =
-        json!({"native_host":{"version":env!("CARGO_PKG_VERSION"),"base_velocity":"commanded"}});
+    let mut data = json!({"motors":{}, "native_host":{"version":env!("CARGO_PKG_VERSION"),"base_velocity":"commanded"}});
     let mut full_sample = false;
     let mut lidar = None;
     let mut idle_since = None;
@@ -194,17 +193,11 @@ fn publish(
             cached = Some(snapshot.status.clone());
         }
         data["host_time_ms"] = json!(wall());
-        let mut motors = json!({});
-        for (key, reading) in sourccey_host::networking::COLUMNS[..12]
-            .iter()
-            .zip(&snapshot.state)
-        {
-            if reading.is_some() {
-                motors[key.trim_end_matches(".pos")] =
-                    json!({"connected":true,"age_s":(now-snapshot.at) as f64 / 1000.});
-            }
-        }
-        data["motors"] = motors;
+        sourccey_host::telemetry::update_motors(
+            data.get_mut("motors").expect("publisher motor map"),
+            &snapshot.state,
+            now - snapshot.at,
+        );
         data["cameras"] = cameras.status();
         if now >= next_sample || changed {
             let mut map = json!({});

@@ -16,6 +16,35 @@ pub(crate) fn timestamp_ns() -> u64 {
         .as_nanos() as u64
 }
 
+/// Reuse the publisher's motor entries while readings remain available.
+/// Drop missing readings immediately, including partial arm disconnects.
+/// Pass an initially empty object owned exclusively by this function.
+pub fn update_motors(motors: &mut Value, state: &[Option<f32>; 16], age_ms: u64) {
+    if !motors.is_object() {
+        *motors = json!({});
+    }
+    let entries = motors.as_object_mut().expect("publisher motor map");
+    let age = age_ms as f64 / 1000.;
+    // A complete pair of arms only needs its ages refreshed. Skip the
+    // joint-name lookups entirely when membership cannot have changed.
+    if entries.len() == 12 && state[..12].iter().all(Option::is_some) {
+        for item in entries.values_mut() {
+            *item.get_mut("age_s").expect("motor age") = json!(age);
+        }
+        return;
+    }
+    for (column, reading) in crate::networking::COLUMNS[..12].iter().zip(state) {
+        let key = column.trim_end_matches(".pos");
+        if reading.is_none() {
+            entries.remove(key);
+        } else if let Some(value) = entries.get_mut(key).and_then(|item| item.get_mut("age_s")) {
+            *value = json!(age);
+        } else {
+            entries.insert(key.into(), json!({"connected":true,"age_s":age}));
+        }
+    }
+}
+
 const NAMES: [&str; 3] = ["battery", "imu", "lidar"];
 const TTL: [Duration; 3] = [
     Duration::from_secs(15),
@@ -285,6 +314,30 @@ mod workers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn motor_status_tracks_partial_disconnect_and_recovery() {
+        let mut data = json!({});
+        let mut state = [Some(0.); 16];
+        update_motors(&mut data["motors"], &state, 3);
+        assert_eq!(data["motors"].as_object().unwrap().len(), 12);
+        update_motors(&mut data["motors"], &state, 20);
+        assert!(data["motors"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|item| item["age_s"] == 0.02));
+        state[0] = None;
+        update_motors(&mut data["motors"], &state, 10);
+        assert!(data["motors"].get("left_shoulder_pan").is_none());
+        assert_eq!(data["motors"]["right_gripper"]["age_s"], 0.01);
+        update_motors(&mut data["motors"], &[None; 16], 4);
+        assert_eq!(data["motors"], json!({}));
+        update_motors(&mut data["motors"], &[Some(1.); 16], 1);
+        assert_eq!(
+            data["motors"]["left_shoulder_pan"],
+            json!({"connected": true, "age_s": 0.001})
+        );
+    }
     #[test]
     fn age_out_preserves_error_and_omits_stale_points() {
         let cache = Cache::default();
