@@ -81,9 +81,12 @@ hardware or requests motion.
 
 ## Startup design
 
-- Home contains the build-time rendered overview and native hardware disclosure.
-  Pairing and software updates live in Settings. The overview and hardware
-  disclosure work with JavaScript disabled. Next.js ships its framework bootstrap.
+- Home renders the overview and hardware summary at build time. Hardware
+  controls and pairing load when opened. With JavaScript disabled the hardware
+  disclosure still lists the devices.
+- Linux releases use a lean WebKitGTK profile. Set
+  `SOURCCEY_WEBKIT_PROFILE=stock` before launch for comparison or rollback.
+  See the [touchscreen measurements](docs/performance.md#touchscreen-profile-and-regression-checks).
 - Fonts, styles, icons, and scripts are local. There are no font downloads,
   external image requests, analytics, database initialization or model imports
   on the UI boot path. Local status refreshes after rendering.
@@ -93,7 +96,7 @@ hardware or requests motion.
 - Native release builds use optimization level 3, thin LTO, one codegen unit,
   stripped symbols, and abort-on-panic.
 - Startup asset budgets fail the production build if the initial JS exceeds
-  **200 KiB gzip**, CSS exceeds **12 KiB gzip**, or HTML exceeds **32 KiB raw**.
+  **200 KiB gzip**, CSS exceeds **12 KiB gzip**, or HTML exceeds **16 KiB raw**.
   Gzip is a comparison metric; Tauri's local asset delivery is not assumed to
   transfer gzip. Raw sizes are reported too.
 
@@ -109,8 +112,9 @@ to establish real Raspberry Pi power-on timings.
 ## Validation
 
 ```sh
-bunx playwright install chromium
+bunx playwright install chromium webkit
 bun run test:browser     # Build first; tests use a separate static server on 1421
+bun run test:webkit      # Run after the Chromium suite on the same port
 bun run tauri:check
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings

@@ -44,11 +44,14 @@ for (const viewport of [
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     ).toBe(true);
+    const devices = page.locator(".hardware-connection");
+    await expect(devices).toHaveCount(0);
     await page
       .locator("summary")
       .filter({ hasText: "Hardware connections" })
       .click();
     await expect(page.getByLabel("Hardware connection status")).toBeVisible();
+    await expect(devices.first()).toBeVisible();
     expect(failures).toEqual([]);
     const paint = await page.evaluate(() =>
       performance.getEntriesByType("paint").map(({ name, startTime }) => ({
@@ -69,8 +72,29 @@ for (const viewport of [
       path: testInfo.outputPath("home.png"),
       fullPage: true,
     });
+    await page.locator(".hardware-summary").click();
+    await expect(devices).toHaveCount(0);
   });
 }
+
+test("hardware opens when tapped before hydration", async ({ page }) => {
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/*.js", async (route) => {
+    await ready;
+    await route.continue();
+  });
+  try {
+    await page.goto("/", { waitUntil: "commit" });
+    await page.locator(".hardware-summary").click();
+    await expect(page.locator("details.hardware")).toHaveAttribute("open", "");
+  } finally {
+    release();
+  }
+  await expect(page.locator(".hardware-connection").first()).toBeVisible();
+});
 
 test("home and disclosure work with JavaScript disabled", async ({
   browser,

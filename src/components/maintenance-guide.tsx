@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Icon } from "./icon";
 import { Modal } from "./modal";
 import { call, usePoll, type State } from "./station";
@@ -144,7 +144,7 @@ const names = {
   qa: "Robot QA",
 };
 
-function Pose({ src }: { src: string }) {
+const Pose = memo(function Pose({ src }: { src: string }) {
   return (
     <div className="pose-panel">
       <div className="pose-drawing">
@@ -158,7 +158,7 @@ function Pose({ src }: { src: string }) {
       </div>
     </div>
   );
-}
+});
 
 function ShoulderDetail({ src }: { src: string }) {
   const [open, show] = useState(false);
@@ -282,6 +282,7 @@ function Confirm({
 }
 
 type Preview = { stage?: string; image?: string; points?: [number, number][] };
+const emptyFrame: Preview = {};
 type Joint = {
   id: number;
   drive_mode: number;
@@ -371,7 +372,27 @@ function CalibrationValues() {
   );
 }
 
-function SensorView({ frame, stage }: { frame: Preview; stage: string }) {
+// Round caps on tiny, disconnected strokes draw the returns in one SVG node.
+// Keep two decimals in viewBox units, well below a pixel on the touchscreen.
+function scanPath(points: [number, number][]) {
+  let path = "";
+  for (const [angle, metres] of points) {
+    if (!(metres > 0 && metres <= 5) || !Number.isFinite(angle)) continue;
+    const radians = (angle * Math.PI) / 180;
+    const x = 20 * metres * Math.sin(radians);
+    const y = -20 * metres * Math.cos(radians);
+    path += `M${x.toFixed(2)} ${y.toFixed(2)}h.01`;
+  }
+  return path;
+}
+
+const SensorView = memo(function SensorView({
+  frame,
+  stage,
+}: {
+  frame: Preview;
+  stage: string;
+}) {
   if (frame.image)
     return (
       <div className="pose-panel sensor-preview">
@@ -396,23 +417,35 @@ function SensorView({ frame, stage }: { frame: Preview; stage: string }) {
         ))}
         <path d="M0 -100V100 M-100 0H100" stroke="#ffffff30" />
         <path d="M0 -6l4 9 -4 -2 -4 2Z" fill="#fb923c" />
-        {frame.points?.map(
-          ([angle, metres], i) =>
-            metres <= 5 && (
-              <circle
-                key={i}
-                cx={20 * metres * Math.sin((angle * Math.PI) / 180)}
-                cy={-20 * metres * Math.cos((angle * Math.PI) / 180)}
-                r="1.7"
-                fill="#5ee6b6"
-              />
-            ),
-        )}
+        <path
+          d={scanPath(frame.points ?? [])}
+          fill="none"
+          stroke="#5ee6b6"
+          strokeWidth={3.4}
+          strokeLinecap="round"
+        />
       </svg>
       <small>1 metre per ring</small>
     </div>
   );
-}
+});
+
+const Activity = memo(
+  function Activity({ history }: { history: string[] }) {
+    return (
+      <ol reversed>
+        {history.map((_, i) => {
+          const index = history.length - i - 1;
+          return <li key={index}>{history[index]}</li>;
+        })}
+      </ol>
+    );
+  },
+  (a, b) =>
+    a.history === b.history ||
+    (a.history.length === b.history.length &&
+      a.history.every((entry, i) => entry === b.history[i])),
+);
 
 export default function MaintenanceGuide({
   qa,
@@ -431,7 +464,7 @@ export default function MaintenanceGuide({
   }>();
   const [session, setSession] = useState("");
   const [error, fail] = useState("");
-  const [frame, setFrame] = useState<Preview>({});
+  const [frame, setFrame] = useState(emptyFrame);
   const [started, track] = useState<string>();
 
   const [pending, wait] = useState(false);
@@ -482,7 +515,17 @@ export default function MaintenanceGuide({
       if (!live || document.hidden) return end();
       try {
         const next = await call<Preview>("maintenancePulse", { session });
-        if (live && qa) setFrame(next ?? {});
+        if (live && qa) {
+          // Keep renewing the job even when there is no new preview to paint.
+          setFrame((prev) =>
+            !next?.points &&
+            !prev.points &&
+            prev.stage === next?.stage &&
+            prev.image === next?.image
+              ? prev
+              : (next ?? emptyFrame),
+          );
+        }
         if (live) timer = setTimeout(pulse, 250);
       } catch {
         if (live) end();
@@ -500,6 +543,7 @@ export default function MaintenanceGuide({
     return () => {
       live = false;
       clearTimeout(timer);
+      if (qa) setFrame(emptyFrame);
       delete document.documentElement.dataset.maintenanceActive;
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("pagehide", end);
@@ -516,7 +560,7 @@ export default function MaintenanceGuide({
     const epoch = confirm?.epoch ?? state?.epoch;
     ask(undefined);
     setSession("");
-    setFrame({});
+    setFrame(emptyFrame);
     if (op !== "stop") track(epoch);
     try {
       const response = await call<{ session?: string }>(
@@ -697,11 +741,7 @@ export default function MaintenanceGuide({
               : "QA sequence"}
           </h3>
           {report?.job === "qa" && report.history?.length ? (
-            <ol reversed>
-              {[...report.history].reverse().map((entry, i) => (
-                <li key={i}>{entry}</li>
-              ))}
-            </ol>
+            <Activity history={report.history} />
           ) : (
             <ol className="qa-plan">
               {[

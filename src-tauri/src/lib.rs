@@ -4,6 +4,8 @@ mod system;
 use tauri::Manager;
 mod ui_session;
 mod updates;
+#[cfg(any(target_os = "linux", test))]
+mod webkit;
 
 pub fn run() {
     // The user service runs this fixed helper after normal exit or a crash.
@@ -23,7 +25,13 @@ pub fn run() {
         }
     };
     // Hardware and camera initialization belong to the independent robot service.
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder.setup(|app| {
+        webkit::configure(app);
+        Ok(())
+    });
+    builder
         .manage(display::DisplayPower::default())
         .invoke_handler(tauri::generate_handler![
             station::station,

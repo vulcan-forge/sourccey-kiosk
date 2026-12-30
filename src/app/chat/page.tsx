@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useState, useEffect, useRef } from "react";
 import { Icon } from "@/components/icon";
 import { Modal } from "@/components/modal";
+import Pairing from "@/components/pairing";
 import {
-  Pairing,
   call,
   label,
   usePoll,

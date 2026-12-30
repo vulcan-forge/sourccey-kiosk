@@ -1,3 +1,4 @@
+mod display;
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -68,8 +69,22 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
     })
 }
 #[tauri::command]
-pub async fn station(input: Value) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || request(input))
-        .await
-        .map_err(|_| "Request interrupted".to_string())?
+pub async fn station(mut input: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let revision = if input["op"] == "status" {
+            input
+                .as_object_mut()
+                .and_then(|map| map.remove("displayRevision"))
+                .and_then(|v| v.as_u64())
+        } else {
+            None
+        };
+        let data = request(input)?;
+        Ok(match revision {
+            Some(previous) => display::reply(data, previous),
+            None => data,
+        })
+    })
+    .await
+    .map_err(|_| "Request interrupted".to_string())?
 }

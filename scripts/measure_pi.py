@@ -79,9 +79,25 @@ def measure(
                 summary["max_sampled_mib"] = max(
                     summary.get("max_sampled_mib", 0), round(used / MIB, 2)
                 )
+                summary["sum_bytes"] = summary.get("sum_bytes", 0) + used
+                # Inspect anonymous memory separately from file cache. The
+                # kernel includes shmem in file, so never add these peaks.
+                try:
+                    stats = counters(folder / "memory.stat")
+                except OSError:
+                    stats = {}
+                    summary["memory_breakdown_incomplete"] = True
+                for key in ("anon", "file", "shmem"):
+                    if key in stats:
+                        field = f"max_sampled_{key}_mib"
+                        summary[field] = max(
+                            summary.get(field, 0), round(stats[key] / MIB, 2)
+                        )
                 summary["oom_kills"] = oom - first_oom
                 summary["cpu_seconds"] = (cpu - first_cpu) / 1e6
             except (OSError, ValueError, KeyError, RuntimeError) as exc:
+                summary.pop("sum_bytes", None)
+                summary.pop("cpu_seconds", None)
                 summary["error"] = str(exc)
         elapsed = clock() - start
         if elapsed >= seconds:
@@ -90,6 +106,7 @@ def measure(
     after = counters(proc / "vmstat")
     for summary in result.values():
         if "error" not in summary:
+            summary["mean_sampled_mib"] = round(summary.pop("sum_bytes") / samples / MIB, 2)
             summary["mean_cpu_pct_one_core"] = round(
                 100 * summary.pop("cpu_seconds") / elapsed, 2
             )

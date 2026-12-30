@@ -70,6 +70,73 @@ Any budget increase should explain the user-facing feature, raw/gzip cost, and
 measured effect on the Pi. Asset budgets cannot detect every CPU, GPU, or memory
 regression, so test the native release on the target hardware too.
 
+## Touchscreen profile and regression checks
+
+The Linux release uses the [WebKitGTK document viewer cache model](https://webkitgtk.org/reference/webkit2gtk/stable/enum.CacheModel.html)
+and disables retained back/forward pages, WebGL, Web Audio and HTML media.
+The kiosk uses native audio and JPEG previews. Revisit these settings before
+adding browser video, browser audio or 3D views. Debug builds default to stock.
+
+To compare on a stationary bench, set `SOURCCEY_WEBKIT_PROFILE=stock` or
+`SOURCCEY_WEBKIT_PROFILE=lean` in the touchscreen process environment before
+launching it. For the systemd user service, a temporary drop-in under
+`$XDG_RUNTIME_DIR/systemd/user/sourccey-kiosk.service.d/` with a `[Service]`
+section and `Environment=SOURCCEY_WEBKIT_PROFILE=stock` restores the stock
+settings after a user daemon reload and UI restart. Remove only that drop-in,
+reload and restart the UI to return to the release default. Leave the robot
+service running. Finish maintenance and disarm before restarting the UI.
+
+Use the sampler below for each profile after a fresh UI launch. Compare home,
+repeated navigation through local settings, QA previews, and screen sleep/wake
+separately. Repeat in reverse order. Record navigation latency as well as memory
+because disabling resource caching can make repeat loads slower. Compare builds
+separately to measure frontend changes. Both profiles use the new frontend.
+
+### Development measurements against b4fa79f
+
+Four fresh contexts per production build in Playwright WebKit 27.2 on Windows,
+1024 x 600, home page at network idle, hardware panel closed. Count unique
+successful response bodies by URL and all elements via
+`document.querySelectorAll("*").length` before opening any panels.
+
+| Measurement                         | Previous | Current |
+| ----------------------------------- | -------: | ------: |
+| Home page HTML bytes                |   26,208 |  12,495 |
+| JavaScript response bytes           |  511,472 | 489,921 |
+| All initial response bytes          |  606,808 | 571,544 |
+| Home elements                       |  252-254 |   96-97 |
+| Hardware buttons mounted at startup |       22 |       0 |
+
+The framework budget includes legacy scripts WebKit skips. The home document
+budget is now 16 KiB. No meaningful browser-process memory saving was evident
+on Windows. This preview does not run the Linux profile or measure Pi RAM.
+
+- A full 150-return LiDAR preview uses 8 SVG children, down from 157. The
+  changing points occupy one path. QA heartbeat frequency stays the same.
+- The native bridge retains one full status for display comparisons. In a
+  12-joint fixture, 100 identical polls used 2,103 JSON response bytes in place
+  of 59,800. This excludes request bytes, IPC framing and the host socket.
+  Every poll still reads the host. Age thresholds, changed grants, errors,
+  epochs and pairing prompts still reach the display. A failed read clears
+  the JS revision. New display fields that use precise sample ages must also
+  update `station/display.rs` and `displayField` in `station.tsx`.
+- Setup and the global notice now share one update check. Update and Audio
+  settings polling sleep with the screen and resume on wake. Battery and
+  control status continue to refresh.
+
+Reproduce from the checkout with dependencies installed. Run browser suites
+sequentially because both use port 1421. The native command needs the Linux
+Tauri build dependencies.
+
+```sh
+bun run build
+bun run check:performance
+bunx playwright install webkit
+bun run test:webkit
+bun run test:browser
+cargo test --locked --manifest-path src-tauri/Cargo.toml stable_status_body_budget -- --nocapture
+```
+
 ## Memory target and how to validate it
 
 Start with a 2 GB Raspberry Pi 5 for the installed touchscreen and native
@@ -104,8 +171,10 @@ passive tests.
   Include a congested network and a client that stops reading.
 
 Use minimum system available memory to judge headroom. Each unit's sampled
-maximum includes its descendants and charged file cache. Peaks can occur at
-different times. Never add them to system memory use. One-second samples can
+mean and maximum include its descendants and charged file cache. The sampler
+also reports peaks for anonymous memory, file cache and shared memory when
+available. Linux counts shared memory within the file figure. Compare each
+column separately. Peaks can occur at different times. Never add them to system memory use. One-second samples can
 miss short peaks. For a smaller board I would require at least 25% available
 through the worst workload, no new swap traffic, zero OOM kills and no
 regressions in frame freshness, control latency or watchdogs during a longer

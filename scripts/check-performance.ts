@@ -40,7 +40,7 @@ const documentBytes = Buffer.byteLength(html);
 const budgets = {
   javascriptGzip: 200 * 1024,
   cssGzip: 12 * 1024,
-  html: 32 * 1024,
+  html: 16 * 1024,
 };
 if (!scripts.length || !styles.length)
   failures.push(
@@ -52,7 +52,7 @@ if (js.gzip > budgets.javascriptGzip)
   failures.push("Initial JavaScript exceeds 200 KiB gzip.");
 if (css.gzip > budgets.cssGzip)
   failures.push("Initial CSS exceeds 12 KiB gzip.");
-if (documentBytes > budgets.html) failures.push("Initial HTML exceeds 32 KiB.");
+if (documentBytes > budgets.html) failures.push("Initial HTML exceeds 16 KiB.");
 if (/<(?:script|link|img)\b[^>]*(?:src|href)="(?:https?:)?\/\//i.test(html))
   failures.push("Startup assets must be local.");
 
@@ -91,7 +91,7 @@ console.table({
   "Initial HTML": {
     raw: kib(documentBytes),
     gzip: kib(gzipSync(html).byteLength),
-    budget: "32 KiB raw",
+    budget: "16 KiB raw",
   },
   "Entire export": { raw: kib(bytes), gzip: "—", budget: "reported only" },
 });

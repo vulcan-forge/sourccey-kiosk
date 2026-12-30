@@ -17,6 +17,7 @@
     "format:check": "prettier --check .",
     "check:performance": "bun scripts/check-performance.ts",
     "test:browser": "playwright test",
+    "test:webkit": "playwright test --config playwright.webkit.config.ts",
     "check": "bun run lint && bun run typecheck && bun run test:updates && bun run build && bun run check:performance",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

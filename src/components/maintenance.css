@@ -417,6 +417,9 @@
 .qa-steps ol[reversed] li:first-child {
   color: var(--color-text);
 }
+.sensor-preview {
+  contain: layout paint;
+}
 .sensor-preview img,
 .sensor-preview svg {
   width: 100%;

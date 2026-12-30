@@ -1272,6 +1272,16 @@ test("a slow dim request is restored in order before exposing robot controls", a
 }) => {
   await page.clock.install();
   await page.goto("/robot/");
+  // The static document can load before the idle effect installs its timers.
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (Reflect.get(window, "actions") as { op: string }[]).some(
+          (action) => action.op === "status",
+        ),
+      ),
+    )
+    .toBe(true);
   await page.evaluate(() => Object.assign(window, { delayScreenDim: true }));
   await page.clock.fastForward(3 * 60_000 + 1);
   await expect(
@@ -2156,4 +2166,27 @@ test("kiosk navigation keeps chat off the sidebar", async ({ page }) => {
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "Main" });
   await expect(nav.getByRole("link")).toHaveText(["Home", "Robot", "Settings"]);
+});
+
+test("Audio settings suspend background reads while the display rests", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/settings/audio/");
+  const reads = () =>
+    page.evaluate(
+      () =>
+        (Reflect.get(window, "actions") as { op: string }[]).filter(
+          (action) => action.op === "audioStatus",
+        ).length,
+    );
+  await expect.poll(reads).toBeGreaterThan(0);
+  await page.clock.fastForward(180_100);
+  const wake = page.getByRole("button", { name: "Touch to wake" });
+  await expect(wake).toBeVisible();
+  const sleeping = await reads();
+  await page.clock.runFor(15_000);
+  expect(await reads()).toBe(sleeping);
+  await wake.click();
+  await expect.poll(reads).toBeGreaterThan(sleeping);
 });

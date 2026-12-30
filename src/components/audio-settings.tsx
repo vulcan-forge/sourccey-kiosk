@@ -38,13 +38,28 @@ export default function AudioSettings() {
   }, []);
   useEffect(() => {
     live.current = true;
-    queueMicrotask(() => {
-      if (live.current) void refresh();
-    });
-    const timer = setInterval(() => void refresh(), 1500);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    function pause() {
+      clearInterval(timer);
+    }
+    function resume() {
+      pause();
+      if (
+        !live.current ||
+        document.documentElement.dataset.screenIdle === "true"
+      )
+        return;
+      void refresh();
+      timer = setInterval(() => void refresh(), 1500);
+    }
+    queueMicrotask(resume);
+    window.addEventListener("sourccey:screen-idle", pause);
+    window.addEventListener("sourccey:screen-awake", resume);
     return () => {
       live.current = false;
-      clearInterval(timer);
+      pause();
+      window.removeEventListener("sourccey:screen-idle", pause);
+      window.removeEventListener("sourccey:screen-awake", resume);
     };
   }, [refresh]);
 

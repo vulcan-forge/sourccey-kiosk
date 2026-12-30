@@ -1,5 +1,5 @@
 import Settings from "@/components/settings";
-import { Pairing } from "@/components/station";
+import Pairing from "@/components/pairing";
 
 export default function Page() {
   return (

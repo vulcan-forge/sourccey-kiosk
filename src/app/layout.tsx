@@ -1,5 +1,4 @@
 import { HeaderStatus, Nav } from "@/components/station";
-import Image from "next/image";
 import Link from "next/link";
 import { UpdateActivity } from "@/components/update-activity";
 import { IdleScreen } from "@/components/idle-screen";
@@ -29,12 +28,14 @@ export default function RootLayout({
       <body>
         <header className="app-header">
           <Link className="brand" href="/" prefetch={false}>
-            <Image
+            {/* eslint-disable-next-line @next/next/no-img-element -- Static logo served locally by Tauri without an image optimizer. */}
+            <img
               src="/sourccey-logo.png"
               alt="Sourccey Logo"
               width={48}
               height={48}
-              priority
+              fetchPriority="high"
+              decoding="async"
             />
             <span>Sourccey</span>
           </Link>

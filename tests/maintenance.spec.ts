@@ -310,6 +310,44 @@ test("QA shows session previews and clears them on stop", async ({ page }) => {
   await expect(page.locator(".sensor-preview")).toHaveCount(0);
 });
 
+test("a full LiDAR preview uses one path and updates its five-metre range", async ({
+  page,
+}) => {
+  await page.goto("/settings/qa/");
+  await page.locator(".qa-individual summary").click();
+  await page.getByRole("button", { name: "Test LiDAR" }).click();
+  await page.evaluate(() =>
+    Reflect.set(window, "preview", {
+      points: Array.from({ length: 150 }, (_, i) => [i * 2.4, 1]),
+    }),
+  );
+  const scan = page.getByRole("img", { name: /LiDAR returns/ });
+  await expect(scan).toBeVisible();
+  await expect(scan.locator("circle")).toHaveCount(5);
+  const returns = scan.locator('path[stroke-linecap="round"]');
+  await expect(returns).toHaveCount(1);
+  const count = async () =>
+    (await returns.getAttribute("d"))?.match(/M/g)?.length;
+  await expect.poll(count).toBe(150);
+  await page.evaluate(() =>
+    Reflect.set(window, "preview", {
+      points: [
+        [0, 1],
+        [90, 2],
+        [180, 5],
+        [270, 5.1],
+      ],
+    }),
+  );
+  await expect.poll(count).toBe(3);
+  const bounds = await returns.evaluate((node) => {
+    const { x, y, width, height } = (node as SVGPathElement).getBBox();
+    return [x, y, width, height].map(Math.round);
+  });
+  expect(bounds).toEqual([0, -20, 40, 120]);
+  await expect(page.getByRole("button", { name: "Stop now" })).toBeInViewport();
+});
+
 test("individual sensor tests show results and skip motion", async ({
   page,
 }) => {
