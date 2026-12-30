@@ -55,6 +55,7 @@ export type State = {
     pid?: number;
     control?: {
       actions_enabled?: boolean;
+      studio_parts?: string[];
       owner?: string | null;
       drivers?: Record<string, string>;
       error?: string;

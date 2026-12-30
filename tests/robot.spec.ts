@@ -135,6 +135,9 @@ test.beforeEach(async ({ page }) => {
                           drivers: Reflect.get(window, "drivers"),
                         },
                         capabilities: {
+                          connector: Reflect.get(window, "profile"),
+                          command_expiry: true,
+                          stop_motion: true,
                           base_ready: true,
                           lift_ready: Reflect.get(window, "liftReady"),
                           arms: {},
@@ -342,6 +345,35 @@ test("touch keyboard edits a network password without persisting it", async ({
   await expect(page.getByRole("dialog")).toContainText("Workshop");
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
 });
+test("Studio part grants require selection for the current host", async ({ page }) => {
+  await page.goto("/robot/");
+  await page.evaluate(() => sessionStorage.setItem("fixtureMode","observe"));
+  await page.addInitScript(() => {
+    Reflect.set(window,"profile",{version:1,device:"bench",boot:"session",revision:"one",parts:["base","lift"]});
+  });
+  await page.reload();
+  const base=page.getByRole("checkbox",{name:"Base"});
+  await expect(base).not.toBeChecked();
+  await base.check();
+  await page.evaluate(()=>Reflect.set(window,"profile",{version:1,device:"bench",boot:"next",revision:"one",parts:["base","lift"]}));
+  await expect(base).not.toBeChecked();
+  await page.getByRole("checkbox",{name:"Lift"}).check();
+  await page.getByRole("button",{name:"Start Robot",exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>Reflect.get(window,"actions").find((x:{op:string})=>x.op==="remote"))).toMatchObject({studioParts:["lift"],studioBoot:"next"});
+});
+
+test("connector limits touchscreen axes and reports Studio access", async ({page}) => {
+  await page.goto("/robot/");
+  await page.evaluate(() => Reflect.set(window, "profile",
+    {version:1,device:"bench",boot:"session",revision:"one",parts:["base"]}));
+  await page.getByRole("button", { name: "Start Robot", exact: true }).click();
+  await expect(page.getByRole("group", {name:"Studio access"})).toContainText("Base · Ready");
+  await expect(page.getByText("Lift up")).toBeDisabled();
+  await page.evaluate(() => Reflect.set(window, "drivers", {base:"lan"}));
+  await expect(page.getByRole("group", {name:"Studio access"})).toContainText("Base · Studio");
+  await expect(page.getByText("Remote driver active. Wait for release.")).toBeVisible();
+});
+
 test("offline controls stay disabled", async ({ page }) => {
   await page.addInitScript(() => Object.assign(window, { isTauri: false }));
   await page.goto("/robot/");

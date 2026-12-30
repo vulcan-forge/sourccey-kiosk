@@ -17,6 +17,29 @@ viewing works without motor power or calibration. Cloud authentication and retri
 thread and do not delay touchscreen startup. Pairing credentials and calibration
 remain under the existing robot account; the UI only exposes pairing controls.
 
+## Studio connector
+
+The supervisor supplies the existing discovery UUID through VULCAN_DEVICE_ID.
+A connector-aware host adds the same profile to LAN telemetry and the private
+status sample. The touchscreen uses the offline copy of Studio SDK connector.ts.
+Keep that file identical to packages/sdk/connector.ts when updating the contract.
+
+Wait for observations, open Robot, then choose which parts Studio may control
+before tapping Start Robot. Leaving everything unchecked permits observation
+only from Studio. The host checks the LAN grant and each command binding.
+Local touch controls still use the private socket. Stop Robot before changing
+the selection. A new boot invalidates an unsubmitted selection.
+
+The runtime pin in deploy/robot/runtime.json includes connector v1. Upgrade
+the supervisor and runtime together. Older hosts retain legacy controls and
+cannot enforce part selection. Confirm the access checkboxes appear before
+using Studio. Use a matching Studio build for bound LAN commands.
+
+LeRobot still owns hardware through the existing host. A future driver trial
+can implement the same observation, calibration, grant, expiry, stop and
+feedback behavior behind this boundary. Compare recorded and simulated
+sessions first. Do not open a second hardware session alongside the host.
+
 ## Arm coordinates
 
 Install the matching protocol 3 Studio and host together. On both grippers,

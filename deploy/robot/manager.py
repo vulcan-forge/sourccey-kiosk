@@ -213,9 +213,12 @@ class Supervisor:
             and control.get("owner") is None
         )
 
-    def request_actions(self, enabled):
+    def request_actions(self, enabled, studio_parts=None):
         request_id = secrets.token_hex(16)
-        self.channel.send(json.dumps({"actions": enabled, "request_id": request_id}).encode())
+        packet = {"actions": enabled, "request_id": request_id}
+        if studio_parts is not None:
+            packet["studio_parts"] = studio_parts
+        self.channel.send(json.dumps(packet).encode())
         self.control_request = request_id
         self.transition = time.monotonic()
 
@@ -245,6 +248,7 @@ class Supervisor:
                     if section is not None:
                         command.append(section)
                 if mode in ("local", "remote", "observe"):
+                    env["VULCAN_DEVICE_ID"] = device_id()
                     command += [
                         "--control-fd",
                         str(child.fileno()),
@@ -436,10 +440,18 @@ class Supervisor:
                         raise ValueError("Acknowledge physical movement and range replacement.")
                     if self.mode == "observe" and self.process:
                         return self.prepare_maintenance(op, state, section)
+                grants = request.get("studioParts")
+                if grants is not None:
+                    profile = state["sample"].get("capabilities", {}).get("connector")
+                    if (op != "remote" or self.mode != "observe" or not profile
+                            or profile.get("version") != 1 or profile.get("boot") != request.get("studioBoot")
+                            or not isinstance(grants, list) or len(grants) > 4
+                            or any(p not in profile["parts"] for p in grants)):
+                        raise ValueError("Robot changed. Review Studio access again.")
                 if op == "remote" and self.mode == "observe" and self.process and not self.transition:
                     self.session = secrets.token_hex(16)
                     self.sequence = -1
-                    self.request_actions(True)
+                    self.request_actions(True, grants)
                     self.mode = "remote"
                     self.epoch = secrets.token_hex(16)
                     return {"session": self.session}
