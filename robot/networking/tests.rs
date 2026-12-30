@@ -217,3 +217,35 @@ fn codec_benchmark() {
         println!("{name}: median {} ns, p99 {} ns", ns[499], ns[989]);
     }
 }
+
+#[test]
+#[ignore = "measure in a release build"]
+fn lidar_packet_benchmark() {
+    use std::{hint::black_box, time::Instant};
+    let mut data = json!({"host_time_ms":123,"schema_version":1,"lidar":{"healthy":true,"scan":{"timestamp_ns":45,"points":[]}}});
+    data["lidar"]["scan"]["points"] = Value::Array(
+        (0..720)
+            .map(|i| json!([i as f64 * 0.5, i as f64 / 1000., 12]))
+            .collect(),
+    );
+    let mut compact = data.clone();
+    let laser = serde_json::value::to_raw_value(&data["lidar"]).unwrap();
+    compact["lidar"]["scan"] = Value::Null;
+    let mut out = Vec::new();
+    let mut original = Vec::new();
+    let values = [Some(0.); 16];
+    encode_observation(&mut original, &values, &[], &data, false).unwrap();
+    encode_with_lidar(&mut out, &values, &[], &compact, false, Some(&laser)).unwrap();
+    assert_eq!(out, original);
+    for (label, fields, raw) in [("tree", &data, None), ("prepared", &compact, Some(&*laser))] {
+        let start = Instant::now();
+        for _ in 0..1000 {
+            encode_with_lidar(&mut out, &values, &[], black_box(fields), false, raw).unwrap();
+            black_box(&out);
+        }
+        eprintln!(
+            "LiDAR packet {label} {} ns/frame after sensor refresh",
+            start.elapsed().as_nanos() / 1000
+        );
+    }
+}

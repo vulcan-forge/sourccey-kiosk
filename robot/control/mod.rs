@@ -6,7 +6,7 @@ use crate::{
     safety::{Leases, Source, PARTS},
 };
 use serde_json::{json, Value};
-use std::io;
+use std::{io, sync::Arc};
 
 pub trait Board {
     fn arm(&mut self) -> io::Result<()>;
@@ -17,13 +17,47 @@ pub trait Board {
     fn refresh(&mut self) -> io::Result<()>;
     fn state(&self) -> [Option<f32>; 16];
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlSnapshot {
+    ready: [bool; 4],
+    owners: [Option<Source>; 4],
+    pub enabled: bool,
+    studio_parts: [bool; 4],
+    request_id: Option<Arc<str>>,
+    error: Option<&'static str>,
+}
+impl ControlSnapshot {
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
+    }
+    pub fn status(&self) -> Value {
+        let [left, right, lift, base] = self.ready;
+        let owners = self.owners;
+        let mut drivers = json!({});
+        for (i, owner) in owners.into_iter().enumerate() {
+            if let Some(s) = owner.filter(|s| *s != Source::Kiosk) {
+                drivers[PARTS[i]] = json!(s.name())
+            }
+        }
+        let owner = owners.contains(&Some(Source::Kiosk)).then_some("kiosk");
+        let grants: Vec<_> = PARTS
+            .into_iter()
+            .zip(self.studio_parts)
+            .filter_map(|(part, granted)| granted.then_some(part))
+            .collect();
+        json!({"control":{"studio_parts":grants,"drivers":drivers,"owner":owner,"actions_enabled":self.enabled,"error":self.error.unwrap_or(""),"request_id":self.request_id.as_deref()},
+         "capabilities":{"command_expiry":true,"stop_motion":true,"persistent_actions":true,"motion_commands":self.enabled,
+         "base_ready":base,"lift_ready":lift,"joint_feedback":true,"joint_units":"normalized","joint_range":[-100,100],"gripper_range":[0,100],
+         "arms":{"left":{"ready":left},"right":{"ready":right}}}})
+    }
+}
 pub struct Controller<B: Board> {
     board: B,
     leases: Leases,
     enabled: bool,
     last_press: u64,
-    held: Option<String>,
-    request_id: Option<String>,
+    held: Option<[u8; 2]>,
+    request_id: Option<Arc<str>>,
     error: Option<&'static str>,
     armed_at: u64,
     studio_parts: [bool; 4],
@@ -48,25 +82,28 @@ impl<B: Board> Controller<B> {
     pub fn state(&self) -> [Option<f32>; 16] {
         self.board.state()
     }
-    pub fn status(&self) -> Value {
-        let [left, right, lift, base] = self.board.ready();
-        let owners = self.leases.owners();
-        let mut drivers = json!({});
-        for (i, owner) in owners.into_iter().enumerate() {
-            if let Some(s) = owner.filter(|s| *s != Source::Kiosk) {
-                drivers[PARTS[i]] = json!(s.name())
-            }
+    /// Only copy fixed state and the reference to the current request.
+    /// All JSON work for observations belongs to the publisher.
+    pub fn snapshot(&self) -> ControlSnapshot {
+        ControlSnapshot {
+            ready: self.board.ready(),
+            owners: self.leases.owners(),
+            enabled: self.enabled,
+            studio_parts: self.studio_parts,
+            error: self.error,
+            request_id: self.request_id.clone(),
         }
-        let owner = owners.contains(&Some(Source::Kiosk)).then_some("kiosk");
-        let grants: Vec<_> = PARTS
-            .into_iter()
-            .zip(self.studio_parts)
-            .filter_map(|(part, granted)| granted.then_some(part))
-            .collect();
-        json!({"control":{"studio_parts":grants,"drivers":drivers,"owner":owner,"actions_enabled":self.enabled,"error":self.error.unwrap_or(""),"request_id":self.request_id},
-         "capabilities":{"command_expiry":true,"stop_motion":true,"persistent_actions":true,"motion_commands":self.enabled,
-         "base_ready":base,"lift_ready":lift,"joint_feedback":true,"joint_units":"normalized","joint_range":[-100,100],"gripper_range":[0,100],
-         "arms":{"left":{"ready":left},"right":{"ready":right}}}})
+    }
+    pub fn status(&self) -> Value {
+        self.snapshot().status()
+    }
+    pub fn wait_ms(&self, now: u64, next_tick: u64, next_observation: u64) -> u16 {
+        let until = next_tick
+            .min(next_observation)
+            .min(self.leases.next_expiry());
+        until
+            .saturating_sub(now)
+            .min(if self.enabled { 20 } else { 66 }) as u16
     }
     pub fn stop(&mut self) {
         self.leases = Leases::default();
@@ -134,14 +171,17 @@ impl<B: Board> Controller<B> {
             #[serde(default)]
             studio_parts: Vec<String>,
         }
-        if let Ok(v) = serde_json::from_slice::<Mode>(raw) {
+        if raw.first() != Some(&b'[') {
+            let Ok(v) = serde_json::from_slice::<Mode>(raw) else {
+                return false;
+            };
             if v.request_id.is_empty() || v.request_id.len() > 64 {
                 return false;
             }
             let Ok(grants) = crate::networking::connector::grants(&v.studio_parts) else {
                 return false;
             };
-            self.request_id = Some(v.request_id);
+            self.request_id = Some(v.request_id.into());
             self.error = None;
             self.stop();
             if v.actions && self.error.is_none() {
@@ -161,7 +201,7 @@ impl<B: Board> Controller<B> {
             return false;
         }
         let Ok((key, until, press, speed, begin)) =
-            serde_json::from_slice::<(String, f64, u64, usize, bool)>(raw)
+            serde_json::from_slice::<(&str, f64, u64, usize, bool)>(raw)
         else {
             return false;
         };
@@ -184,12 +224,17 @@ impl<B: Board> Controller<B> {
             }
             return true;
         }
+        let key_id = match key.as_bytes() {
+            [a] => [*a, 0],
+            [a, b] => [*a, *b],
+            _ => return false,
+        };
         let remaining = (until * 1000.) as u64;
         if !(1..=360).contains(&remaining.saturating_sub(now))
             || !(if begin {
                 press > self.last_press
             } else {
-                press == self.last_press && self.held.as_ref() == Some(&key)
+                press == self.last_press && self.held == Some(key_id)
             })
         {
             return false;
@@ -201,7 +246,7 @@ impl<B: Board> Controller<B> {
             expires_at_ms: wall.saturating_add(remaining - now),
             prefer_joint_feedback: false,
         };
-        match key.as_str() {
+        match key {
             "q" | "e" => {
                 let Some(z) = self.board.state()[12] else {
                     return false;
@@ -236,7 +281,7 @@ impl<B: Board> Controller<B> {
             return false;
         }
         self.last_press = press;
-        self.held = Some(key);
+        self.held = Some(key_id);
         true
     }
 }

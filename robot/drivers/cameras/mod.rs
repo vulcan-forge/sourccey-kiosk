@@ -20,22 +20,37 @@ const CAMERAS: [(&str, &str); 5] = [
 ];
 const FRESH: Duration = Duration::from_millis(500);
 
-pub type Frame = (&'static str, Arc<[u8]>);
+pub type Frame = (&'static str, Arc<Vec<u8>>);
 #[derive(Default)]
 struct Slot {
-    last: Option<(Instant, Arc<[u8]>)>,
+    last: Option<(Instant, Arc<Vec<u8>>)>,
     error: Option<String>,
     sequence: u64,
 }
 impl Slot {
-    fn fresh(&self, now: Instant) -> Option<&Arc<[u8]>> {
+    fn fresh(&self, now: Instant) -> Option<&Arc<Vec<u8>>> {
         self.last
             .as_ref()
             .filter(|(stamp, _)| now.saturating_duration_since(*stamp) < FRESH)
             .map(|(_, frame)| frame)
     }
-    fn store(&mut self, stamp: Instant, frame: Arc<[u8]>) {
-        self.last = Some((stamp, frame));
+    fn store(&mut self, stamp: Instant, jpeg: &[u8]) {
+        // A reader may hold an older frame across captures. Reuse only
+        // uniquely held storage, never overwrite a reader's bytes or clone
+        // an old JPEG just to overwrite it.
+        let (at, frame) = self.last.get_or_insert_with(|| (stamp, Arc::default()));
+        if Arc::get_mut(frame).is_none() {
+            *frame = Arc::default();
+        }
+        let bytes = Arc::get_mut(frame).unwrap();
+        bytes.clear();
+        if jpeg.len() > bytes.capacity() || bytes.capacity() > jpeg.len().max(64 * 1024) * 4 {
+            // Page rounding avoids repeated growth as JPEG lengths vary.
+            // Release exceptional, oversized allocations on the next normal frame.
+            *bytes = Vec::with_capacity(jpeg.len().next_multiple_of(4096));
+        }
+        bytes.extend_from_slice(jpeg);
+        *at = stamp;
         self.error = None;
         self.sequence = self.sequence.wrapping_add(1);
     }
@@ -138,7 +153,7 @@ fn jpeg(bytes: &[u8]) -> Option<&[u8]> {
 }
 
 #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-fn capture(_: &str, _: &AtomicBool, _: impl FnMut(Instant, Arc<[u8]>)) -> io::Result<()> {
+fn capture(_: &str, _: &AtomicBool, _: impl FnMut(Instant, &[u8])) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -258,7 +273,7 @@ mod v4l2 {
     pub(super) fn capture(
         path: &str,
         quit: &AtomicBool,
-        mut publish: impl FnMut(Instant, Arc<[u8]>),
+        mut publish: impl FnMut(Instant, &[u8]),
     ) -> io::Result<()> {
         let file = OpenOptions::new()
             .read(true)
@@ -284,7 +299,10 @@ mod v4l2 {
         rate[3] = 1;
         rate[4] = 30;
         let _ = call(fd, 22, &mut rate); // S_PARM, optional on fixed-rate devices
-        let mut req = [3u32, VIDEO, MMAP, 0, 0];
+
+        // One buffer for USB and one for dequeue/copy. Drivers can raise
+        // the minimum. No mapped buffer escapes this thread.
+        let mut req = [2u32, VIDEO, MMAP, 0, 0];
         call(fd, 8, &mut req)?;
         if !(2..=8).contains(&req[0]) {
             return Err(invalid());
@@ -357,16 +375,13 @@ mod v4l2 {
             // copy regardless of the number of consumers.
             let data =
                 unsafe { std::slice::from_raw_parts(region.0.cast::<u8>(), b.used as usize) };
-            let frame = if at.is_some() && b.flags & 0x40 == 0 {
-                jpeg(data).map(Arc::<[u8]>::from)
-            } else {
-                None
-            };
-            call(fd, 15, &mut b)?;
-            if let (Some(at), Some(frame)) = (at, frame) {
-                publish(at, frame);
-                last = at;
+            if let Some(at) = at.filter(|_| b.flags & 0x40 == 0) {
+                if let Some(frame) = jpeg(data) {
+                    publish(at, frame);
+                    last = at;
+                }
             }
+            call(fd, 15, &mut b)?;
         }
         Ok(())
     }
@@ -388,16 +403,34 @@ mod tests {
         let mut s = Slot::default();
         let at = Instant::now();
         assert!(s.fresh(at).is_none());
-        s.store(at, Arc::from([1]));
+        s.store(at, &[1]);
         let held = s.fresh(at).unwrap().clone();
-        s.store(at, Arc::from([2]));
+        s.store(at, &[2]);
         assert_eq!(&**s.fresh(at).unwrap(), &[2]);
         assert_eq!(&*held, &[1]);
         assert!(s.fresh(at + FRESH).is_none());
         s.failed(io::ErrorKind::NotConnected.into());
         assert!(s.fresh(at).is_none());
-        s.store(at, Arc::from([3]));
+        s.store(at, &[3]);
         assert!(s.error.is_none());
         assert_eq!(s.sequence, 3);
+    }
+    #[test]
+    fn variable_length_frames_recycle_storage_and_shed_oversized_buffers() {
+        let mut slot = Slot::default();
+        let now = Instant::now();
+        let bytes = vec![1; 1_048_576];
+        slot.store(now, &bytes);
+        assert_eq!(slot.fresh(now).unwrap().capacity(), bytes.len());
+        slot.store(now, &bytes[..24576]);
+        let first = slot.fresh(now).unwrap();
+        assert_eq!(first.capacity(), 24576);
+        let (handle, buffer) = (Arc::as_ptr(first), first.as_ptr());
+        for i in 0..300 {
+            slot.store(now, &bytes[..(12000 + i * 41)]);
+            let current = slot.fresh(now).unwrap();
+            assert_eq!((Arc::as_ptr(current), current.as_ptr()), (handle, buffer));
+            assert_eq!(current.len(), 12000 + i * 41);
+        }
     }
 }

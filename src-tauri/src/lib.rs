@@ -1,5 +1,6 @@
 mod display;
 mod station;
+mod system;
 use tauri::Manager;
 mod ui_session;
 mod updates;

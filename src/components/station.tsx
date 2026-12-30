@@ -87,13 +87,32 @@ export type System = {
 };
 type Poll = {
   value?: unknown;
+  signature?: string;
   ms: number;
-  listeners: Set<(value: unknown) => void>;
+  listeners: Map<(value: unknown) => void, number>;
   timer?: ReturnType<typeof setTimeout>;
   reading?: boolean;
   refresh?: () => Promise<void>;
+  detach?: () => void;
 };
 const polls = new Map<string, Poll>();
+
+// Native status carries a fresh timestamp and age on each sample. Preserve
+// every change to grants, epochs, errors and values, and notify on the exact
+// stale thresholds used by the motor and battery indicators.
+function displayField(key: string, value: unknown) {
+  if (key === "at" || key === "sampled_at") return undefined;
+  if (key === "age_s" && typeof value === "number")
+    return !Number.isFinite(value) || value < 0
+      ? -1
+      : value < 10
+        ? 0
+        : value < 15
+          ? 10
+          : 15;
+  return value;
+}
+
 export function refreshRobotStatus() {
   return polls.get("status")?.refresh?.();
 }
@@ -104,36 +123,63 @@ export function usePoll<T>(op: string, ms: number) {
     let poll = polls.get(op);
     const first = !poll;
     if (!poll) {
-      poll = { ms, listeners: new Set() };
+      poll = { ms, listeners: new Map() };
       polls.set(op, poll);
     }
     const current = poll;
+    const faster = ms < current.ms;
     current.ms = Math.min(current.ms, ms);
     const listener = (next: unknown) => set(next as T);
-    current.listeners.add(listener);
+    current.listeners.set(listener, ms);
     if (current.value !== undefined)
       queueMicrotask(() => {
         if (current.listeners.has(listener)) listener(current.value);
       });
+    const background = ["system", "audioStatus", "logs"].includes(op);
+    function paused() {
+      return background && document.documentElement.dataset.screenIdle === "true";
+    }
     async function read() {
-      if (current.reading) return;
+      if (current.reading || paused()) return;
       current.reading = true;
       clearTimeout(current.timer);
       const next = await call(op).catch(() => undefined);
       current.reading = false;
       if (polls.get(op) !== current) return;
+      const signature =
+        typeof next === "string"
+          ? next
+          : JSON.stringify(next, op === "status" ? displayField : undefined);
       current.value = next;
-      current.listeners.forEach((listener) => listener(next));
-      current.timer = setTimeout(read, current.ms);
+      // A live pairing prompt can become displayable after another dialog closes.
+      if (
+        signature !== current.signature ||
+        (op === "status" && (next as State | undefined)?.pair_prompt)
+      ) {
+        current.signature = signature;
+        current.listeners.forEach((_, notify) => notify(next));
+      }
+      if (!paused()) current.timer = setTimeout(read, current.ms);
     }
     current.refresh = read;
-    if (first) void read();
+    if (first && background) {
+      const pause = () => clearTimeout(current.timer);
+      const resume = () => void current.refresh?.();
+      window.addEventListener("sourccey:screen-idle", pause);
+      window.addEventListener("sourccey:screen-awake", resume);
+      current.detach = () => {
+        window.removeEventListener("sourccey:screen-idle", pause);
+        window.removeEventListener("sourccey:screen-awake", resume);
+      };
+    }
+    if (first || faster) void read();
     return () => {
       current.listeners.delete(listener);
       if (!current.listeners.size) {
         clearTimeout(current.timer);
+        current.detach?.();
         polls.delete(op);
-      }
+      } else current.ms = Math.min(...current.listeners.values());
     };
   }, [op, ms]);
   return value;

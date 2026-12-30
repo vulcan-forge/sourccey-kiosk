@@ -9,6 +9,7 @@ export function useUpdateStatus(enabled: boolean, delay = 0) {
   const [error, setError] = useState("");
   const active = useRef(false),
     reading = useRef(false);
+  const previous = useRef("");
   const refresh = useCallback(async () => {
     if (reading.current) return;
     reading.current = true;
@@ -27,7 +28,11 @@ export function useUpdateStatus(enabled: boolean, delay = 0) {
       )
         throw Error("Invalid update status");
       if (active.current) {
-        setStatus(value);
+        const signature = JSON.stringify(value);
+        if (signature !== previous.current) {
+          previous.current = signature;
+          setStatus(value);
+        }
         setError("");
       }
     } catch {

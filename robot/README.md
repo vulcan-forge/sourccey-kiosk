@@ -21,7 +21,7 @@ Copy the trusted archive to the Pi. Extract and run from a new directory.
 
 ```sh
 mkdir sourccey-trial
-tar -xzf sourccey-native-qa-arm64.tar.gz -C sourccey-trial
+tar -xzf sourccey-native-lean-arm64.tar.gz -C sourccey-trial
 cd sourccey-trial
 sha256sum -c SHA256SUMS
 sudo python3 native_trial.py trial
@@ -33,6 +33,13 @@ To use **Studio discovery and live video** instead of kiosk-only mode, use
 The native LAN transport inherits the existing trusted-network model. Any peer
 on that network can read camera images and telemetry. Use an isolated robot LAN.
 The trial does not permit LAN movement or use the hosted relay.
+
+The archive includes a read-only memory sampler. As the kiosk login user,
+run `python3 measure_pi.py --seconds 120` before the trial and again during
+it under the same load. Check system headroom, swapping and both service
+groups. Record another sample with Studio receiving all cameras. This
+service-only trial keeps the previous touchscreen. Use the matching UI
+build to evaluate the touchscreen changes.
 
 The installer runs an unprivileged codec and ZeroMQ self-test before switching.
 A temporary systemd override replaces the single host process. The installer
@@ -160,7 +167,7 @@ cargo test --locked --all-features
 python3 -m unittest discover -s tests
 cargo build --release --locked --features relay
 target/release/sourccey-host --self-test
-python3 package.py target/release/sourccey-host sourccey-native-qa-arm64.tar.gz
+python3 package.py target/release/sourccey-host sourccey-native-lean-arm64.tar.gz
 cargo test --locked --release --lib codec_benchmark -- --ignored --nocapture
 ```
 

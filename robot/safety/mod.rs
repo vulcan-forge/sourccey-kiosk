@@ -24,6 +24,14 @@ pub struct Leases {
     slots: [Option<(Source, u64)>; 4],
 }
 impl Leases {
+    pub fn next_expiry(&self) -> u64 {
+        self.slots
+            .iter()
+            .flatten()
+            .map(|(_, end)| *end)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
     pub fn owners(&self) -> [Option<Source>; 4] {
         self.slots.map(|s| s.map(|x| x.0))
     }

@@ -220,7 +220,7 @@ fn check_cameras(mut read: impl FnMut() -> Vec<Frame>, ui: &mut Ui<'_>) -> io::R
                     {
                         received += 1;
                     }
-                    frame["image"] = Value::String(STANDARD.encode(&bytes));
+                    frame["image"] = Value::String(STANDARD.encode(bytes.as_slice()));
                     previous = Some(bytes);
                     error = "Insufficient fresh frames";
                 }
@@ -317,7 +317,7 @@ mod tests {
     }
     fn frames() -> Vec<Frame> {
         CAMERAS
-            .map(|(name, _)| (name, Arc::from([0xff, 0xd8, 0x42, 0xff, 0xd9])))
+            .map(|(name, _)| (name, Arc::new(vec![0xff, 0xd8, 0x42, 0xff, 0xd9])))
             .into()
     }
     #[test]

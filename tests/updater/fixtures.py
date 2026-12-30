@@ -101,6 +101,12 @@ class ReleaseFixture(unittest.TestCase):
             ].items():
                 target = source / destination.lstrip("/")
                 target.parent.mkdir(parents=True, exist_ok=True)
+                # The native host, like the kiosk binary below, is generated
+                # only by ARM64 builds. Keep package tests inert on clean clones.
+                if original == "../robot/target/release/sourccey-host":
+                    target.write_text("inert native host fixture, never executed\n")
+                    target.chmod(0o755)
+                    continue
                 shutil.copyfile(ROOT / "src-tauri" / original, target)
                 target.chmod(
                     0o755

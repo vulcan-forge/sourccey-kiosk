@@ -2845,6 +2845,7 @@ dependencies = [
 name = "sourccey-kiosk"
 version = "0.0.1-rc.8"
 dependencies = [
+ "libc",
  "serde_json",
  "tauri",
  "tauri-build",

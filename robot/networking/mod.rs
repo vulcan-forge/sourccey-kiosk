@@ -276,6 +276,39 @@ pub fn encode_observation(
     telemetry: &Value,
     interleaved: bool,
 ) -> WireResult<()> {
+    encode_with_lidar(out, values, cameras, telemetry, interleaved, None)
+}
+
+struct Fields<'a>(&'a Value, Option<&'a serde_json::value::RawValue>);
+impl serde::Serialize for Fields<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let Some(laser) = self.1 else {
+            return self.0.serialize(serializer);
+        };
+        let obj = self
+            .0
+            .as_object()
+            .ok_or_else(|| serde::ser::Error::custom("expected telemetry object"))?;
+        let mut map = serializer.serialize_map(Some(obj.len()))?;
+        for (key, value) in obj {
+            if key == "lidar" {
+                map.serialize_entry(key, laser)?;
+            } else {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
+}
+pub fn encode_with_lidar(
+    out: &mut Vec<u8>,
+    values: &[Option<f32>; 16],
+    cameras: &[(&str, &[u8])],
+    telemetry: &Value,
+    interleaved: bool,
+    lidar: Option<&serde_json::value::RawValue>,
+) -> WireResult<()> {
     out.clear();
     if telemetry["schema_version"] != 1 || telemetry["host_time_ms"].as_u64().is_none() {
         return Err("expected telemetry.v1 and host clock");
@@ -315,7 +348,7 @@ pub fn encode_observation(
     // Reserve up to three bytes of length, then close the gap before JPEGs.
     let header = out.len();
     out.extend([0; 3]);
-    serde_json::to_writer(&mut *out, telemetry).map_err(|_| "invalid telemetry")?;
+    serde_json::to_writer(&mut *out, &Fields(telemetry, lidar)).map_err(|_| "invalid telemetry")?;
     let len = out.len() - header - 3;
     if len > 131072 {
         out.clear();
@@ -338,7 +371,11 @@ pub fn encode_observation(
     if interleaved {
         out.extend([64, 1]);
     }
-    out.reserve(size);
+    // A slight increase in JPEG size should not double a multi-camera
+    // allocation. Leave one page of slack for normal frame-to-frame jitter.
+    if out.capacity() - out.len() < size {
+        out.reserve_exact(size + 4096);
+    }
     for &(name, jpeg) in cameras {
         let n = jpeg.len();
         let n_width = if n < 128 {
@@ -357,6 +394,25 @@ pub fn encode_observation(
         out.extend(jpeg);
     }
     Ok(())
+}
+
+/// Extract only the serialized telemetry prefix from a locally encoded
+/// observation. Never scan image bytes or parse the same telemetry twice.
+#[cfg(any(test, feature = "relay"))]
+pub(crate) fn encoded_telemetry(packet: &[u8]) -> Option<&str> {
+    let mut r = Reader(packet);
+    for _ in 0..=4 {
+        match r.byte().ok()? {
+            10 | 18 | 26 | 34 => {
+                r.bytes().ok()?;
+            }
+            48 if r.byte().ok()? == PROTOCOL_VERSION && r.byte().ok()? == 58 => {
+                return std::str::from_utf8(r.bytes().ok()?).ok();
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 #[cfg(test)]

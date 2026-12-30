@@ -3,6 +3,8 @@
 The dedicated touchscreen interface for Sourccey robots on Raspberry Pi 5.
 Built with **Tauri 2, Next.js, React, Tailwind CSS, and TypeScript**.
 
+See [Pi memory sizing, power checks and benchmarks](docs/performance.md#memory-target-and-how-to-validate-it) for the 2 GB test plan.
+
 This branch builds the Rust host with the touchscreen. Start with the
 [observation-only Pi trial](robot/README.md) or use a separate development
 image for [supervised calibration and QA](robot/README.md#full-branch-install-and-factory-qa).

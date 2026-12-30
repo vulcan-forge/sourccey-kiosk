@@ -3,10 +3,14 @@ use serde_json::{json, Value};
 #[cfg(feature = "relay")]
 use sourccey_host::relay::Relay;
 use sourccey_host::{
-    control::{hardware::Hardware, kiosk::Kiosk, Controller},
+    control::{
+        hardware::Hardware,
+        kiosk::{Kiosk, Samples},
+        ControlSnapshot, Controller,
+    },
     drivers::{audio::Audio, cameras::Cameras},
     lan::Socket,
-    networking::{connector::Connector, encode_observation, MAX_COMMAND_BYTES},
+    networking::{connector::Connector, encode_with_lidar, MAX_COMMAND_BYTES},
     safety::Source,
     telemetry::Sensors,
 };
@@ -18,11 +22,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{sync_channel, Receiver, SyncSender},
+        mpsc::{sync_channel, Receiver},
         Arc,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 static RUN: AtomicBool = AtomicBool::new(true);
 extern "C" fn interrupt(_: i32) {
@@ -49,10 +53,10 @@ fn mono() -> u64 {
 const LOCK: &str = "/run/sourccey-motion.lock";
 struct Snapshot {
     state: [Option<f32>; 16],
-    status: Value,
+    status: ControlSnapshot,
     at: u64,
 }
-type Sample = SyncSender<Value>;
+
 struct Service {
     kiosk: Kiosk,
     connector: Connector,
@@ -82,7 +86,8 @@ fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
     let kiosk = Kiosk::start(id)?;
     #[cfg(feature = "relay")]
     let relay = if flag("SOURCCEY_NATIVE_RELAY") {
-        Some(Relay::start()?)
+        let wake = kiosk.wake();
+        Some(Relay::start_with_wake(move || wake.notify())?)
     } else {
         None
     };
@@ -101,7 +106,7 @@ fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
 fn publish(
     rx: Receiver<Snapshot>,
     profile: Value,
-    sample: Sample,
+    sample: Samples,
     sensors: Arc<Sensors>,
     cameras: Arc<Cameras>,
     #[cfg(feature = "relay")] relay: Option<Relay>,
@@ -114,30 +119,33 @@ fn publish(
     } else {
         Some(Socket::observations("tcp://*:5556")?)
     };
-    let mut packet = Vec::with_capacity(512 * 1024);
+    let mut packet = Vec::new();
     let lan_control = socket.is_some() && flag("SOURCCEY_NATIVE_LAN_CONTROL");
     let mut next_sample = 0;
-    let mut previous = Value::Null;
+    let mut previous = None;
+    let mut cached = None;
     let mut next_sensor = 0;
-    let mut sensor_values = Value::Null;
-    while let Ok(mut snapshot) = rx.recv() {
+    let mut data =
+        json!({"native_host":{"version":env!("CARGO_PKG_VERSION"),"base_velocity":"commanded"}});
+    let mut full_sample = false;
+    let mut lidar = None;
+    let mut idle_since = None;
+    while let Ok(snapshot) = rx.recv() {
         let now = mono();
         if now.saturating_sub(snapshot.at) > 100 {
             continue;
         }
 
         #[cfg(feature = "relay")]
-        let cloud_ready = relay.as_ref().and_then(Relay::generation).is_some();
+        let cloud_generation = relay.as_ref().and_then(Relay::ready);
+        #[cfg(feature = "relay")]
+        let cloud_ready = cloud_generation.is_some();
         #[cfg(not(feature = "relay"))]
         let cloud_ready = false;
-        let changed = previous != snapshot.status["control"];
+        let changed = previous.as_ref() != Some(&snapshot.status);
         let lan_ready = match &socket {
             None => false,
-            Some(s)
-                if !changed
-                    && !cloud_ready
-                    && snapshot.status["control"]["actions_enabled"] == false =>
-            {
+            Some(s) if !changed && !cloud_ready && !snapshot.status.enabled => {
                 let wait = 64u64.saturating_sub(now.saturating_sub(snapshot.at));
                 s.wait_writable(wait as u16)?
             }
@@ -148,22 +156,43 @@ fn publish(
             continue;
         }
         let sending = lan_ready || cloud_ready;
-        if !sending && now < next_sample && !changed {
-            continue;
+        if sending {
+            idle_since = None;
+        } else {
+            if now.saturating_sub(*idle_since.get_or_insert(now)) >= 2000 && packet.capacity() > 0 {
+                packet = Vec::new();
+            }
+            if now < next_sample && !changed {
+                continue;
+            }
         }
-        if now >= next_sensor {
-            sensor_values = if sending {
-                sensors.snapshot()
+        // Replace only the sensor fields. In particular, never clone the
+        // entire LiDAR JSON tree between sensor updates or into kiosk IPC.
+        if now >= next_sensor || sending != full_sample {
+            let readings = if sending {
+                sensors.wire(&mut lidar)
             } else {
+                lidar = None;
                 sensors.status()
             };
-            next_sensor = now + 100
+            if let Value::Object(items) = readings {
+                data.as_object_mut().unwrap().extend(items);
+            }
+            full_sample = sending;
+            next_sensor = now + 100;
         }
-        let mut data = sensor_values.clone();
-        data["control"] = snapshot.status["control"].take();
-        data["capabilities"] = snapshot.status["capabilities"].take();
-        data["capabilities"]["connector"] = profile.clone();
-
+        if cached.as_ref() != Some(&snapshot.status) {
+            let mut status = snapshot.status.status();
+            // A private request ID never belongs on the network.
+            status["control"]
+                .as_object_mut()
+                .unwrap()
+                .remove("request_id");
+            data["control"] = status["control"].take();
+            data["capabilities"] = status["capabilities"].take();
+            data["capabilities"]["connector"] = profile.clone();
+            cached = Some(snapshot.status.clone());
+        }
         data["host_time_ms"] = json!(wall());
         let mut motors = json!({});
         for (key, reading) in sourccey_host::networking::COLUMNS[..12]
@@ -177,8 +206,6 @@ fn publish(
         }
         data["motors"] = motors;
         data["cameras"] = cameras.status();
-        data["native_host"] =
-            json!({"version":env!("CARGO_PKG_VERSION"),"base_velocity":"commanded"});
         if now >= next_sample || changed {
             let mut map = json!({});
             if let Some(items) = data["cameras"].as_object() {
@@ -191,8 +218,9 @@ fn publish(
                 "events":audio.as_ref().map_or_else(||json!({}),Audio::status),"imu":data["imu"]["healthy"],"lidar":data["lidar"]["healthy"],
                 "battery":(data["battery"]["healthy"]==true).then_some(&data["battery"])});
             report["control"]["studio_enabled"] = json!(lan_control);
-            if sample.try_send(report).is_ok() {
-                previous = data["control"].clone();
+            report["control"]["request_id"] = json!(snapshot.status.request_id());
+            if sample.submit(report) {
+                previous = Some(snapshot.status.clone());
                 next_sample = now + 200
             }
         }
@@ -200,36 +228,51 @@ fn publish(
             continue;
         }
         let frames = cameras.frames();
-        let borrowed: Vec<_> = frames
-            .iter()
-            .map(|(name, bytes)| (*name, bytes.as_ref()))
-            .collect();
-        // Request IDs are private to the kiosk. Never send audio session keys.
-        data["control"]
-            .as_object_mut()
-            .unwrap()
-            .remove("request_id");
+        let mut borrowed = [("", &[][..]); 5];
+        for (slot, (name, bytes)) in borrowed.iter_mut().zip(&frames) {
+            *slot = (*name, bytes.as_slice());
+        }
+        let borrowed = &borrowed[..frames.len().min(borrowed.len())];
         // An observation-only LAN must never inherit another transport's grant.
         let redact = lan_ready && !lan_control && data["control"]["actions_enabled"] == true;
         if (!redact || cloud_ready)
-            && encode_observation(&mut packet, &snapshot.state, &borrowed, &data, false).is_ok()
+            && encode_with_lidar(
+                &mut packet,
+                &snapshot.state,
+                borrowed,
+                &data,
+                false,
+                lidar.as_deref(),
+            )
+            .is_ok()
         {
-            #[cfg(feature = "relay")]
-            if let Some(r) = &relay {
-                r.publish(&packet, &data)
-            }
             if let Some(s) = socket.as_ref().filter(|_| lan_ready && !redact) {
                 s.send(&packet)?;
+            }
+            #[cfg(feature = "relay")]
+            if let (Some(r), Some(g)) = (&relay, cloud_generation) {
+                r.publish(&mut packet, &data, g);
             }
         }
         if redact {
             data["control"]["actions_enabled"] = json!(false);
             data["capabilities"]["motion_commands"] = json!(false);
-            if encode_observation(&mut packet, &snapshot.state, &borrowed, &data, false).is_ok() {
+            if encode_with_lidar(
+                &mut packet,
+                &snapshot.state,
+                borrowed,
+                &data,
+                false,
+                lidar.as_deref(),
+            )
+            .is_ok()
+            {
                 if let Some(s) = &socket {
                     s.send(&packet)?;
                 }
             }
+            data["control"]["actions_enabled"] = json!(true);
+            data["capabilities"]["motion_commands"] = json!(true);
         }
     }
     Ok(())
@@ -258,7 +301,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
         Some(Socket::commands("tcp://*:5555")?)
     };
     let (tx, rx) = sync_channel(1);
-    let (sample, kiosk_rx) = sync_channel(1);
+    let sample = service.kiosk.publisher();
+    let wake = service.kiosk.wake();
     let sensors = Arc::new(Sensors::start());
     let cameras = Arc::new(Cameras::start());
     let publishers = (sensors.clone(), cameras.clone());
@@ -304,13 +348,14 @@ pub fn run(args: &[String]) -> io::Result<()> {
         let was = c.enabled();
         let mut changed = false;
         for _ in 0..8 {
-            if let Ok(v) = kiosk_rx.try_recv() {
-                service.kiosk.sample(&v)
-            }
             let Some(data) = service.kiosk.recv()? else {
                 break;
             };
-            if let Ok(msg) = serde_json::from_slice::<Value>(&data) {
+            if let Some(msg) = data
+                .first()
+                .filter(|b| **b == b'{')
+                .and_then(|_| serde_json::from_slice::<Value>(&data).ok())
+            {
                 if let (Some(job), Some(id)) =
                     (msg["maintenance"].as_str(), msg["session"].as_str())
                 {
@@ -391,16 +436,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
             }
         }
         let now = mono();
-        let periodic = now >= next_tick;
+        let periodic = now >= next_tick || was != c.enabled();
         if periodic {
-            next_tick = now + 20
+            next_tick = now + if c.enabled() { 20 } else { 200 }
         }
         c.tick(now, generation, periodic);
         if now >= next_obs || changed || was != c.enabled() {
             if tx
                 .try_send(Snapshot {
                     state: c.state(),
-                    status: c.status(),
+                    status: c.snapshot(),
                     at: now,
                 })
                 .is_ok()
@@ -412,7 +457,9 @@ pub fn run(args: &[String]) -> io::Result<()> {
         if now.saturating_sub(last_publish) > 1000 {
             return Err(io::Error::other("Observation worker stalled"));
         }
-        thread::sleep(Duration::from_millis(if c.enabled() { 1 } else { 5 }));
+        // Account for time spent on I/O. Overdue leases never wait for
+        // another periodic tick. Input and disconnects wake us immediately.
+        wake.wait(cmd.as_ref(), c.wait_ms(mono(), next_tick, next_obs))?;
     }
     c.stop();
     Ok(())

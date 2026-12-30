@@ -34,7 +34,8 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
                 .read_to_end(&mut output)
                 .map_err(|_| "Robot request timed out")?;
         }
-        "system" | "logs" | "clearLogs" | "environmentStatus" | "saveHotspot" | "hotspotSecret"
+        "system" => return Ok(crate::system::snapshot()),
+        "logs" | "clearLogs" | "environmentStatus" | "saveHotspot" | "hotspotSecret"
         | "wifiMode" | "pair" | "robotCode" | "robotDisplay" | "pairStatus" | "environment"
         | "password" | "network" | "join" | "hotspot" | "activate" | "forget" | "disconnect"
         | "ethernet" | "radio" => {
@@ -57,9 +58,9 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
         }
         _ => return Err("Unsupported request".into()),
     }
-    let reply: Value = serde_json::from_slice(&output)
+    let mut reply: Value = serde_json::from_slice(&output)
         .map_err(|_| "Install the kiosk services to use this feature.")?;
-    reply.get("data").cloned().ok_or_else(|| {
+    reply.get_mut("data").map(Value::take).ok_or_else(|| {
         reply["error"]
             .as_str()
             .unwrap_or("Operation failed")

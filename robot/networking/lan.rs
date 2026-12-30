@@ -249,3 +249,96 @@ impl Drop for Socket {
         }
     }
 }
+
+/// A Linux event counter coalesces kiosk and relay notifications. The queue
+/// owns the data. No signal is lost between the queue check and entering poll.
+#[cfg(target_os = "linux")]
+pub mod wake {
+    use super::*;
+    use std::{
+        fs::File,
+        io::{Read, Write},
+        os::fd::{AsRawFd, FromRawFd},
+        sync::Arc,
+    };
+    #[derive(Clone)]
+    pub struct Wake(Arc<File>);
+    impl Wake {
+        pub fn new() -> io::Result<Self> {
+            // SAFETY: create one nonblocking descriptor owned by File.
+            let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(Arc::new(unsafe { File::from_raw_fd(raw) })))
+        }
+        pub fn notify(&self) {
+            // EAGAIN means a wake is already pending. Even a missed wake is
+            // bounded by the next hardware tick or earlier lease deadline.
+            let _ = self.0.as_ref().write_all(&1u64.to_ne_bytes());
+        }
+        pub fn wait(&self, commands: Option<&Socket>, timeout: u16) -> io::Result<()> {
+            if timeout == 0 {
+                return Ok(());
+            }
+            let fd = self.0.as_raw_fd();
+            let result = if let Some(s) = commands {
+                debug_assert!(s.input);
+                let mut items = [
+                    PollItem {
+                        socket: s.socket,
+                        fd: 0,
+                        events: 1,
+                        revents: 0,
+                    },
+                    PollItem {
+                        socket: ptr::null_mut(),
+                        fd,
+                        events: 1,
+                        revents: 0,
+                    },
+                ];
+                // SAFETY: both descriptors stay live and neither changes owner.
+                let n = unsafe { (s.api.poll)(items.as_mut_ptr(), 2, timeout.into()) };
+                if n < 0 && unsafe { (s.api.errno)() } != libc::EINTR {
+                    return Err(s.api.error());
+                }
+                n > 0 && items[1].revents & 1 != 0
+            } else {
+                let mut poll = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: the event counter is held for the duration of poll.
+                let n = unsafe { libc::poll(&mut poll, 1, timeout.into()) };
+                if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    return Err(io::Error::last_os_error());
+                }
+                n > 0
+            };
+            if result {
+                self.0.as_ref().read_exact(&mut [0; 8])?;
+            }
+            Ok(())
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn pending_notifications_coalesce_with_and_without_lan() {
+            let wake = Wake::new().unwrap();
+            let cmd = Socket::commands("inproc://control-wake").unwrap();
+            for socket in [None, Some(&cmd)] {
+                wake.notify();
+                wake.clone().notify();
+                wake.wait(socket, 100).unwrap();
+                assert_eq!(
+                    wake.0.as_ref().read(&mut [0; 8]).unwrap_err().kind(),
+                    io::ErrorKind::WouldBlock
+                );
+            }
+        }
+    }
+}

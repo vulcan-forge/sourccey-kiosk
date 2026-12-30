@@ -25,6 +25,8 @@ const TTL: [Duration; 3] = [
 struct Sample {
     at: Instant,
     data: Value,
+    #[cfg(any(target_os = "linux", test))]
+    laser: Option<crate::drivers::lidar::Scan>,
 }
 #[derive(Default, Clone)]
 struct Cache(Arc<Mutex<[Option<Arc<Sample>>; 3]>>);
@@ -32,6 +34,16 @@ struct Cache(Arc<Mutex<[Option<Arc<Sample>>; 3]>>);
 impl Cache {
     #[cfg(any(target_os = "linux", test))]
     fn publish(&self, index: usize, result: std::io::Result<Value>) {
+        self.store(index, result, None);
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn store(
+        &self,
+        index: usize,
+        result: std::io::Result<Value>,
+        laser: Option<crate::drivers::lidar::Scan>,
+    ) {
         let mut data = match result {
             Ok(mut value) => {
                 value["error"] = Value::Null;
@@ -43,6 +55,7 @@ impl Cache {
         let sample = Arc::new(Sample {
             at: Instant::now(),
             data,
+            laser,
         });
         let old = self
             .0
@@ -55,6 +68,18 @@ impl Cache {
     }
 
     fn snapshot(&self, now: Instant, scan: bool) -> Value {
+        self.read(now, scan, None)
+    }
+    fn read(
+        &self,
+        now: Instant,
+        scan: bool,
+        mut wire: Option<&mut Option<Box<serde_json::value::RawValue>>>,
+    ) -> Value {
+        if let Some(out) = wire.as_mut() {
+            **out = None;
+        }
+
         // Copy only handles under the lock. Slow readers never stall producers.
         let entries = self.0.lock().unwrap().clone();
         let mut result = json!({"schema_version":1});
@@ -65,20 +90,53 @@ impl Cache {
                 Some(s) if !fresh => {
                     json!({"sampled_at":s.data["sampled_at"],"error":"stale telemetry"})
                 }
-                Some(s) if index == 2 && !scan => {
-                    json!({"sampled_at":s.data["sampled_at"],"error":s.data["error"]})
-                }
+                Some(s) if index == 2 => Self::laser_status(s, scan),
                 Some(s) => s.data.clone(),
                 None => json!({"error":"no sample"}),
             };
             item["age_s"] = json!(age.map(|a| a.as_secs_f64()));
             item["healthy"] = json!(fresh && item["error"].is_null());
             item["enabled"] = json!(cfg!(target_os = "linux"));
-            if index == 2 && item.get("scan").is_none() {
+            if index == 2 && !fresh {
                 item["scan"] = Value::Null;
+            }
+            #[cfg(any(target_os = "linux", test))]
+            if index == 2 && fresh {
+                if let (Some(out), Some(points)) = (
+                    wire.as_deref_mut(),
+                    entry.as_ref().and_then(|s| s.laser.as_ref()),
+                ) {
+                    #[derive(serde::Serialize)]
+                    struct Lidar<'a> {
+                        #[serde(flatten)]
+                        fields: &'a Value,
+                        scan: &'a crate::drivers::lidar::Scan,
+                    }
+                    item.as_object_mut().unwrap().remove("scan");
+                    *out = Some(
+                        serde_json::value::to_raw_value(&Lidar {
+                            fields: &item,
+                            scan: points,
+                        })
+                        .expect("numeric LiDAR fields"),
+                    );
+                }
             }
             result[NAMES[index]] = item;
         }
+        result
+    }
+    fn laser_status(sample: &Sample, scan: bool) -> Value {
+        let mut result =
+            json!({"sampled_at":sample.data["sampled_at"],"error":sample.data["error"]});
+        #[cfg(any(target_os = "linux", test))]
+        let points = sample.laser.as_ref().filter(|_| scan).map(|s| s.json());
+        #[cfg(not(any(target_os = "linux", test)))]
+        let points: Option<Value> = {
+            let _ = scan;
+            None
+        };
+        result["scan"] = points.unwrap_or(Value::Null);
         result
     }
 }
@@ -96,6 +154,11 @@ impl Sensors {
             workers: workers::Group::start(&cache),
             cache,
         }
+    }
+    /// Serialize one bounded scan per sensor refresh. The publisher retains
+    /// just these bytes and reuses them across all intervening video frames.
+    pub fn wire(&self, lidar: &mut Option<Box<serde_json::value::RawValue>>) -> Value {
+        self.cache.read(Instant::now(), false, Some(lidar))
     }
     pub fn snapshot(&self) -> Value {
         self.cache.snapshot(Instant::now(), true)
@@ -209,10 +272,7 @@ mod workers {
         while !stop.load(Ordering::Acquire) {
             let n = lidar::serial::read(&mut serial, &mut buffer)?;
             if let Some(scan) = rx.feed(&buffer[..n]) {
-                // Move the point vector directly into the cache.
-                let mut data = Value::Object(serde_json::Map::with_capacity(3));
-                data["scan"] = scan;
-                out.publish(2, Ok(data));
+                out.store(2, Ok(json!({})), Some(scan));
                 last = Instant::now();
             } else if last.elapsed() >= Duration::from_secs(2) {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -232,7 +292,7 @@ mod tests {
             cache.snapshot(Instant::now(), true)["battery"]["healthy"],
             false
         );
-        cache.publish(2, Ok(json!({"scan":{"points":[[1,2,3]]}})));
+        cache.store(2, Ok(json!({})), Some(crate::drivers::lidar::fixture()));
         cache.publish(1, Err(std::io::ErrorKind::BrokenPipe.into()));
         cache.publish(0, Ok(json!({"voltage":23.0})));
         let now = Instant::now();
@@ -242,10 +302,36 @@ mod tests {
         assert_eq!(full["imu"]["healthy"], false);
         assert!(full["imu"]["error"].is_string());
         assert_eq!(cache.snapshot(now, false)["lidar"]["scan"], Value::Null);
+        let mut raw = None;
+        let mut compact = cache.read(now, false, Some(&mut raw));
+        assert!(compact["lidar"].get("scan").is_none());
+        compact["host_time_ms"] = json!(1000);
+        let mut packet = Vec::new();
+        crate::networking::encode_with_lidar(
+            &mut packet,
+            &[Some(0.); 16],
+            &[],
+            &compact,
+            false,
+            raw.as_deref(),
+        )
+        .unwrap();
+        let decoded: Value =
+            serde_json::from_str(crate::networking::encoded_telemetry(&packet).unwrap()).unwrap();
+        // Compare both after the same wire round trip (decimal timestamps).
+        let full: Value = serde_json::from_slice(&serde_json::to_vec(&full).unwrap()).unwrap();
+        assert_eq!(decoded["lidar"], full["lidar"]);
+        assert_eq!(decoded["battery"], full["battery"]);
+        cache.read(now + TTL[2], false, Some(&mut raw));
+        assert!(raw.is_none());
         let expired = cache.snapshot(now + TTL[2], true);
         assert_eq!(expired["battery"]["healthy"], true);
         assert_eq!(expired["lidar"]["healthy"], false);
         assert_eq!(expired["lidar"]["scan"], Value::Null);
+        cache.publish(2, Err(std::io::ErrorKind::TimedOut.into()));
+        let lost = cache.snapshot(Instant::now(), true);
+        assert_eq!(lost["lidar"]["healthy"], false);
+        assert_eq!(lost["lidar"]["scan"], Value::Null);
         assert_eq!(
             cache.snapshot(now + TTL[0], true)["battery"]["voltage"],
             Value::Null

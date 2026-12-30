@@ -102,6 +102,7 @@ export function IdleScreen() {
         if (!live) return;
         asleep = false;
         delete document.documentElement.dataset.screenIdle;
+        window.dispatchEvent(new Event("sourccey:screen-awake"));
         show(false);
         arm();
       } catch (error) {

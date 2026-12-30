@@ -132,3 +132,49 @@ fn lan_grants_are_per_part_and_cleared_by_stop() {
     assert!(c.accept(&a, lan, 13, 1003));
     assert_eq!(c.status()["control"]["studio_parts"], json!([]));
 }
+
+#[test]
+fn sleep_is_bounded_by_the_earliest_device_lease_and_observation() {
+    let mut c = Controller::new(Fake::default());
+    let idle = c.snapshot();
+    assert_eq!(c.wait_ms(0, 200, 66), 66);
+    assert!(c.local(ENABLE, 1000, 2000));
+    assert_eq!(c.wait_ms(1000, 1020, 1005), 5);
+    assert!(c.local(br#"["wa",1.010,1,0,true]"#, 1000, 2000));
+    assert_eq!(c.wait_ms(1000, 1020, 1033), 10);
+    assert_eq!(c.wait_ms(1011, 1020, 1033), 0);
+    c.tick(1011, None, false);
+    assert_eq!(c.board.halts, 1);
+    assert_eq!(c.wait_ms(1011, 1020, 1033), 9);
+    assert_ne!(idle, c.snapshot());
+    assert_eq!(idle.status()["control"]["actions_enabled"], false);
+    assert_eq!(c.status()["control"]["request_id"], "aa");
+}
+#[test]
+fn no_input_schedule_preserves_feedback_and_publishing() {
+    for armed in [true, false] {
+        let mut c = Controller::new(Fake::default());
+        if armed {
+            assert!(c.local(ENABLE, 0, 0));
+        }
+        let (mut now, mut tick, mut obs, mut refreshes, mut reports, mut wakes) =
+            (0, 0, 0, 0, 0, 0);
+        while now < 66000 {
+            if now >= tick {
+                tick = now + if armed { 20 } else { 200 };
+                refreshes += 1;
+            }
+            if now >= obs {
+                obs = now + if armed { 33 } else { 66 };
+                reports += 1;
+            }
+            let delay = c.wait_ms(now, tick, obs);
+            assert!(delay > 0);
+            now += u64::from(delay);
+            wakes += 1;
+        }
+        assert_eq!(refreshes, if armed { 3300 } else { 330 });
+        assert_eq!(reports, if armed { 2000 } else { 1000 });
+        assert_eq!(wakes, if armed { 5200 } else { 1320 });
+    }
+}

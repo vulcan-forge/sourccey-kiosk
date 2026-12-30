@@ -70,32 +70,100 @@ Any budget increase should explain the user-facing feature, raw/gzip cost, and
 measured effect on the Pi. Asset budgets cannot detect every CPU, GPU, or memory
 regression, so test the native release on the target hardware too.
 
-## Encoding isolation regression
+## Memory target and how to validate it
 
-The shared Sourccey host now performs JPEG encoding and observation serialization
-in two independent workers with bounded, replaceable pending snapshots. A stalled
-JPEG encoder can leave video unavailable while fresh motor/control state continues
-to publish. Tests deliberately block each worker while checking host steering,
-release, expired-press rejection and remote watchdog stops. Frame ages remain tied
-to raw-frame receipt time, and stale/oversized video is omitted.
+Start with a 2 GB Raspberry Pi 5 for the installed touchscreen and native
+service. Treat this as a development target pending load tests. A rough
+planning allowance is 300-550 MiB for the OS, desktop and display, 150-400
+MiB for Tauri and WebKit, and 30-150 MiB for the host, buffers and devices.
+These are budget assumptions. No hardware RSS or power measurements went
+into them. A 1 GB board is experimental. Keep 4 GB available for development
+and use a build machine for compilation. Studio, datasets and inference
+belong on the workstation.
 
-These are concurrency regression checks on simulated hardware, not Pi latency
-measurements. The control cadence stays at 30 Hz and serial reads/camera snapshot
-retrieval remain on the hardware thread. On the Pi, compare command-to-motor-write
-and release-to-stop distributions with all five cameras active before claiming a
-latency improvement. Keep CPU, memory and video freshness in that comparison.
+Run this from the checkout under the kiosk login. No robot commands are sent.
+The sampler runs on demand and exits. It reads [Linux cgroup v2 counters](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+for each active service and [system memory counters](https://docs.kernel.org/filesystems/proc.html).
+It needs the v2 memory and CPU controllers. A missing service, service restart
+or unavailable counter makes a comparison incomplete.
 
-## Command wakeup regression
+```sh
+python3 scripts/measure_pi.py --seconds 120
+```
 
-The host now uses interruptible Unix/ZMQ polling for input and the earliest
-active control deadline. A bounded cloud notification also wakes it on commands
-or connection changes. Periodic mapper and observation schedules remain
-independent of extra wakeups. Real socket tests slow observations to 1 Hz and
-verify that kiosk/LAN/cloud commands, release, disconnect and expiry are handled
-before another observation read. Separate regressions compare the desktop mapper
-at irregular input times and ensure an expired lease after a slow write does not
-wait for the next periodic tick. These checks do not establish physical response
-times; serial/device work remains on the host owner thread.
+Repeat for each condition with the same OS, display, power supply and USB
+devices before and after changing the build. Keep drive power isolated for
+passive tests.
+
+- Home screen with the display active, then asleep.
+- Studio connected to all five cameras with LiDAR active. Disconnect,
+  wait for the idle buffers to drain and reconnect.
+- Camera and LiDAR QA pages. Check live frame cadence and sensor freshness.
+- On a supervised test rig, follow the [bench procedure](../robot/README.md).
+  Check actual motor-write jitter, command expiry, disconnect and stop latency.
+  Include a congested network and a client that stops reading.
+
+Use minimum system available memory to judge headroom. Each unit's sampled
+maximum includes its descendants and charged file cache. Peaks can occur at
+different times. Never add them to system memory use. One-second samples can
+miss short peaks. For a smaller board I would require at least 25% available
+through the worst workload, no new swap traffic, zero OOM kills and no
+regressions in frame freshness, control latency or watchdogs during a longer
+soak. These are proposed acceptance criteria. Compare watts with an external
+meter under matched workloads. CPU time and wake counts alone cannot show a
+power saving.
+
+## Native performance changes from b88edb8
+
+- The controller waits for a local event counter, ZeroMQ input or the earliest
+  deadline. The event counter signals kiosk requests, new relay commands and
+  disconnects. Feedback stays at a 50 Hz target while armed and 5 Hz otherwise.
+  Observation targets remain 33 ms and 66 ms. A virtual-clock test over 66 s
+  schedules 5,200 armed and 1,320 disarmed waits without input, compared with
+  66,000 and 13,200 fixed sleeps. Actual wake rates depend on traffic and OS timing.
+- A typed status snapshot replaces JSON on the hardware thread. The publisher
+  prepares the public status on changes, keeps request IDs private and forwards
+  compact kiosk samples directly to the socket worker. The local test counts
+  allocator calls for the handoff and touchscreen renewals only.
+- Cameras reuse uniquely owned JPEG buffers. A reader holding a previous frame
+  gets stable bytes. Five V4L2 devices request ten mapped buffers rather than
+  fifteen. The driver determines actual counts and lengths. Verify no additional
+  dropped frames on target hardware. Camera rate and resolution are unchanged.
+- Each retained scan point uses 8 bytes. On the 64-bit test machine the previous
+  four JSON values occupied 128 bytes per point before allocator overhead.
+  The publisher reuses one serialized scan across subsequent video frames.
+  Disconnected operation skips scan expansion. QA can still request the tree.
+- Three relay channels start with 12 KiB of read capacity combined, down from
+  384 KiB. Message limits stay unchanged. The writer receives the existing
+  packet and uses its telemetry bytes. Full queues skip preparation. The host
+  drops idle packet capacity after two seconds without writable peers.
+- System inventory no longer launches Python and hostname for every poll.
+  Background inventory, logs and audio polling pause on display sleep. Control
+  status, maintenance heartbeats and stale-reading thresholds stay active.
+
+### Development benchmarks
+
+All timings below are Windows release microbenchmarks. Results depend on load.
+Reproduce from `robot/` without attaching hardware.
+
+```sh
+cargo test --release --locked --test control_budget -- --nocapture
+cargo test --release --locked --lib lidar_packet_benchmark -- --ignored --nocapture
+cargo test --release --locked --features relay --lib relay_frame_preparation_benchmark -- --ignored --nocapture
+```
+
+A representative 10,000-iteration status handoff took 117 ns per operation
+versus 2,813 ns to construct the prior JSON status. Allocation calls fell from
+380,000 to zero in that loop. The previous 42,960,000 bytes were cumulative
+requests across the run. They do not represent resident RAM. The publisher
+still creates JSON. With a synthetic 256 KiB JPEG and 360 scan points, relay
+preparation measured 17.9 to 0.6 microseconds at the median and 96.0 to 18.5
+at p95 across three warm runs. This excludes encoding the original packet,
+transport, TLS and devices. The LiDAR test compares repeated packet encoding
+after a sensor refresh, with identical serialized content. A release run with
+720 synthetic points and no video took 49.394 microseconds per packet for
+the JSON tree and 0.348 microseconds with the prepared scan over 1,000
+iterations. This excludes preparing the first scan, USB, IPC and transport.
 
 ## Idle display budget
 

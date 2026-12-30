@@ -1,7 +1,7 @@
 //! The hosted app sends JSON commands. Re-encode only the supported subset,
 //! then require an exact match to the LAN decoder's bounds.
 use crate::networking::{decode_action, COLUMNS, FLAGS, PROTOCOL_VERSION};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 fn varint(v: &mut Vec<u8>, mut n: u64) {
     while n >= 128 {
@@ -11,7 +11,7 @@ fn varint(v: &mut Vec<u8>, mut n: u64) {
     v.push(n as u8);
 }
 
-fn manual(m: &Value) -> Option<Value> {
+fn manual(m: &Value) -> Option<[f32; 3]> {
     if m.as_object()?.len() != 2 {
         return None;
     }
@@ -36,7 +36,7 @@ fn manual(m: &Value) -> Option<Value> {
         }
         axes[axis] = dir * speed;
     }
-    Some(json!({"x.vel":axes[0],"y.vel":axes[1],"theta.vel":axes[2]}))
+    Some(axes)
 }
 
 pub(super) fn encode(msg: &Value, session: &str, now: u64) -> Option<(bool, Vec<u8>)> {
@@ -48,21 +48,35 @@ pub(super) fn encode(msg: &Value, session: &str, now: u64) -> Option<(bool, Vec<
         return None;
     }
     let expiry = c["expires_at_unix_ms"].as_u64()?;
-    let converted;
-    let action = if let Some(m) = c.get("manual") {
-        converted = manual(m)?;
-        &converted
-    } else {
-        &c["action"]
-    };
-    let fields = action.as_object()?;
-    let mut packet = vec![64, PROTOCOL_VERSION, 80];
+    let mut packet = Vec::with_capacity(64);
+    packet.extend([64, PROTOCOL_VERSION, 80]);
     varint(&mut packet, expiry);
+    if let Some(m) = c.get("manual") {
+        // Manual drive always updates the three base velocities, including
+        // explicit zero on release. No intermediate JSON map or axis Vec.
+        let axes = manual(m)?;
+        packet.extend([34, 15]);
+        for (i, value) in axes.into_iter().enumerate() {
+            packet.push(((i as u8 + 1) << 3) | 5);
+            packet.extend(value.to_le_bytes());
+        }
+        for key in &COLUMNS[13..] {
+            packet.extend([58, key.len() as u8]);
+            packet.extend(key.as_bytes());
+        }
+    } else {
+        action_fields(&mut packet, c["action"].as_object()?)?;
+    }
+    let parsed = decode_action(&packet, now).ok()?;
+    Some((parsed.stop, packet))
+}
+
+fn action_fields(packet: &mut Vec<u8>, fields: &serde_json::Map<String, Value>) -> Option<()> {
     for (group, (start, end)) in [(0, 6), (6, 12), (12, 13), (13, 16)]
         .into_iter()
         .enumerate()
     {
-        let mut coords = Vec::new();
+        let offset = packet.len();
         for (i, k) in COLUMNS[start..end].iter().enumerate() {
             if let Some(v) = fields.get(*k) {
                 let n = v.as_f64()?;
@@ -74,13 +88,15 @@ pub(super) fn encode(msg: &Value, session: &str, now: u64) -> Option<(bool, Vec<
                 if !range.contains(&n) {
                     return None;
                 }
-                coords.push(((i as u8 + 1) << 3) | 5);
-                coords.extend((n as f32).to_le_bytes());
+                if packet.len() == offset {
+                    packet.extend([((group as u8 + 1) << 3) | 2, 0]);
+                }
+                packet.push(((i as u8 + 1) << 3) | 5);
+                packet.extend((n as f32).to_le_bytes());
             }
         }
-        if !coords.is_empty() {
-            packet.extend([((group as u8 + 1) << 3) | 2, coords.len() as u8]);
-            packet.extend(coords);
+        if packet.len() != offset {
+            packet[offset + 1] = (packet.len() - offset - 2) as u8;
         }
     }
     for (key, v) in fields {
@@ -100,13 +116,13 @@ pub(super) fn encode(msg: &Value, session: &str, now: u64) -> Option<(bool, Vec<
         packet.extend([58, key.len() as u8]);
         packet.extend(key.as_bytes());
     }
-    let parsed = decode_action(&packet, now).ok()?;
-    Some((parsed.stop, packet))
+    Some(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     fn command(c: Value) -> Value {
         json!({"type":"robot.command.v1","session_id":"s","command":c})
     }
@@ -119,6 +135,7 @@ mod tests {
         ] {
             let cmd = command(json!({"expires_at_unix_ms":1100,"manual":{"keys":keys,"speed":1}}));
             let (_, packet) = encode(&cmd, "s", 1000).unwrap();
+            assert_eq!(packet.capacity(), 64);
             assert_eq!(
                 &decode_action(&packet, 1000).unwrap().values[13..],
                 &expected.map(Some)

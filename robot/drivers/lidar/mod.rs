@@ -1,6 +1,8 @@
 //! LD19 framing, checksum recovery and one bounded revolution.
 #![cfg(any(target_os = "linux", test))]
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 fn crc(data: &[u8]) -> u8 {
     data.iter().fold(0u8, |mut sum, &byte| {
@@ -16,18 +18,60 @@ fn crc(data: &[u8]) -> u8 {
     })
 }
 
+// The LD19 reports millimetres and 1/100 degrees. Keep the wire precision
+// (millidegrees after interpolation) until a subscriber requests a scan.
+#[derive(Clone, Copy)]
+struct Point {
+    millidegrees: u32,
+    millimetres: u16,
+    intensity: u8,
+}
+
+impl serde::Serialize for Point {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (
+            f64::from(self.millidegrees) / 1000.,
+            f64::from(self.millimetres) / 1000.,
+            self.intensity,
+        )
+            .serialize(serializer)
+    }
+}
+#[derive(serde::Serialize)]
+pub(crate) struct Scan {
+    timestamp_ns: u64,
+    sensor_timestamp_ms: u16,
+    rotation_hz: f64,
+    points: Box<[Point]>,
+}
+impl Scan {
+    pub(crate) fn json(&self) -> Value {
+        // QA needs indexed point access. Streaming serializes Scan directly.
+        serde_json::to_value(self).expect("numeric scan")
+    }
+}
+
+// Angle numerator, with 11 interpolation intervals per 12-point packet.
+const TURN: u32 = 36_000 * 11;
+fn angle(start: u32, span: u32, index: usize) -> u32 {
+    (start * 11 + span * index as u32) % TURN
+}
+fn millidegrees(numerator: u32) -> u32 {
+    (numerator * 10 + 5) / 11
+}
+
 #[derive(Default)]
 pub(crate) struct Receiver {
     pending: Vec<u8>,
-    previous: Option<f64>,
-    points: Vec<(f64, f64, u8)>,
+    previous: Option<u32>,
+    points: Vec<Point>,
     sync: bool,
     speed: u64,
     count: u64,
 }
 impl Receiver {
     // Retain at most 46 bytes of fragmented input, even after noise.
-    pub(crate) fn feed(&mut self, data: &[u8]) -> Option<Value> {
+    pub(crate) fn feed(&mut self, data: &[u8]) -> Option<Scan> {
         let mut scan = None;
         for &byte in data {
             if self.pending.is_empty() && byte != 0x54 {
@@ -56,13 +100,17 @@ impl Receiver {
                 continue;
             }
             for i in 0..12 {
-                let angle = ((start as f64 + span as f64 * i as f64 / 11.) % 36000.) / 100.;
-                if self.previous.is_some_and(|p| angle < p - 180.) {
+                let angle = angle(start as u32, span as u32, i);
+                if self.previous.is_some_and(|p| angle + TURN / 2 < p) {
                     if self.sync && self.points.len() >= 100 && self.count > 0 {
-                        scan = Some(
-                            json!({"timestamp_ns":crate::telemetry::timestamp_ns(),"sensor_timestamp_ms":word(44),
-                           "rotation_hz":(self.speed as f64/self.count as f64/360.*1000.).round()/1000.,"points":self.points}),
-                        );
+                        scan = Some(Scan {
+                            timestamp_ns: crate::telemetry::timestamp_ns(),
+                            sensor_timestamp_ms: word(44),
+                            rotation_hz: (self.speed as f64 / self.count as f64 / 360. * 1000.)
+                                .round()
+                                / 1000.,
+                            points: self.points.as_slice().into(),
+                        });
                     }
                     self.sync = true;
                     self.points.clear();
@@ -70,11 +118,11 @@ impl Receiver {
                     self.count = 0;
                 }
                 if self.sync && self.points.len() < 720 {
-                    self.points.push((
-                        (angle * 1000.).round() / 1000.,
-                        word(6 + i * 3) as f64 / 1000.,
-                        self.pending[8 + i * 3],
-                    ));
+                    self.points.push(Point {
+                        millidegrees: millidegrees(angle),
+                        millimetres: word(6 + i * 3),
+                        intensity: self.pending[8 + i * 3],
+                    });
                 }
                 self.previous = Some(angle);
             }
@@ -146,6 +194,20 @@ pub(crate) mod serial {
 }
 
 #[cfg(test)]
+pub(crate) fn fixture() -> Scan {
+    Scan {
+        timestamp_ns: 1,
+        sensor_timestamp_ms: 0,
+        rotation_hz: 10.,
+        points: Box::new([Point {
+            millidegrees: 1000,
+            millimetres: 2000,
+            intensity: 3,
+        }]),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn packet(step: u16) -> [u8; 47] {
@@ -171,7 +233,7 @@ mod tests {
                 assert!(rx.feed(chunk).is_none());
             }
         }
-        let scan = rx.feed(&packet(0)).unwrap();
+        let scan = rx.feed(&packet(0)).unwrap().json();
         assert_eq!(scan["points"].as_array().unwrap().len(), 144);
         assert_eq!(scan["rotation_hz"], 10.);
         assert_eq!(scan["points"][0], json!([0., 1., 20]));
@@ -181,5 +243,34 @@ mod tests {
         assert_eq!(rx.points.len(), 720);
         rx.feed(&[0x54; 4096]);
         assert!(rx.pending.len() < 47);
+    }
+    #[test]
+    fn compact_points_preserve_protocol_rounding() {
+        for n in 0..TURN {
+            let original = (f64::from(n) / 11. / 100. * 1000.).round() as u32;
+            assert_eq!(millidegrees(n), original);
+        }
+        assert_eq!(angle(35999, 2, 11), 11);
+        assert_eq!(angle(36000, 2, 0), 0);
+        let p = Point {
+            millidegrees: 12345,
+            millimetres: 65535,
+            intensity: 255,
+        };
+        let scan = Scan {
+            timestamp_ns: 11,
+            sensor_timestamp_ms: 23,
+            rotation_hz: 10.,
+            points: vec![p; 720].into_boxed_slice(),
+        };
+        let json = scan.json();
+        assert_eq!(json["points"][719], json!([12.345, 65.535, 255]));
+        let json_bytes =
+            json["points"].as_array().unwrap().len() * 4 * std::mem::size_of::<Value>();
+        let compact_bytes = std::mem::size_of_val(&*scan.points);
+        eprintln!(
+            "720 cached LiDAR points: {json_bytes} JSON value bytes, {compact_bytes} compact bytes"
+        );
+        assert!(compact_bytes * 10 <= json_bytes);
     }
 }

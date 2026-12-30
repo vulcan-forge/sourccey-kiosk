@@ -16,6 +16,7 @@ def package(binary, output):
         "sourccey-host": raw,
         "native_trial.py": (ROOT.parent / "deploy" / "native_trial.py").read_bytes(),
         "migrate_profile.py": (ROOT.parent / "deploy" / "migrate_profile.py").read_bytes(),
+        "measure_pi.py": (ROOT.parent / "scripts" / "measure_pi.py").read_bytes(),
         "README.md": (ROOT / "README.md").read_bytes(),
     }
     files["SHA256SUMS"] = "".join(

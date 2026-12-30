@@ -18,7 +18,6 @@ pub struct Hardware {
     state: [Option<f32>; 16],
     velocity: [f64; 3],
     target: Option<f64>,
-    cycle: usize,
 }
 impl Hardware {
     /// Passive reads only. Never claim GPIO outputs or enable torque on startup.
@@ -73,7 +72,6 @@ impl Hardware {
             state: [None; 16],
             velocity: [0.; 3],
             target: None,
-            cycle: 0,
         }
     }
 }
@@ -187,10 +185,6 @@ impl Board for Hardware {
         result
     }
     fn refresh(&mut self) -> io::Result<()> {
-        self.cycle = self.cycle.wrapping_add(1);
-        if self.base.is_none() && self.cycle % 10 != 1 {
-            return Ok(());
-        }
         if let Some((sensor, cal)) = &mut self.lift {
             self.state[12] = sensor.read(cal).ok().map(|x| x as f32);
         }

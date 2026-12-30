@@ -1128,6 +1128,64 @@ test("physically held controls count as activity and release restarts the idle t
   ).toBeVisible();
 });
 
+test("resting suspends passive inventory and audio polls while battery updates stay live", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/");
+  const calls = () =>
+    page.evaluate(() =>
+      (Reflect.get(window, "actions") as { op: string }[]).map((a) => a.op),
+    );
+  await expect.poll(calls).toContain("audioStatus");
+  await page.clock.fastForward(3 * 60_000 + 1);
+  const resting = page.getByRole("dialog", { name: "Screen resting" });
+  await expect(resting).toBeVisible();
+  const before = (await calls()).length;
+  await page.evaluate(() =>
+    Reflect.set(window, "hardwareSample", {
+      battery: { voltage: 13.2, state_of_charge: 71, current_a: 1 },
+    }),
+  );
+  await page.clock.runFor(12_000);
+  await expect(resting).toContainText("71%");
+  const during = (await calls()).slice(before);
+  expect(during).toContain("status");
+  expect(during).not.toContain("system");
+  expect(during).not.toContain("audioStatus");
+  await page.getByRole("button", { name: "Touch to wake" }).click();
+  const resumed = () => calls().then((ops) => ops.slice(before + during.length));
+  await expect.poll(resumed).toContain("system");
+  await expect.poll(resumed).toContain("audioStatus");
+});
+
+test("poll deduplication preserves motor and gauge freshness thresholds", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator(".hardware-summary").click();
+  const update = async (age: number) => {
+    await page.evaluate(
+      (age_s) =>
+        Reflect.set(window, "hardwareSample", {
+          motors: { left_shoulder_pan: { connected: true, age_s } },
+          battery: { voltage: 13.2, state_of_charge: 72, age_s },
+        }),
+      age,
+    );
+    await page.getByRole("button", { name: "Refresh hardware connections" }).click();
+  };
+  const motor = page.locator(".hardware-connection").filter({ hasText: "Left shoulder pan" });
+  const battery = page.getByRole("button", { name: "Battery information" });
+  await update(9.99);
+  await expect(motor).toContainText("Connected");
+  await update(10);
+  await expect(motor).toContainText("Not checked");
+  await expect(battery).toContainText("72%");
+  await update(15);
+  await expect(battery).not.toContainText("72%");
+});
+
 test("idle battery shares live telemetry above dialogs without backlight control", async ({
   page,
 }) => {

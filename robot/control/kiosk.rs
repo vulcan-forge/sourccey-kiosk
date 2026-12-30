@@ -657,7 +657,7 @@ mod pairing {
     }
 }
 #[cfg(target_os = "linux")]
-pub use linux::Kiosk;
+pub use linux::{Kiosk, Samples};
 
 #[cfg(test)]
 mod tests {
@@ -1055,6 +1055,7 @@ mod linux {
         station::{Shared, State},
         *,
     };
+    use crate::lan::wake::Wake;
     use crate::networking::{discovery_reply_with_actions, DISCOVERY_PORT};
     use std::{
         collections::VecDeque,
@@ -1082,7 +1083,34 @@ mod linux {
         issued: Instant,
         stop: bool,
     }
-    type Slot = Arc<Mutex<VecDeque<Command>>>;
+    pub struct Samples(SyncSender<(Value, Instant)>);
+    impl Samples {
+        pub fn submit(&self, sample: Value) -> bool {
+            // Preserve sample age across the observation publisher's bounded
+            // queue. A pre-job snapshot arriving late cannot admit a new job.
+            let (Ok(now), Some(at)) = (monotonic(), sample["at"].as_f64()) else {
+                return false;
+            };
+            if !(0.0..2.0).contains(&(now - at)) {
+                return false;
+            }
+            let taken = Instant::now() - Duration::from_secs_f64(now - at);
+            self.0.try_send((sample, taken)).is_ok()
+        }
+    }
+    struct Queue {
+        pending: Mutex<VecDeque<Command>>,
+        wake: Wake,
+    }
+    impl Queue {
+        fn open() -> io::Result<Arc<Self>> {
+            Ok(Arc::new(Self {
+                pending: Mutex::new(VecDeque::with_capacity(4)),
+                wake: Wake::new()?,
+            }))
+        }
+    }
+    type Slot = Arc<Queue>;
     pub struct Kiosk {
         worker: JoinHandle<io::Result<()>>,
         samples: SyncSender<(Value, Instant)>,
@@ -1107,7 +1135,7 @@ mod linux {
             udp.set_nonblocking(true)?;
             let random = File::open("/dev/urandom")?;
             let (samples, rx) = mpsc::sync_channel(2);
-            let commands = Slot::default();
+            let commands = Queue::open()?;
             let tx = commands.clone();
             let jobs = Shared::default();
             let ui_jobs = jobs.clone();
@@ -1121,17 +1149,11 @@ mod linux {
                 commands,
             })
         }
-        pub fn sample(&mut self, sample: &Value) {
-            // Preserve sample age across the observation publisher's bounded
-            // queue. A pre-job snapshot arriving late cannot admit a new job.
-            let (Ok(now), Some(at)) = (monotonic(), sample["at"].as_f64()) else {
-                return;
-            };
-            if !(0.0..2.0).contains(&(now - at)) {
-                return;
-            }
-            let taken = Instant::now() - Duration::from_secs_f64(now - at);
-            let _ = self.samples.try_send((sample.clone(), taken));
+        pub fn publisher(&self) -> Samples {
+            Samples(self.samples.clone())
+        }
+        pub fn wake(&self) -> Wake {
+            self.commands.wake.clone()
         }
         pub fn maintenance_alive(&self, session: &str) -> bool {
             !self.worker.is_finished() && self.jobs.lock().is_ok_and(|j| j.alive(session))
@@ -1146,7 +1168,7 @@ mod linux {
             if self.worker.is_finished() {
                 return Err(io::Error::other("Kiosk supervisor exited"));
             }
-            let command = match self.commands.try_lock() {
+            let command = match self.commands.pending.try_lock() {
                 Ok(mut slot) => slot.pop_front(),
                 Err(TryLockError::WouldBlock) => return Ok(None),
                 Err(_) => return Err(io::Error::other("Kiosk channel failed")),
@@ -1170,6 +1192,7 @@ mod linux {
             stop,
         };
         let mut command = slot
+            .pending
             .lock()
             .map_err(|_| io::Error::other("Kiosk channel failed"))?;
         if stop {
@@ -1178,6 +1201,8 @@ mod linux {
             return Err(io::Error::other("Kiosk overloaded"));
         }
         command.push_back(message);
+        drop(command);
+        slot.wake.notify();
         Ok(())
     }
     fn monotonic() -> io::Result<f64> {
@@ -1349,13 +1374,13 @@ mod linux {
         use super::*;
         #[test]
         fn stop_replaces_pending_presses_even_at_capacity() {
-            let q = Slot::default();
+            let q = Queue::open().unwrap();
             for i in 1..=4 {
                 enqueue(&q, json!(["w", 15.3, i, 1, true])).unwrap();
             }
             assert!(enqueue(&q, json!(["w", 15.3, 5, 1, true])).is_err());
             enqueue(&q, json!({"actions":false,"request_id":"stop"})).unwrap();
-            let data = q.lock().unwrap();
+            let data = q.pending.lock().unwrap();
             assert_eq!(data.len(), 1);
             assert!(data[0].stop);
             assert_eq!(
