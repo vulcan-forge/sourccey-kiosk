@@ -64,7 +64,7 @@ class CandidateTests(unittest.TestCase):
             resolve("abc", "v1.0.0-rc.1", True, request, delays.append),
             (5, "-v1.0.0-rc.1-2"),
         )
-        self.assertEqual(delays, [1, 1, 1])
+        self.assertEqual(delays, [0.4, 0.4, 0.4])
 
     def test_required_candidate_never_falls_back_to_an_old_success(self):
         for conclusion in ["failure", "cancelled", "timed_out"]:

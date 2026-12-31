@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -50,10 +51,7 @@ def same_file(left, right):
         )
 
 
-def mirror(bundle, key, tag, *, runner=run, pause=time.sleep, stage_only=False):
-    manifest = release.verify_bundle(bundle, key, tag=tag)
-    names = release.asset_names(manifest)
-    expected = set(names)
+def ensure_release(tag, *, runner=run, pause=time.sleep):
     prerelease = "-" in tag
     current = view(runner, tag)
     if current is None:
@@ -86,9 +84,17 @@ def mirror(bundle, key, tag, *, runner=run, pause=time.sleep, stage_only=False):
             raise ValueError(
                 "Draft was created but is not visible yet. Retry the publish job; no rebuild is needed."
             )
-    assets = {asset["name"] for asset in current["assets"]}
     if current["tag_name"] != tag or current["prerelease"] != prerelease:
         raise ValueError("GitHub release metadata differs from the requested tag.")
+    return current
+
+
+def mirror(bundle, key, tag, *, runner=run, pause=time.sleep, stage_only=False):
+    manifest = release.verify_bundle(bundle, key, tag=tag)
+    names = release.asset_names(manifest)
+    expected = set(names)
+    current = ensure_release(tag, runner=runner, pause=pause)
+    assets = {asset["name"] for asset in current["assets"]}
     if assets - expected:
         raise ValueError(
             "GitHub release contains unexpected assets; inspect it before retrying."
@@ -156,13 +162,27 @@ def mirror(bundle, key, tag, *, runner=run, pause=time.sleep, stage_only=False):
     }
 
 
+def prepare_rc(tag, *, runner=run):
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+", tag):
+        raise ValueError("Only release candidates can prepare a draft before signing.")
+    ensure_release(tag, runner=runner)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bundle", type=Path, required=True)
-    parser.add_argument("--public-key", type=Path, required=True)
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--public-key", type=Path)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--stage-only", action="store_true")
+    parser.add_argument("--prepare-rc", action="store_true")
     args = parser.parse_args()
+    if args.prepare_rc:
+        if args.bundle or args.public_key or args.stage_only:
+            parser.error("--prepare-rc only accepts --tag")
+        prepare_rc(args.tag)
+        return
+    if not args.bundle or not args.public_key:
+        parser.error("--bundle and --public-key are required")
     print(json.dumps(mirror(args.bundle, args.public_key, args.tag,
                             stage_only=args.stage_only), indent=2))
 

@@ -128,6 +128,23 @@ jobs:
         with:
           version: "0.8.4"
           enable-cache: false
+      - name: Warm the isolated Spaces client
+        run: uv run scripts/release/publish-spaces.py --help >/dev/null
+      - name: Prepare the private RC draft alongside signing after candidate success
+        if: github.run_attempt == '1' && contains(github.ref_name, '-rc.')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # No signing key or storage credentials here. A retry can reuse the
+          # signed artifact even after the candidate expires.
+          required=$(git show -s --format='%(trailers:key=Kiosk-Candidate,valueonly)' "$GITHUB_SHA")
+          if [[ "$required" == "$RELEASE_TAG" && "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            python3 scripts/release/prebuilt.py
+            python3 scripts/release/publish-github.py --prepare-rc --tag "$RELEASE_TAG"
+          fi
       - name: Wait for this run's signed bundle on the isolated signer
         shell: bash
         env:
@@ -137,14 +154,14 @@ jobs:
           run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           # Both runners start together. The signer's final step uploads only
           # after signature and package verification. A retry reuses that bundle.
-          for attempt in {1..170}; do
+          for attempt in {1..235}; do
             count=$(gh api "$run/artifacts?name=signed-arm64-release" --jq '.artifacts | map(select(.name == "signed-arm64-release" and .expired == false)) | length')
             if [[ $count == 1 ]]; then exit 0; fi
             if (( attempt % 5 == 0 )); then
               failed=$(gh api "$run/jobs" --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")] | length')
               if (( failed )); then echo "Upstream release job failed"; exit 1; fi
             fi
-            if (( attempt < 65 )); then sleep 1; else sleep 8; fi
+            if (( attempt < 130 )); then sleep 0.4; else sleep 8; fi
           done
           echo "Timed out waiting for signed release"
           exit 1

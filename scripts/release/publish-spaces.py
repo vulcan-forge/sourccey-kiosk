@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -132,33 +133,40 @@ def current_release(client, key):
 def publish(client, bundle, key, latest=False, *, tag=None):
     manifest, result = plan(bundle, key, tag=tag, latest=latest)
     prefix, tag = STORAGE["prefix"], result["tag"]
-    missing, expected = [], {}
-    # Check the entire version before writing anything. The manifest is uploaded
-    # last, after the package, key, checksums and signature are all available.
+    # Single publisher. Parallelize only distinct immutable objects within
+    # one version, with a barrier before any writes and before update.json.
+    folder = prefix + tag + "/"
+    expected = {}
     for name in release.asset_names(manifest):
         path = bundle / name
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         expected[name] = (digest, path.stat().st_size)
-        target = prefix + tag + "/" + name
+
+    def inspect(name):
         try:
-            old = object_hash(client, target, expected[name][1])
+            old = object_hash(client, folder + name, expected[name][1])
         except ValueError as exc:
             raise ValueError(
                 "Published tag contains different bytes. Choose a new tag."
             ) from exc
-        if old is None:
-            missing.append(name)
-        elif old != expected[name]:
+        if old is not None and old != expected[name]:
             raise ValueError(
                 "Published tag contains different bytes. Choose a new tag."
             )
-    for name in missing:
-        with (bundle / name).open("rb") as body:
-            put(client, prefix + tag + "/" + name, body, name, immutable=True)
-    for name, value in expected.items():
-        if object_hash(client, prefix + tag + "/" + name, value[1]) != value:
+        return old is None
+
+    def stage(name):
+        if missing[name]:
+            with (bundle / name).open("rb") as body:
+                put(client, folder + name, body, name, immutable=True)
+        if object_hash(client, folder + name, expected[name][1]) != expected[name]:
             raise ValueError("Uploaded release verification failed.")
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        missing = dict(zip(expected, pool.map(inspect, expected), strict=True))
+        list(pool.map(stage, (name for name in expected if name != "update.json")))
+    stage("update.json")
     # Only the authenticated publisher can distinguish a missing manifest
     # from a denied request. Retire the empty signal BEFORE first promotion.
     # Once stable has existed, a missing manifest must remain an error.

@@ -126,7 +126,9 @@ class Publication(ReleaseFixture):
         self.assertTrue(
             all(PREFIX + "v0.1.1/" + name in client.objects for name in expected)
         )
-        self.assertEqual([w["Key"].split("/")[-1] for w in client.writes[:5]], expected)
+        uploaded = [w["Key"].split("/")[-1] for w in client.writes[:5]]
+        self.assertCountEqual(uploaded, expected)
+        self.assertEqual(uploaded[-1], "update.json")
         self.assertEqual(client.objects["updater/latest.json"], b"desktop is separate")
         self.assertNotIn(PREFIX + "latest.json", client.objects)
         self.assertFalse(result["is_latest"])
@@ -201,6 +203,7 @@ class Publication(ReleaseFixture):
         with self.assertRaisesRegex(ValueError, "verification failed"):
             spaces.publish(client, folder, self.key, latest=True)
         self.assertNotIn(PREFIX + "latest.json", client.objects)
+        self.assertNotIn(PREFIX + "v0.1.1/update.json", client.objects)
 
     def test_interrupted_latest_pair_remains_installable_and_retry_recovers(self):
         old, newer, client = (
@@ -359,6 +362,18 @@ class Publication(ReleaseFixture):
         self.assertFalse(
             any("upload" in call or "edit" in call for call in client.calls)
         )
+
+    def test_only_empty_rc_draft_can_be_prepared_early(self):
+        client = GitHub()
+        with self.assertRaises(ValueError):
+            github.prepare_rc("v0.1.1", runner=client)
+        self.assertFalse(client.calls)
+        for _ in range(2):
+            github.prepare_rc("v0.1.1-rc.1", runner=client)
+        self.assertTrue(client.draft and client.prerelease)
+        self.assertFalse(client.assets)
+        self.assertEqual(sum("create" in call for call in client.calls), 1)
+        self.assertFalse(any("upload" in call or "edit" in call for call in client.calls))
 
     def test_concurrent_staging_verifies_but_never_opens_the_draft(self):
         folder, client = self.public_bundle("0.2.0-rc.1"), GitHub()

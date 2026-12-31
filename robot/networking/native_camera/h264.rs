@@ -448,7 +448,7 @@ fn decode(jpeg: &[u8], out: &mut [u8], scratch: &mut Vec<u8>, profile: Profile) 
     if decoder.decode_into(scratch).is_err() {
         return false;
     }
-    for (pixel, dest) in scratch.chunks_exact(3).zip(y) {
+    for (pixel, dest) in scratch.as_chunks::<3>().0.iter().zip(y) {
         *dest = luma(pixel[0]);
     }
     for ((rows, cb), cr) in scratch
@@ -458,8 +458,10 @@ fn decode(jpeg: &[u8], out: &mut [u8], scratch: &mut Vec<u8>, profile: Profile) 
     {
         let (top, bottom) = rows.split_at(w * 3);
         for (((a, b), du), dv) in top
-            .chunks_exact(6)
-            .zip(bottom.chunks_exact(6))
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .zip(bottom.as_chunks::<6>().0)
             .zip(cb)
             .zip(cr)
         {

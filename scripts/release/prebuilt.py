@@ -47,7 +47,7 @@ def resolve(sha, tag, required, request=api, pause=time.sleep, parent=None):
             "&per_page=20")
     if not parent:
         path += f"&head_sha={sha}"
-    for attempt in range(120 if required else 1):
+    for attempt in range(180 if required else 1):
         runs = [r for r in request(path)["workflow_runs"] if matches(r, sha, tag, parent)]
         if required and runs and runs[0]["conclusion"] not in (None, "success"):
             raise RuntimeError(f"Candidate {runs[0]['id']} did not pass")
@@ -59,7 +59,7 @@ def resolve(sha, tag, required, request=api, pause=time.sleep, parent=None):
             return pair
         if attempt == 0:
             print(f"Waiting for successful manual checks for {tag} on {sha}", flush=True)
-        pause(1 if attempt < 60 else 6)
+        pause(0.4 if attempt < 120 else 6)
     raise TimeoutError("No complete tested pair for the required candidate")
 
 
