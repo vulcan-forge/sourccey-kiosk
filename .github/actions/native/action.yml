@@ -22,16 +22,53 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Restore the small Bookworm base for early GTK startup
+      if: inputs.crate == 'kiosk'
+      uses: actions/cache/restore@v4
+      id: seed
+      with:
+        path: ${{ runner.temp }}/seed
+        key: gtk-base-v1-${{ hashFiles('scripts/release/arm64.Dockerfile') }}
+    - name: Start the GTK container before restoring the mounted tools
+      if: steps.seed.outputs.cache-hit == 'true'
+      id: early
+      shell: bash
+      env:
+        RELEASE_TAG: ${{ inputs.tag }}
+      run: |
+        if bash scripts/release/fast-bookworm.sh start; then
+          echo "started=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Early start unavailable. Using normal Docker startup."
+        fi
     - name: Restore unpacked Bookworm and Rust
       uses: actions/cache/restore@v4
       id: image
       with:
         path: ${{ runner.temp }}/bookworm
         key: bookworm-arm64-v2-${{ hashFiles('scripts/release/arm64.Dockerfile') }}
-    - name: Build Bookworm on a cache miss
-      if: steps.image.outputs.cache-hit != 'true'
+    - name: Prepare the Bookworm container
+      id: prepare
       shell: bash
-      run: docker build -t kiosk-builder:bookworm - < scripts/release/arm64.Dockerfile
+      env:
+        HIT: ${{ steps.image.outputs.cache-hit }}
+        STARTED: ${{ steps.early.outputs.started }}
+      run: |
+        set -euo pipefail
+        root="$RUNNER_TEMP/bookworm"
+        if [[ $STARTED == true ]]; then
+          if [[ $HIT == true ]] && bash scripts/release/fast-bookworm.sh check; then
+            echo "Using prestarted GTK container"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          docker stop --time 0 kiosk-build
+        fi
+        if [[ $HIT == true ]]; then
+          docker import "$root/base.tar" kiosk-builder:bookworm
+        else
+          docker build -t kiosk-builder:bookworm - < scripts/release/arm64.Dockerfile
+        fi
     - name: Export a small base and read-only tool directories
       id: export
       if: github.ref == 'refs/heads/main' && steps.image.outputs.cache-hit != 'true' && inputs.crate == 'kiosk' && inputs.warm == 'true'
@@ -68,25 +105,17 @@ runs:
           ${{ inputs.crate }}/target/release
         key: cargo-arm64-v2-${{ inputs.crate }}-${{ hashFiles('scripts/release/arm64.Dockerfile', 'kiosk/Cargo.lock', 'robot/Cargo.lock') }}
     - name: Start Bookworm builder
-      id: builder
+      if: steps.prepare.outputs.ready != 'true'
       shell: bash
       env:
         RELEASE_TAG: ${{ inputs.tag }}
         CRATE: ${{ inputs.crate }}
         IMAGE_HIT: ${{ steps.image.outputs.cache-hit }}
         HOST_HIT: ${{ steps.host.outputs.cache-hit }}
-        CARGO_HIT: ${{ steps.cargo.outputs.cache-hit }}
       run: |
         set -euo pipefail
         mounts=()
         if [[ $IMAGE_HIT == true ]]; then
-          if [[ $CRATE == kiosk && $CARGO_HIT == true ]] &&
-             bash scripts/release/fast-bookworm.sh probe bash -c 'cargo --version && pkg-config --modversion gtk4 && xvfb-run -a true'; then
-            echo "Using offline Bookworm namespace"
-            echo "offline=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          docker import "$RUNNER_TEMP/bookworm/base.tar" kiosk-builder:bookworm
           for dir in usr opt; do
             mounts+=(-v "$RUNNER_TEMP/bookworm/$dir:/$dir:ro")
           done
@@ -120,7 +149,6 @@ runs:
         RELEASE_TAG: ${{ inputs.tag }}
         CRATE: ${{ inputs.crate }}
         MODE: ${{ inputs.mode }}
-        OFFLINE: ${{ steps.builder.outputs.offline }}
       run: |
         set -euo pipefail
         host="$RUNNER_TEMP/host"
@@ -131,19 +159,27 @@ runs:
         if [[ $CRATE == robot ]]; then
           diff -qr --exclude=target --exclude=__pycache__ robot "$host"
         fi
-        if [[ $OFFLINE == true ]]; then
-          bash scripts/release/fast-bookworm.sh run bash scripts/release/native-build.sh "$CRATE" "$MODE"
-        else
-          docker exec kiosk-build bash scripts/release/native-build.sh "$CRATE" "$MODE"
-        fi
+        docker exec kiosk-build bash scripts/release/native-build.sh "$CRATE" "$MODE"
         if [[ $CRATE == robot ]]; then
           mkdir -p robot/target/release
           cp "$host/target/release/sourccey-host" robot/target/release/
         fi
     - name: Stop Bookworm builder
-      if: always() && steps.builder.outputs.offline != 'true'
+      if: always()
       shell: bash
       run: docker stop --time 0 kiosk-build >/dev/null || true
+    - name: Keep a compact base for the next GTK startup
+      if: github.ref == 'refs/heads/main' && inputs.crate == 'kiosk' && inputs.warm == 'true' && steps.seed.outputs.cache-hit != 'true'
+      id: save-base
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/seed"
+        cp "$RUNNER_TEMP/bookworm/base.tar" "$RUNNER_TEMP/seed/"
+    - uses: actions/cache/save@v4
+      if: steps.save-base.outcome == 'success'
+      with:
+        path: ${{ runner.temp }}/seed
+        key: ${{ steps.seed.outputs.cache-primary-key }}
     - name: Save the tested host build for this tree
       if: github.ref == 'refs/heads/main' && inputs.warm == 'true' && inputs.crate == 'robot' && steps.host.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4

@@ -1,31 +1,25 @@
 #!/usr/bin/env bash
-# Use the same cached Debian root as the Docker path, in a private namespace.
-# Only GTK with locked dependencies restored can run without a network.
+# The cached Debian root has /etc and the merged-/usr symlinks. Keep it
+# alive without touching the mounted tools until actions/cache finishes.
 set -euo pipefail
-image="$RUNNER_TEMP/bookworm"
-root="$RUNNER_TEMP/gtk-root"
-wrapper=/usr/bin/bwrap
-if [[ $1 == probe ]]; then
-    if [[ ! -x $wrapper && ! -x "$RUNNER_TEMP/gtk-tools/usr/bin/bwrap" ]]; then
-        echo "Fetching the runner distribution bubblewrap package"
-        # Read the distribution package from the runner's configured apt index.
-        # No system installation or elevated permissions are needed.
-        (
-            cd "$RUNNER_TEMP"
-            timeout 18 apt-get -o Acquire::Retries=0 download bubblewrap
-            dpkg-deb -x bubblewrap_*_arm64.deb gtk-tools
-        )
-    fi
-    echo "Checking offline Bookworm support"
-    mkdir -p "$root"/{usr,opt,dev,proc,tmp,run,src,cargo} "$RUNNER_TEMP/cargo"
-    tar --no-same-owner -xf "$image/base.tar" -C "$root"
-fi
-if [[ ! -x $wrapper ]]; then wrapper="$RUNNER_TEMP/gtk-tools/usr/bin/bwrap"; fi
-exec "$wrapper" --unshare-all --die-with-parent --new-session --clearenv \
-    --ro-bind "$root" / --ro-bind "$image/usr" /usr --ro-bind "$image/opt" /opt \
-    --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run \
-    --bind "$GITHUB_WORKSPACE" /src --bind "$RUNNER_TEMP/cargo" /cargo --chdir /src \
-    --setenv HOME /tmp --setenv CARGO_HOME /cargo --setenv RUSTUP_HOME /opt/rustup \
-    --setenv PATH /opt/cargo/bin:/usr/local/bin:/usr/bin:/bin \
-    --setenv CARGO_NET_OFFLINE true --setenv RELEASE_TAG "${RELEASE_TAG:-}" \
-    "${@:2}"
+root="$RUNNER_TEMP/bookworm"
+case "$1" in
+  start)
+    mkdir -p "$root"/{usr,opt} "$RUNNER_TEMP/cargo"
+    printf '%s\n' '#include <unistd.h>' 'int main(void) { sleep(1800); return 0; }' |
+      cc -static -x c -o "$RUNNER_TEMP/hold" -
+    docker import "$RUNNER_TEMP/seed/base.tar" kiosk-early:bookworm
+    docker run -d --rm --name kiosk-build --user "$(id -u):$(id -g)" \
+      -e HOME=/tmp -e CARGO_HOME=/cargo -e RELEASE_TAG -e RUSTUP_HOME=/opt/rustup \
+      -e PATH=/opt/cargo/bin:/usr/local/bin:/usr/bin:/bin \
+      -v "$RUNNER_TEMP/cargo:/cargo" -v "$GITHUB_WORKSPACE:/src" -w /src \
+      -v "$root/usr:/usr:ro" -v "$root/opt:/opt:ro" \
+      -v "$RUNNER_TEMP/hold:/hold:ro" kiosk-early:bookworm /hold
+    ;;
+  check)
+    # If the large cache was evicted or replaced, use the normal path.
+    cmp "$root/base.tar" "$RUNNER_TEMP/seed/base.tar"
+    docker exec kiosk-build bash -c 'cargo --version && pkg-config --modversion gtk4'
+    ;;
+  *) exit 2 ;;
+esac
