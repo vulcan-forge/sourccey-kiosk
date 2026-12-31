@@ -1,7 +1,8 @@
 //! One opt-in hardware encoder per native connection. No driver or control
-//! handles leave the host. Every input is a complete, validated 320x240 JPEG.
+//! handles leave the host. Inputs are bounded JPEGs or packed YUYV.
 //! No shell, caller-selected executable, file input or network output.
 use super::Image;
+use crate::drivers::cameras::yuyv;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
@@ -29,7 +30,7 @@ pub(super) fn configured() -> Option<&'static str> {
     }
 }
 
-fn command(encoder: &str) -> Command {
+fn command(encoder: &str, direct: bool) -> Command {
     let mut cmd = Command::new("ffmpeg");
     #[cfg(windows)]
     {
@@ -63,7 +64,7 @@ fn command(encoder: &str) -> Command {
         "-video_size",
         "320x240",
         "-pixel_format",
-        "rgb24",
+        if direct { "yuyv422" } else { "rgb24" },
         "-i",
         "pipe:0",
         "-map",
@@ -126,10 +127,12 @@ fn command(encoder: &str) -> Command {
 
 pub(super) struct Encoder {
     process: Child,
-    input: SyncSender<Image>,
+    input: SyncSender<(Image, bool)>,
+    pub(super) direct: Option<&'static str>,
     output: mpsc::Receiver<Image>,
     deadline: Option<Instant>,
     last_submit: u64,
+    direct_until: Option<Instant>,
 }
 
 impl Drop for Encoder {
@@ -141,28 +144,57 @@ impl Drop for Encoder {
 }
 
 impl Encoder {
-    pub fn start(backend: &str) -> Option<Self> {
-        let mut process = command(backend).spawn().ok()?;
+    pub fn start(backend: &str, direct: Option<&'static str>) -> Option<Self> {
+        let mut process = command(backend, direct.is_some()).spawn().ok()?;
         let mut input = process.stdin.take()?;
         let mut bytes = process.stdout.take()?;
         let mut sizes = BufReader::new(process.stderr.take()?);
-        let (sender, jobs) = sync_channel::<Image>(1);
+        let (sender, jobs) = sync_channel::<(Image, bool)>(1);
         let (results, receiver) = mpsc::channel(1);
         let encoder = Self {
             process,
+            direct,
             input: sender,
             output: receiver,
             deadline: None,
             last_submit: 0,
+            direct_until: direct.map(|_| Instant::now() + Duration::from_secs(2)),
         };
         thread::Builder::new()
             .name("preview-avc".into())
             .spawn(move || {
-                let mut rgb = vec![0u8; 320 * 240 * 3];
+                let mut rgb = if direct.is_some() {
+                    Vec::new()
+                } else {
+                    vec![0u8; 320 * 240 * 3]
+                };
                 let mut previous = 0;
                 let mut line = String::with_capacity(128);
-                while let Ok(mut image) = jobs.recv() {
-                    if !decode(&image.jpeg, &mut rgb) || input.write_all(&rgb).is_err() {
+                while let Ok((mut image, video)) = jobs.recv() {
+                    let pixels = if direct.is_some() {
+                        if direct != Some(image.name) || image.payload.len() != yuyv::SIZE {
+                            break;
+                        }
+                        if !video {
+                            let Some(snapshot) = yuyv::snapshot(&image.payload) else {
+                                break;
+                            };
+                            image.bytes = snapshot.len();
+                            image.payload = snapshot.into();
+                            image.preview = false;
+                            if results.blocking_send(image).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        image.payload.as_slice()
+                    } else {
+                        if !video || !decode(&image.payload, &mut rgb) {
+                            break;
+                        }
+                        rgb.as_slice()
+                    };
+                    if input.write_all(pixels).is_err() {
                         break;
                     }
                     let Some(length) = packet_length(&mut sizes, &mut line) else {
@@ -182,7 +214,7 @@ impl Encoder {
                     previous = image.captured_ms;
                     image.preview = true;
                     image.bytes = length;
-                    image.jpeg = coded.into();
+                    image.payload = coded.into();
                     if results.blocking_send(image).is_err() {
                         break;
                     }
@@ -192,23 +224,31 @@ impl Encoder {
         Some(encoder)
     }
 
-    pub fn submit(&mut self, image: &Image) -> bool {
+    pub fn submit(&mut self, image: &Image, video: bool) -> bool {
         // A host publication can include the same capture multiple times.
         // Do not let a repeated sample disrupt the decoder reference chain.
         if image.captured_ms <= self.last_submit
             || self.deadline.is_some()
-            || self.input.try_send(image.clone()).is_err()
+            || self.input.try_send((image.clone(), video)).is_err()
         {
             return false;
         }
         self.last_submit = image.captured_ms;
-        self.deadline = Some(Instant::now() + Duration::from_millis(300));
+        let now = Instant::now();
+        self.direct_until = self.direct.map(|_| now + Duration::from_secs(2));
+        self.deadline = Some(now + Duration::from_millis(300));
         true
     }
 
     // Cancellation-safe. Renewals and unrelated JPEGs continue during a job.
     pub async fn next(&mut self) -> Option<Image> {
         let Some(deadline) = self.deadline else {
+            // Bound the lifetime of an idle child if raw negotiation fails
+            // or a simultaneous JPEG reader preempts the selected camera.
+            if let Some(until) = self.direct_until {
+                tokio::time::sleep_until(until).await;
+                return None;
+            }
             return std::future::pending().await;
         };
         let image = timeout_at(deadline, self.output.recv())

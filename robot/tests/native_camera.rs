@@ -1,6 +1,6 @@
 //! Synthetic camera fixtures only. No hardware, action or control sockets.
 use sourccey_host::{
-    drivers::cameras::Frame,
+    drivers::cameras::{yuyv::Capture, Frame},
     networking::{connector::Connector, native_camera::NativeCamera},
 };
 use std::{
@@ -11,6 +11,10 @@ use std::{
 };
 
 const BINDING: &str = "test-01:test-boot:sourccey-v1-p3-mirrored";
+
+fn raw_pixels(luma: u8) -> std::sync::Arc<Vec<u8>> {
+    [luma, 128, luma, 128].repeat(320 * 240 / 2).into()
+}
 
 fn server() -> NativeCamera {
     let connector = Connector::new("test-01", "test-boot").unwrap();
@@ -56,6 +60,7 @@ fn camera_fixture() {
             camera_names.map(|name| (name, bytes.clone())).to_vec()
         })
         .collect();
+    let raw = [raw_pixels(40), raw_pixels(210)];
     println!("CAMERA_ADDR={}", host.address());
     std::io::stdout().flush().unwrap();
     wait_for(&host, true, 8);
@@ -63,12 +68,14 @@ fn camera_fixture() {
     while host.active() && start.elapsed() < Duration::from_secs(10) {
         let at = Instant::now();
         let index = (start.elapsed().as_millis() / 200) as usize % 2;
-        host.publish(
-            &frames[index]
-                .iter()
-                .map(|f| (f.clone(), at))
-                .collect::<Vec<_>>(),
-        );
+        let direct = host.direct_camera();
+        let jpeg = frames[index]
+            .iter()
+            .filter(|f| Some(f.0) != direct)
+            .map(|f| (f.clone(), at))
+            .collect::<Vec<_>>();
+        let source = direct.and_then(|name| Capture::new(name, raw[index].clone(), at));
+        host.route_direct(&jpeg, source, &mut serde_json::json!({"capabilities":{}}));
         thread::sleep(Duration::from_millis(33));
     }
 }
@@ -239,10 +246,29 @@ fn camera_avc_fixture() {
     writeln!(socket, "{BINDING} preview front_left:15 avc=0 2").unwrap();
     assert_eq!(header(&mut socket)["nonce"], 2);
     let source = std::sync::Arc::new(jpeg(100));
+    let direct = std::env::var("SOURCCEY_H264_RAW_CAMERA").as_deref() == Ok("front_left");
+    let pixels = raw_pixels(100);
+    // A single synthetic luma should produce identical full-size snapshots.
+    let mut snapshot = Vec::new();
+    let until = Instant::now() + Duration::from_secs(1);
+    while direct && host.direct_camera().is_none() {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    }
     let at = Instant::now();
     let (mut originals, mut keys, mut deltas, mut previous) = (0, 0, 0, 0);
     while at.elapsed() < Duration::from_millis(1100) {
-        host.publish(&[(("front_left", source.clone()), Instant::now())]);
+        if direct {
+            assert_eq!(host.direct_camera(), Some("front_left"));
+            let capture = Capture::new("front_left", pixels.clone(), Instant::now()).unwrap();
+            host.route_direct(
+                &[],
+                Some(capture),
+                &mut serde_json::json!({"capabilities":{}}),
+            );
+        } else {
+            host.publish(&[(("front_left", source.clone()), Instant::now())]);
+        }
         thread::sleep(Duration::from_millis(34));
     }
     writeln!(socket, "{BINDING} preview - 3").unwrap();
@@ -266,11 +292,59 @@ fn camera_avc_fixture() {
                 previous = frame["capturedMs"].as_u64().unwrap();
             } else {
                 assert_eq!(frame["preview"], false);
-                assert_eq!(&bytes, source.as_ref());
+                if direct {
+                    assert!(bytes.starts_with(&[255, 216]) && bytes.ends_with(&[255, 217]));
+                    if snapshot.is_empty() {
+                        snapshot = bytes;
+                    } else {
+                        assert_eq!(bytes, snapshot);
+                    }
+                } else {
+                    assert_eq!(&bytes, source.as_ref());
+                }
                 originals += 1;
             }
         }
     }
     eprintln!("{keys} IDRs, {deltas} deltas, {originals} full JPEGs");
     assert!(keys > 0 && deltas > 0 && originals >= 3);
+    let until = Instant::now() + Duration::from_secs(1);
+    while !host.idle() {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(host.direct_camera(), None);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "set SOURCCEY_H264_ENCODER=test_libx264 and SOURCCEY_H264_RAW_CAMERA=front_left"]
+fn unsupported_raw_capture_keeps_jpeg_and_retires_encoder() {
+    let host = server();
+    let mut socket = connect(&host);
+    writeln!(socket, "{BINDING} preview front_left:15 avc=0 1").unwrap();
+    assert_eq!(header(&mut socket)["nonce"], 1);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while host.direct_camera().is_none() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    let source = std::sync::Arc::new(jpeg(123));
+    host.publish(&[(("front_left", source.clone()), Instant::now())]);
+    let first = header(&mut socket);
+    assert_eq!(first["frames"][0]["bytes"], source.len());
+    let mut bytes = vec![0; source.len()];
+    socket.read_exact(&mut bytes).unwrap();
+    assert_eq!(bytes, *source);
+    for nonce in 2..=4 {
+        thread::sleep(Duration::from_millis(750));
+        writeln!(socket, "{BINDING} preview front_left:15 avc=0 {nonce}").unwrap();
+        assert_eq!(header(&mut socket)["nonce"], nonce);
+    }
+    assert!(host.active());
+    assert_eq!(host.direct_camera(), None);
+    host.publish(&[(("front_left", source.clone()), Instant::now())]);
+    assert_eq!(header(&mut socket)["frames"][0]["bytes"], source.len());
+    socket.read_exact(&mut bytes).unwrap();
+    assert_eq!(bytes, *source);
 }

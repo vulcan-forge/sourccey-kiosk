@@ -1,4 +1,4 @@
-//! Capture camera-produced JPEG directly. The control path never waits for
+//! Capture camera-produced JPEG or opt-in packed YUYV directly. The control path never waits for
 //! USB, decoding, JPEG compression or a slow consumer.
 use serde_json::{json, Value};
 use std::{
@@ -27,6 +27,7 @@ const IDLE_PERIOD: Duration = Duration::from_millis(200);
 const READER_GRACE: Duration = Duration::from_secs(1);
 const WARM_FOR: Duration = Duration::from_secs(4);
 
+pub mod yuyv;
 pub type Frame = (&'static str, Arc<Vec<u8>>);
 #[derive(Default)]
 struct Slot {
@@ -35,6 +36,10 @@ struct Slot {
     error: Option<String>,
     sequence: u64,
     reader_until: Option<Instant>,
+    // Direct demand is exclusive. Any ordinary reader (cloud, QA, legacy)
+    // takes priority and requests camera-produced MJPEG again.
+    direct_until: Option<Instant>,
+    is_yuyv: bool,
 }
 impl Slot {
     fn fresh(&self, now: Instant) -> Option<&Arc<Vec<u8>>> {
@@ -45,16 +50,27 @@ impl Slot {
     }
     fn request(&mut self, now: Instant) -> Option<Arc<Vec<u8>>> {
         self.reader_until = Some(now + READER_GRACE);
+        if self.is_yuyv {
+            return None;
+        }
         self.fresh(now).cloned()
     }
-    fn capture(&mut self, stamp: Instant, jpeg: &[u8]) {
+    fn wants_yuyv(&self, now: Instant) -> bool {
+        self.direct_until.is_some_and(|until| now < until)
+            && self.reader_until.is_none_or(|until| now >= until)
+    }
+    fn streaming(&self, now: Instant) -> bool {
+        self.direct_until.is_some_and(|until| now < until)
+            || self.reader_until.is_some_and(|until| now < until)
+    }
+    fn capture(&mut self, stamp: Instant, payload: &[u8]) {
         // Still drain and validate every UVC buffer. A skipped copy must
         // never advance the timestamp or sequence of the retained bytes.
-        if self.reader_until.is_none_or(|until| stamp >= until) {
+        if !self.streaming(stamp) {
             self.retired = None;
             // Keep rapid reconnects warm. Fixed-rate cameras still need
             // every USB buffer drained, even with no viewer attached.
-            let period = match self.reader_until {
+            let period = match self.reader_until.max(self.direct_until) {
                 Some(until) if stamp.duration_since(until) < WARM_FOR => WARM_PERIOD,
                 _ => IDLE_PERIOD,
             };
@@ -66,12 +82,13 @@ impl Slot {
                 return;
             }
         }
-        self.store(stamp, jpeg);
+        self.store(stamp, payload);
     }
-    fn store(&mut self, stamp: Instant, jpeg: &[u8]) {
+    fn store(&mut self, stamp: Instant, payload: &[u8]) {
         // A reader may hold an older frame across captures. Reuse only
         // uniquely held storage, never overwrite a reader's bytes or clone
-        // an old JPEG just to overwrite it.
+        // an old frame just to overwrite it.
+        let streaming = self.streaming(stamp);
         let (at, frame) = self.last.get_or_insert_with(|| (stamp, Arc::default()));
         if Arc::get_mut(frame).is_none() {
             // The native publisher can hold the previous sample until it
@@ -82,19 +99,18 @@ impl Slot {
                 next = Arc::default();
             }
             std::mem::swap(frame, &mut next);
-            if next.capacity() <= 256 * 1024 && self.reader_until.is_some_and(|until| stamp < until)
-            {
+            if next.capacity() <= 256 * 1024 && streaming {
                 self.retired = Some(next);
             }
         }
         let bytes = Arc::get_mut(frame).unwrap();
         bytes.clear();
-        if jpeg.len() > bytes.capacity() || bytes.capacity() > jpeg.len().max(64 * 1024) * 4 {
-            // Page rounding avoids repeated growth as JPEG lengths vary.
+        if payload.len() > bytes.capacity() || bytes.capacity() > payload.len().max(64 * 1024) * 4 {
+            // Page rounding avoids repeated growth as frame lengths vary.
             // Release exceptional, oversized allocations on the next normal frame.
-            *bytes = Vec::with_capacity(jpeg.len().next_multiple_of(4096));
+            *bytes = Vec::with_capacity(payload.len().next_multiple_of(4096));
         }
-        bytes.extend_from_slice(jpeg);
+        bytes.extend_from_slice(payload);
         *at = stamp;
         self.error = None;
         self.sequence = self.sequence.wrapping_add(1);
@@ -125,12 +141,30 @@ impl Cameras {
             let status = slot.clone();
             match thread::Builder::new().name(name.into()).spawn(move || {
                 let mut pause = Duration::from_millis(50);
+                let mut can_try_raw = true;
                 while !quit.load(Ordering::Relaxed) {
-                    let res = capture(path, &quit, |at, frame| {
-                        slot.lock().unwrap().capture(at, frame);
+                    let raw = can_try_raw && slot.lock().unwrap().wants_yuyv(Instant::now());
+                    let res = capture(path, raw, &quit, |at, frame| {
+                        let mut current = slot.lock().unwrap();
+                        if current.is_yuyv != raw {
+                            current.last = None;
+                            current.retired = None;
+                            current.is_yuyv = raw;
+                        }
+                        current.capture(at, frame);
                         pause = Duration::from_millis(50);
+                        // Exit the capture loop before reopening in another
+                        // format. No other thread opens this camera.
+                        raw == (can_try_raw && current.wants_yuyv(Instant::now()))
                     });
                     if let Err(e) = res {
+                        if raw {
+                            // Driver refusal, bad layout or a raw stream stall.
+                            // Retry MJPG immediately, without repeated mode churn.
+                            can_try_raw = false;
+                            slot.lock().unwrap().failed(e);
+                            continue;
+                        }
                         slot.lock().unwrap().failed(e);
                         thread::park_timeout(pause);
                         pause = (pause * 2).min(Duration::from_secs(1));
@@ -158,6 +192,34 @@ impl Cameras {
                 let frame = slot.request(now)?;
                 Some(((name, frame), slot.last.as_ref()?.0))
             })
+    }
+    /// Read a single raw source only when selected by the local Kiosk
+    /// configuration and a negotiated native encoder. Other readers always
+    /// take the JPEG-only path. Never put raw bytes in an observation.
+    pub fn native_frames(
+        &self,
+        direct: &'static str,
+    ) -> (Vec<(Frame, Instant)>, Option<yuyv::Capture>) {
+        let now = Instant::now();
+        let mut jpeg = Vec::with_capacity(5);
+        let mut raw = None;
+        for (slot, (name, _)) in self.slots.iter().zip(CAMERAS) {
+            let mut slot = slot.lock().unwrap();
+            if name == direct {
+                slot.direct_until = Some(now + READER_GRACE);
+                if let Some(bytes) = slot.fresh(now) {
+                    let at = slot.last.as_ref().unwrap().0;
+                    if slot.is_yuyv {
+                        raw = yuyv::Capture::new(name, bytes.clone(), at);
+                    } else {
+                        jpeg.push(((name, bytes.clone()), at));
+                    }
+                }
+            } else if let Some(bytes) = slot.request(now) {
+                jpeg.push(((name, bytes), slot.last.as_ref().unwrap().0));
+            }
+        }
+        (jpeg, raw)
     }
     /// Kiosk-only samples don't need the full per-camera wire report.
     pub fn health(&self) -> Value {
@@ -217,7 +279,12 @@ fn jpeg(bytes: &[u8]) -> Option<&[u8]> {
 }
 
 #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-fn capture(_: &str, _: &AtomicBool, _: impl FnMut(Instant, &[u8])) -> io::Result<()> {
+fn capture(
+    _: &str,
+    _: bool,
+    _: &AtomicBool,
+    _: impl FnMut(Instant, &[u8]) -> bool,
+) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -246,7 +313,8 @@ mod v4l2 {
         height: u32,
         format: u32,
         field: u32,
-        rest: [u8; 184],
+        bytes_per_line: u32,
+        rest: [u8; 180],
     }
     #[derive(Default)]
     #[repr(C)]
@@ -331,13 +399,14 @@ mod v4l2 {
     fn invalid() -> io::Error {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "UVC MJPEG 320x240 capture unavailable",
+            "UVC 320x240 capture unavailable",
         )
     }
     pub(super) fn capture(
         path: &str,
+        raw: bool,
         quit: &AtomicBool,
-        mut publish: impl FnMut(Instant, &[u8]),
+        mut publish: impl FnMut(Instant, &[u8]) -> bool,
     ) -> io::Result<()> {
         let file = OpenOptions::new()
             .read(true)
@@ -345,17 +414,25 @@ mod v4l2 {
             .custom_flags(libc::O_NONBLOCK)
             .open(path)?;
         let fd = file.as_raw_fd();
+        let fourcc = if raw {
+            u32::from_le_bytes(*b"YUYV")
+        } else {
+            MJPG
+        };
         let mut fmt = Format {
             kind: VIDEO,
             pad: 0,
             width: 320,
             height: 240,
-            format: MJPG,
+            format: fourcc,
             field: 0,
-            rest: [0; 184],
+            bytes_per_line: 0,
+            rest: [0; 180],
         };
         call(fd, 5, &mut fmt)?; // S_FMT
-        if (fmt.width, fmt.height, fmt.format) != (320, 240, MJPG) {
+        if (fmt.width, fmt.height, fmt.format) != (320, 240, fourcc)
+            || (raw && fmt.bytes_per_line != 640)
+        {
             return Err(invalid());
         }
         let mut rate = [0u32; 51];
@@ -440,8 +517,15 @@ mod v4l2 {
             let data =
                 unsafe { std::slice::from_raw_parts(region.0.cast::<u8>(), b.used as usize) };
             if let Some(at) = at.filter(|_| b.flags & 0x40 == 0) {
-                if let Some(frame) = jpeg(data) {
-                    publish(at, frame);
+                let valid = if raw {
+                    (data.len() == yuyv::SIZE).then_some(data)
+                } else {
+                    jpeg(data)
+                };
+                if let Some(frame) = valid {
+                    if !publish(at, frame) {
+                        return Ok(());
+                    }
                     last = at;
                 }
             }
@@ -454,6 +538,39 @@ mod v4l2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_capture_stays_private_and_yields_to_jpeg_readers() {
+        let now = Instant::now();
+        let slot = Arc::new(Mutex::new(Slot::default()));
+        let cameras = Cameras {
+            slots: vec![slot.clone()],
+            quit: Arc::default(),
+            workers: vec![],
+        };
+        assert!(!slot.lock().unwrap().wants_yuyv(now));
+        cameras.native_frames("front_left");
+        {
+            let mut guard = slot.lock().unwrap();
+            assert!(guard.wants_yuyv(Instant::now()));
+            assert!(!guard.wants_yuyv(now + Duration::from_secs(2)));
+            guard.is_yuyv = true;
+            guard.capture(now, &vec![60; yuyv::SIZE]);
+        }
+        let (legacy, raw) = cameras.native_frames("front_left");
+        assert!(legacy.is_empty());
+        let raw = raw.unwrap();
+        assert_eq!(raw.at, now);
+        assert_eq!(raw.frame.1.len(), yuyv::SIZE);
+        assert_eq!(cameras.health()["front_left"], true);
+        assert!(cameras.frames().is_empty());
+        assert!(!slot.lock().unwrap().wants_yuyv(Instant::now()));
+        assert!(cameras.native_frames("wrist_left").1.is_none());
+        let mut guard = slot.lock().unwrap();
+        guard.capture(Instant::now(), &vec![23; yuyv::SIZE]);
+        assert_eq!(raw.frame.1[0], 60);
+        guard.failed(io::ErrorKind::NotConnected.into());
+        assert!(guard.fresh(Instant::now()).is_none());
+    }
     #[test]
     fn idle_sampling_resumes_on_read_and_expires() {
         let mut slot = Slot::default();

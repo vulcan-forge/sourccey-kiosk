@@ -281,9 +281,9 @@ Studio may request one eligible camera at 8 FPS or more by inserting
 `avc=N` before the nonce. N is the camera index from zero through four.
 At least three original JPEG slots per second remain scheduled on this
 feed. Additional slots may use a persistent low-delay Annex B encoder.
-The host decodes the existing 320 × 240 camera JPEG to a reused RGB
-buffer on a separate thread and supplies raw pixels to FFmpeg via stdin.
-The camera source, recording, relay and protocol 3 stay unchanged.
+By default the host decodes each selected 320 × 240 camera JPEG into a
+reused RGB buffer on a separate thread and supplies the pixels to FFmpeg.
+The optional packed camera path below skips this decode.
 Measure CPU cost and bandwidth on the target hardware before enabling
 this option for customers.
 
@@ -296,6 +296,44 @@ From the robot directory run
 ```sh
 SOURCCEY_H264_ENCODER=test_libx264 cargo test --locked --test native_camera camera_avc_fixture -- --ignored --nocapture
 ```
+
+#### Direct camera input
+
+On a validated camera with both MJPEG and packed 320 × 240 YUYV at 30 FPS,
+set `SOURCCEY_H264_RAW_CAMERA=front_left` alongside a working hardware
+encoder. Use one exact camera name from the native stream. Unset this
+option to keep MJPEG capture. No additional camera device is opened.
+The configured camera must support MJPEG for startup and recovery.
+
+After Studio selects this feed for H.264 and JPEG readers have been absent
+for one second, the existing V4L2 owner stops its MJPEG stream before
+requesting YUYV. Mode transitions can cause a brief gap. Only tightly packed
+640-byte rows are accepted. Video slots pass the captured bytes directly
+to the encoder as `yuyv422`, skipping both JPEG compression and decoding.
+Full-size slots convert the original capture into a JPEG on the same bounded
+worker. It reuses the source timestamp and never sends raw pixels to Studio.
+
+A QA, protocol 3 or relay reader takes precedence and requests camera JPEGs.
+Idle or lost native demand also restores MJPEG. The camera thread latches
+a failed raw probe until the host restarts. If no raw frame reaches the
+encoder for two seconds, it releases the process and continues JPEG delivery
+for that connection. The ordinary 300 ms deadline applies after submission.
+
+Raw mode increases USB traffic to approximately 4.6 MB/s for this camera
+at 30 FPS. Confirm the USB budget, image quality, mode switching and
+hardware encoder latency on the deployment hardware before enabling.
+For synthetic validation only, use a debug build and FFmpeg with libx264.
+
+```sh
+export SOURCCEY_H264_ENCODER=test_libx264
+export SOURCCEY_H264_RAW_CAMERA=front_left
+cargo test --locked --test native_camera camera_avc_fixture -- --ignored --nocapture
+cargo test --locked --test native_camera unsupported_raw_capture -- --ignored --nocapture
+```
+
+The Studio five-camera fixture also accepts `SOURCCEY_H264_RAW_CAMERA`
+when `KIOSK_AVC_FIXTURE=1`. It supplies synthetic YUYV frames to the Kiosk
+encoder and uses no physical cameras.
 
 ### Protocol 3 fallback
 

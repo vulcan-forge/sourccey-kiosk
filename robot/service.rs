@@ -245,10 +245,18 @@ fn publish(
         }
         // Idle native viewers need health only. Allow the capture slots to
         // return to their low-copy idle cadence unless another reader needs them.
-        let captured: Vec<_> = if !cloud_ready && native.as_ref().is_some_and(NativeCamera::idle) {
-            Vec::new()
+        // A simultaneous relay reader needs camera JPEGs. Raw pixels go
+        // exclusively to a negotiated local hardware encoder.
+        let (captured, raw) = if !cloud_ready && native.as_ref().is_some_and(NativeCamera::idle) {
+            (Vec::new(), None)
+        } else if let Some(name) = native
+            .as_ref()
+            .filter(|_| !cloud_ready && lan_ready)
+            .and_then(NativeCamera::direct_camera)
+        {
+            cameras.native_frames(name)
         } else {
-            cameras.captured().collect()
+            (cameras.captured().collect(), None)
         };
         let mut borrowed = [("", &[][..]); 5];
         for (slot, ((name, bytes), _)) in borrowed.iter_mut().zip(&captured) {
@@ -290,7 +298,7 @@ fn publish(
             // Keep health, motors, grants and sensor telemetry on 5556.
             let routed = native
                 .as_ref()
-                .is_some_and(|c| c.route(&captured, &mut data));
+                .is_some_and(|c| c.route_direct(&captured, raw, &mut data));
             let paced = paced && !routed;
             let selected = preview.as_mut().filter(|_| paced).map(|p| {
                 let frames: Vec<_> = captured.iter().map(|(f, _)| f.clone()).collect();

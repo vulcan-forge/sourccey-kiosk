@@ -2,8 +2,8 @@
 //! handles cross into this worker. A slow socket can hold one batch in flight
 //! while the publisher continually replaces the one most recent observation.
 mod h264;
-use super::preview::Preview;
-use crate::drivers::cameras::Frame;
+use super::{preview::Preview, preview_policy::NAMES};
+use crate::drivers::cameras::{yuyv::Capture, Frame};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -23,7 +23,18 @@ use tokio::{
     time::{sleep_until, timeout},
 };
 
-type Batch = Vec<(Frame, Instant)>;
+#[derive(Default, Clone)]
+struct Batch {
+    jpeg: Vec<(Frame, Instant)>,
+    raw: Option<Capture>,
+}
+
+#[derive(Default)]
+struct Demand {
+    mode: AtomicU8,
+    // Zero means no raw request. Otherwise camera index plus one.
+    raw: AtomicU8,
+}
 const CLOSED: u8 = 0;
 const IDLE: u8 = 1;
 const LIVE: u8 = 2;
@@ -32,7 +43,7 @@ const WRITE_LIMIT: Duration = Duration::from_millis(200);
 
 pub struct NativeCamera {
     address: SocketAddr,
-    active: Arc<AtomicU8>,
+    active: Arc<Demand>,
     latest: watch::Sender<Batch>,
 }
 
@@ -56,9 +67,9 @@ impl NativeCamera {
             socket.listen(1)?
         };
         let address = listener.local_addr()?;
-        let active = Arc::new(AtomicU8::new(CLOSED));
+        let active = Arc::new(Demand::default());
         let ready = active.clone();
-        let (latest, mut batches) = watch::channel(Vec::new());
+        let (latest, mut batches) = watch::channel(Batch::default());
         thread::Builder::new()
             .name("native-camera".into())
             .spawn(move || {
@@ -69,7 +80,8 @@ impl NativeCamera {
                             accepted = listener.accept() => {
                                 let Ok((socket, _)) = accepted else { break };
                                 let _ = serve(socket, &binding, &clock, &ready, &mut batches).await;
-                                ready.store(CLOSED, Ordering::Release);
+                                ready.raw.store(0, Ordering::Release);
+                                ready.mode.store(CLOSED, Ordering::Release);
                             }
                             changed = batches.changed() => if changed.is_err() { break },
                         }
@@ -92,21 +104,39 @@ impl NativeCamera {
     }
 
     pub fn active(&self) -> bool {
-        self.available() && self.active.load(Ordering::Acquire) != CLOSED
+        self.available() && self.active.mode.load(Ordering::Acquire) != CLOSED
     }
 
     pub fn idle(&self) -> bool {
-        self.available() && self.active.load(Ordering::Acquire) == IDLE
+        self.available() && self.active.mode.load(Ordering::Acquire) == IDLE
+    }
+
+    /// Local opt-in only. A client cannot select a new device or a format.
+    pub fn direct_camera(&self) -> Option<&'static str> {
+        if !self.available() || self.active.mode.load(Ordering::Acquire) != LIVE {
+            return None;
+        }
+        let index = self.active.raw.load(Ordering::Acquire).checked_sub(1)?;
+        NAMES.get(usize::from(index)).copied()
     }
 
     /// Only call for a writable LAN observation, after publishing any
     /// unmodified relay packet. A true return diverts just the JPEGs.
     pub fn route(&self, frames: &[(Frame, Instant)], data: &mut Value) -> bool {
+        self.route_direct(frames, None, data)
+    }
+
+    pub fn route_direct(
+        &self,
+        frames: &[(Frame, Instant)],
+        raw: Option<Capture>,
+        data: &mut Value,
+    ) -> bool {
         if !self.available() {
             return false;
         }
         data["capabilities"]["native_camera_v1"] = json!(true);
-        let routed = self.publish(frames);
+        let routed = self.publish_batch(frames, raw);
         if routed {
             data["native_camera_active"] = json!(true);
         }
@@ -114,16 +144,25 @@ impl NativeCamera {
     }
 
     pub fn publish(&self, frames: &[(Frame, Instant)]) -> bool {
-        let mode = self.active.load(Ordering::Acquire);
+        self.publish_batch(frames, None)
+    }
+
+    fn publish_batch(&self, frames: &[(Frame, Instant)], raw: Option<Capture>) -> bool {
+        let mode = self.active.mode.load(Ordering::Acquire);
         if mode == LIVE {
             // Reuse the single pending vector. The receiver holds only a
             // brief guard to clone the Arc handles, never through a write.
             self.latest.send_modify(|pending| {
-                pending.clear();
-                pending.extend_from_slice(frames);
+                pending.jpeg.clear();
+                pending.jpeg.extend_from_slice(frames);
+                pending.raw = raw;
             });
-        } else if !self.latest.borrow().is_empty() {
-            self.latest.send_modify(Vec::clear);
+        } else {
+            self.latest.send_if_modified(|pending| {
+                pending.jpeg.clear();
+                pending.raw = None;
+                false
+            });
         }
         mode != CLOSED && self.available()
     }
@@ -165,7 +204,7 @@ struct Image {
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_ms: Option<u64>,
     #[serde(skip)]
-    jpeg: Arc<Vec<u8>>,
+    payload: Arc<Vec<u8>>,
 }
 
 impl Header<'_> {
@@ -215,11 +254,26 @@ impl Header<'_> {
     ) -> u64 {
         let now = clock.now();
         self.frames.clear();
-        let live = batch.iter().take(5).filter_map(|(frame, at)| {
-            let age = now.checked_sub(clock.ms(*at))?;
-            (*at >= start && age < 500 && (4..=1_048_576).contains(&frame.1.len()))
-                .then_some((frame, age))
+        // Never pass raw storage to the JPEG downscaler or the socket.
+        // An inactive encoder or a superseded selection drops this sample.
+        let raw = batch.raw.as_ref().filter(|r| {
+            encoder.as_ref().and_then(|e| e.direct) == Some(r.frame.0)
+                && r.at >= start
+                && r.at.elapsed() < Duration::from_millis(500)
         });
+        let live = batch
+            .jpeg
+            .iter()
+            .take(5)
+            .filter_map(|(frame, at)| {
+                if raw.is_some_and(|r| r.frame.0 == frame.0) {
+                    return None;
+                }
+                let age = now.checked_sub(clock.ms(*at))?;
+                (*at >= start && age < 500 && (4..=1_048_576).contains(&frame.1.len()))
+                    .then_some((frame, age))
+            })
+            .chain(raw.map(|r| (&r.frame, now.saturating_sub(clock.ms(r.at)))));
         preview.choose(now, true, live, |(name, jpeg), age, small, video| {
             let image = Image {
                 name,
@@ -227,10 +281,18 @@ impl Header<'_> {
                 captured_ms: now - age,
                 preview: small,
                 previous_ms: None,
-                jpeg,
+                payload: jpeg,
             };
-            // Extra slots only. Preserve original JPEGs for snapshots.
-            if !video || !encoder.as_mut().is_some_and(|e| e.submit(&image)) {
+            if raw.is_some_and(|r| r.frame.0 == name) {
+                // Busy raw jobs are dropped, never passed through as JPEG.
+                if let Some(worker) = encoder.as_mut() {
+                    worker.submit(&image, video);
+                }
+            } else if !video
+                || !encoder
+                    .as_mut()
+                    .is_some_and(|e| e.direct.is_none() && e.submit(&image, true))
+            {
                 self.frames.push(image);
             }
         });
@@ -256,7 +318,7 @@ impl Header<'_> {
         let mut slices = [IoSlice::new(&[]); 6];
         slices[0] = IoSlice::new(header);
         for (slot, meta) in slices[1..].iter_mut().zip(&self.frames) {
-            *slot = IoSlice::new(&meta.jpeg);
+            *slot = IoSlice::new(&meta.payload);
         }
         let mut pending = &mut slices[..self.frames.len() + 1];
         let mut total = 0;
@@ -283,12 +345,15 @@ async fn serve(
     mut socket: TcpStream,
     binding: &str,
     clock: &Clock,
-    active: &AtomicU8,
+    active: &Demand,
     batches: &mut watch::Receiver<Batch>,
 ) -> io::Result<()> {
     socket.set_nodelay(true)?;
     let mut preview = Preview::for_stream(binding.to_owned());
     let backend = h264::configured();
+    let direct_index = std::env::var("SOURCCEY_H264_RAW_CAMERA")
+        .ok()
+        .and_then(|name| NAMES.iter().position(|&v| v == name));
     let mut encoder: Option<h264::Encoder> = None;
     let mut selected = None;
     let mut cooldown = Instant::now();
@@ -302,7 +367,7 @@ async fn serve(
         frames: Vec::with_capacity(5),
     };
     let mut metadata = Vec::with_capacity(1024);
-    let mut batch = Vec::with_capacity(5);
+    let mut batch = Batch::default();
     let mut line = [0; 448];
     let mut used = 0;
     let mut expires = Instant::now() + LEASE;
@@ -328,7 +393,8 @@ async fn serve(
                     }
                     if slot.is_some() && !failed && encoder.is_none() && received >= cooldown {
                         cooldown = received + Duration::from_secs(3);
-                        encoder = backend.and_then(h264::Encoder::start);
+                        let direct = slot.filter(|i| Some(*i) == direct_index).map(|i| NAMES[i]);
+                        encoder = backend.and_then(|backend| h264::Encoder::start(backend,direct));
                         failed = encoder.is_none();
                     }
                     if encoder.is_none() {
@@ -342,7 +408,9 @@ async fn serve(
                         batches.borrow_and_update();
                         live_since = Some(received);
                     }
-                    active.store(mode,Ordering::Release);
+                    let raw = encoder.as_ref().and_then(|e| e.direct).and(direct_index);
+                    active.raw.store(raw.map_or(0,|i|i as u8 + 1),Ordering::Release);
+                    active.mode.store(mode,Ordering::Release);
                     line.copy_within(end+1..used,0);
                     used -= end+1;
                 }
@@ -352,6 +420,7 @@ async fn serve(
                 let Some(image) = image else {
                     // A failed or late sidecar never breaks the JPEG stream.
                     failed = true;
+                    active.raw.store(0, Ordering::Release);
                     encoder = None;
                     preview.set_video(None);
                     continue;
@@ -368,9 +437,14 @@ async fn serve(
                 if changed.is_err() { return Ok(()) }
                 let Some(start) = live_since else { continue };
                 // Never hold a watch guard during encoding or socket I/O.
-                batch.clone_from(&batches.borrow_and_update());
+                {
+                    let latest = batches.borrow_and_update();
+                    batch.jpeg.clone_from(&latest.jpeg);
+                    batch.raw.clone_from(&latest.raw);
+                }
                 let now = header.select(&mut preview, clock, &batch, start, encoder.as_mut());
-                batch.clear();
+                batch.jpeg.clear();
+                batch.raw = None;
                 if header.frames.is_empty() { continue }
                 let bytes = header.send(&socket,clock,&mut metadata).await?;
                 preview.record(now, bytes, clock.now().saturating_sub(now) < 33);
