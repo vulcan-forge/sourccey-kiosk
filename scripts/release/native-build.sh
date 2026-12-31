@@ -7,6 +7,10 @@ case "$1" in
   *) exit 2 ;;
 esac
 cd "$1"
+# A dependency cache can outlive its original application sources.
+if [[ $1 != robot || ${HOST_HIT:-} != true ]]; then
+  cargo clean --release --locked -p "$binary"
+fi
 cargo fmt --check
 cargo clippy --release --locked --all-features --all-targets -- -D warnings
 cargo build --release --locked --all-features
@@ -20,8 +24,13 @@ fi
 if [[ $2 == test ]]; then
   if [[ $1 == kiosk ]]; then
     export GSK_RENDERER=cairo GTK_A11Y=none
-    xvfb-run -a cargo test --locked --release -- --include-ignored --test-threads=1
-    xvfb-run -a python3 screens.py "$exe"
+    # Separate displays let the screen inventory run during the test link.
+    xvfb-run -n 101 python3 screens.py "$exe" &
+    screens=$!
+    result=0
+    xvfb-run -n 102 cargo test --locked --release -- --include-ignored --test-threads=1 || result=1
+    wait "$screens" || result=1
+    exit "$result"
   else
     cargo test --release --locked --all-features
     python3 -m unittest discover -s tests

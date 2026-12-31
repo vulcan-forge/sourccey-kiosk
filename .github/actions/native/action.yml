@@ -18,60 +18,118 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Restore prebuilt Bookworm and Rust
+    - name: Restore unpacked Bookworm and Rust
       uses: actions/cache/restore@v4
       id: image
       with:
-        path: ${{ runner.temp }}/bookworm.tar
-        key: bookworm-arm64-v1-${{ hashFiles('scripts/release/arm64.Dockerfile') }}
+        path: ${{ runner.temp }}/bookworm
+        key: bookworm-arm64-v2-${{ hashFiles('scripts/release/arm64.Dockerfile') }}
+    - name: Prepare the Bookworm container
+      shell: bash
+      env:
+        HIT: ${{ steps.image.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        root="$RUNNER_TEMP/bookworm"
+        if [[ $HIT == true ]]; then
+          docker import "$root/base.tar" kiosk-builder:bookworm
+        else
+          docker build -t kiosk-builder:bookworm - < scripts/release/arm64.Dockerfile
+        fi
+    - name: Export a small base and read-only tool directories
+      id: export
+      if: github.ref == 'refs/heads/main' && steps.image.outputs.cache-hit != 'true' && inputs.crate == 'kiosk' && inputs.warm == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        root="$RUNNER_TEMP/bookworm"
+        mkdir -p "$root" "$RUNNER_TEMP/system"
+        container=$(docker create kiosk-builder:bookworm /bin/true)
+        docker export "$container" | tar -xf - -C "$RUNNER_TEMP/system" --no-same-owner
+        mv "$RUNNER_TEMP/system"/{usr,opt} "$root/"
+        tar -cf "$root/base.tar" -C "$RUNNER_TEMP/system" .
+    - uses: actions/cache/save@v4
+      if: steps.export.outcome == 'success'
+      with:
+        path: ${{ runner.temp }}/bookworm
+        key: ${{ steps.image.outputs.cache-primary-key }}
+    - name: Restore host compilation for identical sources
+      if: inputs.crate == 'robot'
+      id: host
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ${{ runner.temp }}/cargo/registry
+          ${{ runner.temp }}/host
+        key: host-arm64-v1-${{ hashFiles('robot/**', '.cargo/**', '.github/actions/native/action.yml', 'scripts/release/arm64.Dockerfile', 'scripts/release/native-build.sh') }}
     - name: Restore locked dependencies
+      if: steps.host.outputs.cache-hit != 'true'
       uses: actions/cache/restore@v4
       id: cargo
       with:
         path: |
           ${{ runner.temp }}/cargo/registry
           ${{ inputs.crate }}/target/release
-        key: cargo-arm64-v1-${{ inputs.crate }}-${{ hashFiles('scripts/release/arm64.Dockerfile', 'scripts/release/native-build.sh', 'kiosk/Cargo.lock', 'robot/Cargo.lock') }}
-    - name: Load or build the native image
-      shell: bash
-      env:
-        HIT: ${{ steps.image.outputs.cache-hit }}
-      run: |
-        set -euo pipefail
-        if [[ $HIT == true ]]; then
-          docker load -i "$RUNNER_TEMP/bookworm.tar"
-        else
-          docker build -t kiosk-builder:bookworm - < scripts/release/arm64.Dockerfile
-        fi
-    - name: Save reusable toolchain on main
-      id: export
-      if: github.ref == 'refs/heads/main' && steps.image.outputs.cache-hit != 'true' && inputs.crate == 'kiosk' && inputs.warm == 'true'
-      shell: bash
-      run: docker save -o "$RUNNER_TEMP/bookworm.tar" kiosk-builder:bookworm
-    - uses: actions/cache/save@v4
-      if: steps.export.outcome == 'success'
-      with:
-        path: ${{ runner.temp }}/bookworm.tar
-        key: ${{ steps.image.outputs.cache-primary-key }}
+        key: cargo-arm64-v2-${{ inputs.crate }}-${{ hashFiles('scripts/release/arm64.Dockerfile', 'kiosk/Cargo.lock', 'robot/Cargo.lock') }}
     - name: Compile and probe native output
       shell: bash
       env:
         RELEASE_TAG: ${{ inputs.tag }}
         CRATE: ${{ inputs.crate }}
         MODE: ${{ inputs.mode }}
+        IMAGE_HIT: ${{ steps.image.outputs.cache-hit }}
+        HOST_HIT: ${{ steps.host.outputs.cache-hit }}
       run: |
         set -euo pipefail
         if [[ -n $RELEASE_TAG ]]; then
           python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
           python3 scripts/release/release.py validate "$RELEASE_TAG"
         fi
+        mounts=()
+        if [[ $IMAGE_HIT == true ]]; then
+          for dir in usr opt; do
+            mounts+=(-v "$RUNNER_TEMP/bookworm/$dir:/$dir:ro")
+          done
+        fi
+        if [[ $CRATE == robot ]]; then
+          # Preserve Cargo's source and output timestamps together. A different
+          # source tree gets dependencies only. Never run stale test results.
+          host="$RUNNER_TEMP/host"
+          if [[ $HOST_HIT == true ]]; then
+            diff -qr --exclude=target --exclude=__pycache__ robot "$host"
+          else
+            cp -a robot "$host"
+          fi
+          mounts+=(-v "$host:/src/robot")
+        fi
         mkdir -p "$RUNNER_TEMP/cargo"
         docker run --rm --user "$(id -u):$(id -g)" \
-          -e HOME=/tmp -e CARGO_HOME=/cargo -e RELEASE_TAG \
+          -e HOST_HIT -e HOME=/tmp -e CARGO_HOME=/cargo -e RELEASE_TAG -e RUSTUP_HOME=/opt/rustup \
+          -e PATH=/opt/cargo/bin:/usr/local/bin:/usr/bin:/bin \
           -v "$RUNNER_TEMP/cargo:/cargo" -v "$GITHUB_WORKSPACE:/src" -w /src \
-          kiosk-builder:bookworm bash scripts/release/native-build.sh "$CRATE" "$MODE"
+          "${mounts[@]}" kiosk-builder:bookworm bash scripts/release/native-build.sh "$CRATE" "$MODE"
+        if [[ $CRATE == robot ]]; then
+          mkdir -p robot/target/release
+          cp "$host/target/release/sourccey-host" robot/target/release/
+        fi
+    - name: Save the tested host build for this tree
+      if: github.ref == 'refs/heads/main' && inputs.warm == 'true' && inputs.crate == 'robot' && steps.host.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ${{ runner.temp }}/cargo/registry
+          ${{ runner.temp }}/host
+        key: ${{ steps.host.outputs.cache-primary-key }}
+    - name: Save dependency cache
+      if: github.ref == 'refs/heads/main' && inputs.warm == 'true' && steps.host.outputs.cache-hit != 'true' && steps.cargo.outputs.cache-hit != 'true'
+      shell: bash
+      id: save
+      run: |
+        if [[ -d "$RUNNER_TEMP/host" ]]; then
+          cp -a "$RUNNER_TEMP/host/target/release/." robot/target/release/
+        fi
     - uses: actions/cache/save@v4
-      if: github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true' && inputs.warm == 'true'
+      if: steps.save.outcome == 'success'
       with:
         path: |
           ${{ runner.temp }}/cargo/registry

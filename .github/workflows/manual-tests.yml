@@ -23,12 +23,18 @@ permissions:
 
 jobs:
   source:
+    if: inputs.candidate == '' || github.ref != 'refs/heads/main' || inputs.revision != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       sha: ${{ steps.revision.outputs.sha }}
       tag: ${{ steps.revision.outputs.tag }}
     steps:
+      - name: Reject an ambiguous candidate
+        if: inputs.candidate != ''
+        run: |
+          echo "Candidates require main with an empty revision."
+          exit 1
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -36,21 +42,13 @@ jobs:
       - name: Resolve one commit for both test jobs
         id: revision
         env:
-          CANDIDATE: ${{ inputs.candidate }}
-          REVISION: ${{ inputs.revision }}
           REQUESTED_REVISION: ${{ inputs.revision || github.ref }}
         shell: bash
         run: |
           revision="$(git rev-parse HEAD)"
           requested="${REQUESTED_REVISION#refs/tags/}"
           release_tag=""
-          if [[ -n "$CANDIDATE" ]]; then
-            test "$GITHUB_REF" = refs/heads/main
-            test "$revision" = "$GITHUB_SHA"
-            test -z "$REVISION"
-            python3 -c 'import os, sys; sys.path.insert(0, "deploy"); from updater import version_tuple; tag = os.environ["CANDIDATE"]; assert tag.startswith("v"); version_tuple(tag[1:], stable=False)'
-            release_tag="$CANDIDATE"
-          elif [[ "$requested" == v* ]] && [[ "$(git rev-parse --verify "refs/tags/$requested^{commit}" 2>/dev/null || true)" == "$revision" ]]; then
+          if [[ "$requested" == v* ]] && [[ "$(git rev-parse --verify "refs/tags/$requested^{commit}" 2>/dev/null || true)" == "$revision" ]]; then
             python3 -c 'import sys; sys.path.insert(0, "deploy"); from updater import version_tuple; version_tuple(sys.argv[1][1:], stable=False)' "$requested"
             release_tag="$requested"
           fi
@@ -60,17 +58,32 @@ jobs:
 
   release-tests:
     needs: source
+    if: >-
+      !cancelled() && (needs.source.result == 'success' ||
+      (inputs.candidate != '' && github.ref == 'refs/heads/main' && inputs.revision == ''))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: ${{ needs.source.outputs.sha }}
-      - run: python3 -m unittest discover -s tests/updater
-      - run: python3 -m unittest discover -s tests/release
+          ref: ${{ needs.source.outputs.sha || github.sha }}
+      - name: Run independent suites in parallel
+        shell: bash
+        run: |
+          python3 -m unittest discover -s tests/updater &
+          updater=$!
+          python3 -m unittest discover -s tests/release &
+          release=$!
+          result=0
+          wait "$updater" || result=1
+          wait "$release" || result=1
+          exit "$result"
 
   native:
     needs: source
+    if: >-
+      !cancelled() && (needs.source.result == 'success' ||
+      (inputs.candidate != '' && github.ref == 'refs/heads/main' && inputs.revision == ''))
     strategy:
       fail-fast: false
       matrix:
@@ -80,9 +93,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: ${{ needs.source.outputs.sha }}
+          ref: ${{ needs.source.outputs.sha || github.sha }}
       - name: Use the workflow's build tools for older revisions
-        if: needs.source.outputs.sha != github.sha
+        if: inputs.candidate == '' && needs.source.outputs.sha != github.sha
         uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -91,7 +104,7 @@ jobs:
           sparse-checkout: |
             .github/actions/native
             scripts/release
-      - if: needs.source.outputs.sha != github.sha
+      - if: inputs.candidate == '' && needs.source.outputs.sha != github.sha
         run: |
           mkdir -p .github/actions/native
           cp .pipeline/.github/actions/native/action.yml .github/actions/native/
@@ -100,8 +113,8 @@ jobs:
         with:
           crate: ${{ matrix.crate }}
           mode: test
-          tag: ${{ needs.source.outputs.tag }}
-          warm: ${{ needs.source.outputs.sha == github.sha }}
+          tag: ${{ inputs.candidate || needs.source.outputs.tag }}
+          warm: ${{ inputs.candidate != '' || needs.source.outputs.sha == github.sha }}
       - name: Retain tested candidate binary
         if: inputs.candidate != ''
         uses: actions/upload-artifact@v4
