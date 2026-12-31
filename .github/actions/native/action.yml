@@ -28,18 +28,10 @@ runs:
       with:
         path: ${{ runner.temp }}/bookworm
         key: bookworm-arm64-v2-${{ hashFiles('scripts/release/arm64.Dockerfile') }}
-    - name: Prepare the Bookworm container
+    - name: Build Bookworm on a cache miss
+      if: steps.image.outputs.cache-hit != 'true'
       shell: bash
-      env:
-        HIT: ${{ steps.image.outputs.cache-hit }}
-      run: |
-        set -euo pipefail
-        root="$RUNNER_TEMP/bookworm"
-        if [[ $HIT == true ]]; then
-          docker import "$root/base.tar" kiosk-builder:bookworm
-        else
-          docker build -t kiosk-builder:bookworm - < scripts/release/arm64.Dockerfile
-        fi
+      run: docker build -t kiosk-builder:bookworm - < scripts/release/arm64.Dockerfile
     - name: Export a small base and read-only tool directories
       id: export
       if: github.ref == 'refs/heads/main' && steps.image.outputs.cache-hit != 'true' && inputs.crate == 'kiosk' && inputs.warm == 'true'
@@ -76,16 +68,25 @@ runs:
           ${{ inputs.crate }}/target/release
         key: cargo-arm64-v2-${{ inputs.crate }}-${{ hashFiles('scripts/release/arm64.Dockerfile', 'kiosk/Cargo.lock', 'robot/Cargo.lock') }}
     - name: Start Bookworm builder
+      id: builder
       shell: bash
       env:
         RELEASE_TAG: ${{ inputs.tag }}
         CRATE: ${{ inputs.crate }}
         IMAGE_HIT: ${{ steps.image.outputs.cache-hit }}
         HOST_HIT: ${{ steps.host.outputs.cache-hit }}
+        CARGO_HIT: ${{ steps.cargo.outputs.cache-hit }}
       run: |
         set -euo pipefail
         mounts=()
         if [[ $IMAGE_HIT == true ]]; then
+          if [[ $CRATE == kiosk && $CARGO_HIT == true ]] &&
+             bash scripts/release/fast-bookworm.sh probe bash -c 'cargo --version && pkg-config --modversion gtk4 && xvfb-run -a true'; then
+            echo "Using offline Bookworm namespace"
+            echo "offline=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          docker import "$RUNNER_TEMP/bookworm/base.tar" kiosk-builder:bookworm
           for dir in usr opt; do
             mounts+=(-v "$RUNNER_TEMP/bookworm/$dir:/$dir:ro")
           done
@@ -119,6 +120,7 @@ runs:
         RELEASE_TAG: ${{ inputs.tag }}
         CRATE: ${{ inputs.crate }}
         MODE: ${{ inputs.mode }}
+        OFFLINE: ${{ steps.builder.outputs.offline }}
       run: |
         set -euo pipefail
         host="$RUNNER_TEMP/host"
@@ -129,15 +131,19 @@ runs:
         if [[ $CRATE == robot ]]; then
           diff -qr --exclude=target --exclude=__pycache__ robot "$host"
         fi
-        docker exec kiosk-build bash scripts/release/native-build.sh "$CRATE" "$MODE"
+        if [[ $OFFLINE == true ]]; then
+          bash scripts/release/fast-bookworm.sh run bash scripts/release/native-build.sh "$CRATE" "$MODE"
+        else
+          docker exec kiosk-build bash scripts/release/native-build.sh "$CRATE" "$MODE"
+        fi
         if [[ $CRATE == robot ]]; then
           mkdir -p robot/target/release
           cp "$host/target/release/sourccey-host" robot/target/release/
         fi
     - name: Stop Bookworm builder
-      if: always()
+      if: always() && steps.builder.outputs.offline != 'true'
       shell: bash
-      run: docker stop --time 1 kiosk-build >/dev/null || true
+      run: docker stop --time 0 kiosk-build >/dev/null || true
     - name: Save the tested host build for this tree
       if: github.ref == 'refs/heads/main' && inputs.warm == 'true' && inputs.crate == 'robot' && steps.host.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
