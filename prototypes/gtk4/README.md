@@ -116,6 +116,33 @@ Audio, Network, QA, both sensor shortcuts, System, Setup, Logs, Developer,
 Chat and Home five times in the same process. End-of-cycle PSS was 35.59,
 40.98, 41.03, 41.06 and 41.07 MiB. This short run omits live device work.
 
+## Physical display trial
+
+The Pi 5 ran the ARM64 release from `ec279fc` on the 1024 × 600 HDMI
+touchscreen with the packaged 0.0.2-rc.20 host in observation mode. A
+temporary user-service override selected GTK4 with the X11 backend, Cairo
+renderer and GL and Vulkan disabled. Removing the override and reloading
+the user manager after GTK signaled readiness left the current process
+running and restored Tauri for the next service start.
+
+| View | GTK4 process PSS | Sampling |
+| --- | ---: | --- |
+| Home just after startup | 30.97 MiB | 5 s mean |
+| Device panel | 33.28 MiB | 5 s mean |
+| Home after opening Device and hardware inventory | 34.88 MiB | Single sample |
+
+The system reported 380–383 MiB used with zero swap during GTK sampling.
+The initial Tauri reading was 552 MiB used. These are short whole-system
+snapshots with other workloads running. The GTK process averaged 0.17% of
+one core over 12 seconds back on Home. Device displays a 250 ms sample
+across the whole machine, so its percentage can differ substantially.
+
+The window captures verified Home, Device and the expanded hardware grid.
+The host omitted both shoulder lift readings in two samples and reported
+conflicting battery charge data. The UI showed unknown motor states and
+withheld the percentage. No physical movement, calibration, or network
+configuration was exercised. This trial used a 4 GB board.
+
 ## Earlier dashboard-only prototype
 
 The quick ARM64 renderer trial used GTK 4.18.6, X11, a private Xvfb display
