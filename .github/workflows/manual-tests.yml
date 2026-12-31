@@ -63,7 +63,7 @@ jobs:
         include:
           - crate: kiosk
             binary: sourccey-gtk4
-            dependencies: libgtk-4-dev xvfb xauth dbus-x11
+            dependencies: libgtk-4-dev librsvg2-common xvfb xauth dbus-x11
           - crate: robot
             binary: sourccey-host
             dependencies: libzmq5
