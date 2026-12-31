@@ -3,7 +3,7 @@
 //! while the publisher continually replaces the one most recent observation.
 mod h264;
 use super::{preview::Preview, preview_policy::NAMES};
-use crate::drivers::cameras::{yuyv::Capture, Frame};
+use crate::drivers::cameras::{events::CameraEvents, yuyv::Capture, Cameras, Frame};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -45,12 +45,29 @@ pub struct NativeCamera {
     address: SocketAddr,
     active: Arc<Demand>,
     latest: watch::Sender<Batch>,
+    source: Option<Arc<CameraEvents>>,
 }
 
 impl NativeCamera {
     /// Only called when LAN observations are enabled. Port conflicts and
     /// runtime startup failures leave ordinary protocol 3 available.
     pub fn bind(address: SocketAddr, profile: &Value) -> io::Result<Self> {
+        Self::listen(address, profile, None)
+    }
+
+    pub fn bind_cameras(
+        address: SocketAddr,
+        profile: &Value,
+        cameras: Arc<Cameras>,
+    ) -> io::Result<Self> {
+        Self::listen(address, profile, Some(Arc::new(CameraEvents::new(cameras))))
+    }
+
+    fn listen(
+        address: SocketAddr,
+        profile: &Value,
+        source: Option<Arc<CameraEvents>>,
+    ) -> io::Result<Self> {
         let binding = ["device", "boot", "revision"]
             .map(|k| profile[k].as_str().unwrap())
             .join(":");
@@ -69,6 +86,7 @@ impl NativeCamera {
         let address = listener.local_addr()?;
         let active = Arc::new(Demand::default());
         let ready = active.clone();
+        let events = source.clone();
         let (latest, mut batches) = watch::channel(Batch::default());
         thread::Builder::new()
             .name("native-camera".into())
@@ -79,7 +97,8 @@ impl NativeCamera {
                         tokio::select! {
                             accepted = listener.accept() => {
                                 let Ok((socket, _)) = accepted else { break };
-                                let _ = serve(socket, &binding, &clock, &ready, &mut batches).await;
+                                let _ = serve(socket, &binding, &clock, &ready, &mut batches,events.as_deref()).await;
+                                if let Some(source)=events.as_ref(){source.clear();}
                                 ready.raw.store(0, Ordering::Release);
                                 ready.mode.store(CLOSED, Ordering::Release);
                             }
@@ -92,6 +111,7 @@ impl NativeCamera {
             address,
             active,
             latest,
+            source,
         })
     }
 
@@ -118,6 +138,23 @@ impl NativeCamera {
         }
         let index = self.active.raw.load(Ordering::Acquire).checked_sub(1)?;
         NAMES.get(usize::from(index)).copied()
+    }
+
+    /// Refresh the short LAN observation lease without copying frames or
+    /// waking the socket for every telemetry publication.
+    pub fn advertise(&self, data: &mut Value) -> bool {
+        if !self.available() {
+            return false;
+        }
+        if let Some(source) = &self.source {
+            source.observed();
+        }
+        data["capabilities"]["native_camera_v1"] = json!(true);
+        let active = self.active();
+        if active {
+            data["native_camera_active"] = json!(true);
+        }
+        active
     }
 
     /// Only call for a writable LAN observation, after publishing any
@@ -286,16 +323,28 @@ impl Header<'_> {
             if raw.is_some_and(|r| r.frame.0 == name) {
                 // Busy raw jobs are dropped, never passed through as JPEG.
                 if let Some(worker) = encoder.as_mut() {
-                    worker.submit(&image, video);
+                    let _ = worker.submit(image, video);
                 }
-            } else if !video
-                || !encoder
-                    .as_mut()
-                    .is_some_and(|e| e.direct.is_none() && e.submit(&image, true))
-            {
+            } else if let Some(worker) = encoder.as_mut().filter(|e| video && e.direct.is_none()) {
+                if let Err(image) = worker.submit(image, true) {
+                    self.frames.push(image);
+                }
+            } else {
                 self.frames.push(image);
             }
         });
+        // The metadata order is also the vectored body order. Preserve
+        // sibling order on ties and never copy payloads to sort them.
+        if self.frames.len() > 1 {
+            let rates = preview.rates();
+            self.frames.sort_by_key(|f| {
+                let i = NAMES
+                    .iter()
+                    .position(|&n| n == f.name)
+                    .expect("scheduled camera");
+                std::cmp::Reverse(rates[i])
+            });
+        }
         now
     }
 
@@ -347,6 +396,7 @@ async fn serve(
     clock: &Clock,
     active: &Demand,
     batches: &mut watch::Receiver<Batch>,
+    source: Option<&CameraEvents>,
 ) -> io::Result<()> {
     socket.set_nodelay(true)?;
     let mut preview = Preview::for_stream(binding.to_owned());
@@ -410,6 +460,13 @@ async fn serve(
                     }
                     let raw = encoder.as_ref().and_then(|e| e.direct).and(direct_index);
                     active.raw.store(raw.map_or(0,|i|i as u8 + 1),Ordering::Release);
+                    if let Some(source)=source {
+                        if mode == LIVE {
+                            source.subscribe(preview.rates(),raw.map(|i| NAMES[i]));
+                        } else {
+                            source.clear();
+                        }
+                    }
                     active.mode.store(mode,Ordering::Release);
                     line.copy_within(end+1..used,0);
                     used -= end+1;
@@ -423,6 +480,7 @@ async fn serve(
                     active.raw.store(0, Ordering::Release);
                     encoder = None;
                     preview.set_video(None);
+                    if let Some(source)=source { source.subscribe(preview.rates(),None); }
                     continue;
                 };
                 let now = clock.now();
@@ -433,15 +491,28 @@ async fn serve(
                 preview.record(now, bytes, clock.now().saturating_sub(now) < 33);
                 header.frames.clear();
             }
-            changed = batches.changed() => {
-                if changed.is_err() { return Ok(()) }
+            changed = async {
+                if let Some(source)=source {
+                    // Dropping the service closes the manual sender even when the
+                    // socket is idle. Do not keep a viewer alive past shutdown.
+                    tokio::select! {
+                        biased;
+                        changed = batches.changed() => changed.is_ok(),
+                        _ = source.changed() => true,
+                    }
+                } else {batches.changed().await.is_ok()}
+            } => {
+                if !changed { return Ok(()) }
                 let Some(start) = live_since else { continue };
                 // Never hold a watch guard during encoding or socket I/O.
-                {
+                if let Some(source)=source {
+                    batch.raw = source.latest(&mut batch.jpeg);
+                } else {
                     let latest = batches.borrow_and_update();
                     batch.jpeg.clone_from(&latest.jpeg);
                     batch.raw.clone_from(&latest.raw);
                 }
+                if batch.jpeg.is_empty() && batch.raw.is_none() { continue; }
                 let now = header.select(&mut preview, clock, &batch, start, encoder.as_mut());
                 batch.jpeg.clear();
                 batch.raw = None;

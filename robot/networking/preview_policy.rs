@@ -20,7 +20,7 @@ pub struct Policy {
     renewed: Option<u64>,
     target: [u8; 5],
     pub(super) video: Option<usize>,
-    tick: Option<u64>,
+    tick: [Option<u64>; 5],
     full: [u64; 5],
     extra: [u64; 5],
     level: u8,
@@ -138,30 +138,25 @@ impl Policy {
         self.attempts = 0;
     }
 
+    #[cfg(test)]
     pub fn select(&mut self, now: u64) -> [Slot; 5] {
-        self.schedule(now, false)
+        self.schedule(now, false, [true; 5])
     }
 
+    #[cfg(test)]
     pub fn select_native(&mut self, now: u64) -> [Slot; 5] {
-        self.schedule(now, true)
+        self.schedule(now, true, [true; 5])
     }
 
-    fn schedule(&mut self, now: u64, native: bool) -> [Slot; 5] {
+    pub(super) fn rates(&self) -> [u8; 5] {
+        self.target
+    }
+
+    pub(super) fn schedule(&mut self, now: u64, native: bool, present: [bool; 5]) -> [Slot; 5] {
         if !self.active(now) {
             *self = Self::default();
             return [Slot::Full; 5];
         }
-        // Accumulate thousandths of a frame so both 15 and 30 Hz publishers
-        // can hit non-divisor rates. A stalled publisher discards old debt.
-        let elapsed = match self.tick.replace(now).and_then(|t| now.checked_sub(t)) {
-            Some(0) => return [Slot::Skip; 5],
-            Some(dt) if dt <= 125 => dt,
-            _ => {
-                self.full = [1000, 800, 600, 400, 200];
-                self.extra = [0; 5];
-                0
-            }
-        };
         let (baseline, ceiling) = match self.level {
             0 => (5, 15),
             1 => (4, 12),
@@ -171,10 +166,25 @@ impl Policy {
             // Only native readers can request a fresh original on demand.
             // Preserve the interleaved stream's baseline for other consumers.
             if native && self.target[i] == 0 {
+                self.tick[i] = None;
                 self.full[i] = 1000;
                 self.extra[i] = 0;
                 return Slot::Skip;
             }
+            // An event from one USB camera must never consume a sibling's
+            // budget. A newly visible feed gets an immediate full image.
+            if !present[i] {
+                return Slot::Skip;
+            }
+            let elapsed = match self.tick[i].replace(now).and_then(|t| now.checked_sub(t)) {
+                Some(0) => return Slot::Skip,
+                Some(dt) if dt <= 125 => dt,
+                _ => {
+                    self.full[i] = if native { 1000 } else { 1000 - i as u64 * 200 };
+                    self.extra[i] = 0;
+                    0
+                }
+            };
             let baseline = if native && self.video == Some(i) {
                 3
             } else if native {
@@ -203,6 +213,33 @@ mod tests {
     use super::*;
     const ID: &str = "dev:boot:v1";
     const LIVE: &[u8] = b"dev:boot:v1 preview front_left:15,wrist_left:3";
+
+    #[test]
+    fn independent_capture_clocks_preserve_sibling_budgets() {
+        let mut p = Policy::default();
+        let mut counts = [0; 5];
+        for tick in 0..300 {
+            let now = tick * 1000 / 30;
+            if tick % 30 == 0 {
+                assert!(p.request(now, ID, LIVE));
+            }
+            for index in [0, 3] {
+                let mut present = [false; 5];
+                present[index] = true;
+                let slots = p.schedule(now, true, present);
+                for i in 0..5 {
+                    if i != index {
+                        assert_eq!(slots[i], Slot::Skip);
+                    }
+                    counts[i] += usize::from(slots[i] != Slot::Skip);
+                }
+            }
+        }
+        // The final camera tick falls at 9966 ms. Simultaneous full
+        // and extra deadlines may leave one extra slot for the next tick.
+        assert_eq!(counts[0], 149);
+        assert_eq!(counts[3], 30);
+    }
 
     #[test]
     fn native_quiet_feeds_keep_originals_and_hidden_feeds_wake_on_demand() {

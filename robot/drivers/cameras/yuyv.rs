@@ -41,13 +41,13 @@ impl ImageBuffer for Rows<'_> {
         }
     }
 }
-pub(crate) fn snapshot(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn snapshot_into(bytes: &[u8], jpeg: &mut Vec<u8>) -> Option<()> {
+    jpeg.clear();
     if bytes.len() != SIZE {
         return None;
     }
-    let mut jpeg = Vec::with_capacity(24 * 1024);
-    Encoder::new(&mut jpeg, 85).encode_image(Rows(bytes)).ok()?;
-    Some(jpeg)
+    jpeg.reserve(24 * 1024);
+    Encoder::new(jpeg, 85).encode_image(Rows(bytes)).ok()
 }
 
 #[cfg(test)]
@@ -56,14 +56,21 @@ mod tests {
     #[test]
     fn bounded_source_and_full_size_snapshot() {
         use zune_jpeg::{zune_core::bytestream::ZCursor, JpegDecoder};
+        let mut jpeg = vec![1];
         for size in [0, SIZE - 1, SIZE + 1] {
             let bytes = vec![0; size];
-            assert!(snapshot(&bytes).is_none());
+            assert!(snapshot_into(&bytes, &mut jpeg).is_none());
+            assert!(jpeg.is_empty());
             assert!(Capture::new("front_left", bytes.into(), Instant::now()).is_none());
         }
         let bytes = [76, 85, 76, 255].repeat(SIZE / 4);
         assert!(Capture::new("unknown", bytes.clone().into(), Instant::now()).is_none());
-        let jpeg = snapshot(&bytes).unwrap();
+        snapshot_into(&bytes, &mut jpeg).unwrap();
+        let storage = jpeg.as_ptr();
+        let first_len = jpeg.len();
+        snapshot_into(&bytes, &mut jpeg).unwrap();
+        assert_eq!(jpeg.as_ptr(), storage);
+        assert_eq!(jpeg.len(), first_len);
         let mut decoder = JpegDecoder::new(ZCursor::new(&jpeg));
         let rgb = decoder.decode().unwrap();
         assert_eq!(decoder.dimensions(), Some((320, 240)));

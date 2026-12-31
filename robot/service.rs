@@ -130,9 +130,9 @@ fn publish(
     let mut preview = socket
         .as_ref()
         .and_then(|_| Preview::new("tcp://*:5558", &profile).ok());
-    let native = socket
-        .as_ref()
-        .and_then(|_| NativeCamera::bind(([0, 0, 0, 0], 5559).into(), &profile).ok());
+    let native = socket.as_ref().and_then(|_| {
+        NativeCamera::bind_cameras(([0, 0, 0, 0], 5559).into(), &profile, cameras.clone()).ok()
+    });
     let mut packet = Vec::new();
     let lan_control = socket.is_some() && flag("SOURCCEY_NATIVE_LAN_CONTROL");
     let mut next_sample = 0;
@@ -243,20 +243,15 @@ fn publish(
         if !sending {
             continue;
         }
-        // Idle native viewers need health only. Allow the capture slots to
-        // return to their low-copy idle cadence unless another reader needs them.
-        // A simultaneous relay reader needs camera JPEGs. Raw pixels go
-        // exclusively to a negotiated local hardware encoder.
-        let (captured, raw) = if !cloud_ready && native.as_ref().is_some_and(NativeCamera::idle) {
-            (Vec::new(), None)
-        } else if let Some(name) = native
-            .as_ref()
-            .filter(|_| !cloud_ready && lan_ready)
-            .and_then(NativeCamera::direct_camera)
-        {
-            cameras.native_frames(name)
+        // The native reader wakes directly on requested UVC captures.
+        // Observations grant a short LAN lease but never enqueue an image.
+        // Keep the relay's packet free of LAN-only capability fields.
+        let routed =
+            !cloud_ready && lan_ready && native.as_ref().is_some_and(|c| c.advertise(&mut data));
+        let captured: Vec<_> = if routed {
+            Vec::new()
         } else {
-            (cameras.captured().collect(), None)
+            cameras.captured().collect()
         };
         let mut borrowed = [("", &[][..]); 5];
         for (slot, ((name, bytes), _)) in borrowed.iter_mut().zip(&captured) {
@@ -296,9 +291,8 @@ fn publish(
             }
             // With a verified camera reader, only JPEGs leave protocol 3.
             // Keep health, motors, grants and sensor telemetry on 5556.
-            let routed = native
-                .as_ref()
-                .is_some_and(|c| c.route_direct(&captured, raw, &mut data));
+            let routed =
+                routed || (cloud_ready && native.as_ref().is_some_and(|c| c.advertise(&mut data)));
             let paced = paced && !routed;
             let selected = preview.as_mut().filter(|_| paced).map(|p| {
                 let frames: Vec<_> = captured.iter().map(|(f, _)| f.clone()).collect();

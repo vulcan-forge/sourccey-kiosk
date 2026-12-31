@@ -7,7 +7,7 @@ pub mod control_channel;
 pub mod native_camera;
 pub mod preview;
 mod preview_jpeg;
-mod preview_policy;
+pub(crate) mod preview_policy;
 
 pub const PROTOCOL_VERSION: u8 = 3;
 pub const DISCOVERY_PORT: u16 = 42111;

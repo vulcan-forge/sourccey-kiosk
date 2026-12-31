@@ -53,7 +53,8 @@ pub struct Preview {
     binding: String,
     policy: Policy,
     encoder: Option<Encoder>,
-    previous: Option<u64>,
+    previous: [Option<u64>; 5],
+    resized: [Option<(Frame, u64, u8)>; 5],
 }
 
 impl Preview {
@@ -74,8 +75,13 @@ impl Preview {
             binding,
             policy: Policy::default(),
             encoder: None,
-            previous: None,
+            previous: [None; 5],
+            resized: Default::default(),
         }
+    }
+
+    pub(super) fn rates(&self) -> [u8; 5] {
+        self.policy.rates()
     }
 
     pub(super) fn set_video(&mut self, index: Option<usize>) -> bool {
@@ -157,25 +163,29 @@ impl Preview {
         &mut self,
         now: u64,
         native: bool,
-        frames: impl Iterator<Item = (&'a Frame, u64)>,
+        frames: impl Iterator<Item = (&'a Frame, u64)> + Clone,
         mut emit: impl FnMut(Frame, u64, bool, bool),
     ) {
-        let select = if native {
-            Policy::select_native
-        } else {
-            Policy::select
-        };
-        let slots = select(&mut self.policy, now);
+        let mut present = [!native; 5];
+        if native {
+            for ((name, _), _) in frames.clone() {
+                if let Some(i) = NAMES.iter().position(|n| n == name) {
+                    present[i] = true;
+                }
+            }
+        }
+        let slots = self.policy.schedule(now, native, present);
         let level = self.policy.level();
-        let dt = self
-            .previous
-            .replace(now)
-            .map_or(33, |t| now.saturating_sub(t).clamp(15, 80));
         let mut next = [Slot::Skip; 5];
         if level > 0 {
-            // Predict just one publication ahead. On a miss the current
-            // original is already encoded and can be sent immediately.
-            next = select(&mut self.policy.clone(), now + dt);
+            // Predict one capture ahead on each feed's own clock. A different
+            // camera waking the socket must not consume this feed's result.
+            for (i, slot) in next.iter_mut().enumerate() {
+                if present[i] {
+                    let dt = self.previous[i].map_or(33, |t| now.saturating_sub(t).clamp(15, 80));
+                    *slot = self.policy.clone().schedule(now + dt, native, present)[i];
+                }
+            }
             if let Some(index) = self.policy.video {
                 next[index] = Slot::Skip;
             }
@@ -184,17 +194,24 @@ impl Preview {
             }
         } else {
             self.encoder = None;
+            self.resized = Default::default();
         }
-        let result = self
-            .encoder
-            .as_ref()
-            .and_then(|e| e.done.try_recv().ok())
-            .filter(|b| b.level == level && Some(b.at) == now.checked_sub(dt));
+        if let Some(batch) = self.encoder.as_ref().and_then(|e| e.done.try_recv().ok()) {
+            for (small, age) in batch.frames {
+                if let Some(i) = NAMES.iter().position(|&n| n == small.0) {
+                    if self.previous[i] == Some(batch.at) && batch.level == level {
+                        self.resized[i] = Some((small, age, level));
+                    }
+                }
+            }
+        }
         let mut pending = Vec::new();
         for (frame @ (name, _), age) in frames {
             let Some(i) = NAMES.iter().position(|n| n == name) else {
                 continue;
             };
+            let elapsed = self.previous[i].replace(now).map(|t| now.saturating_sub(t));
+            let reduced = self.resized[i].take();
             if next[i] == Slot::Extra {
                 pending.push((frame.clone(), age));
             }
@@ -206,13 +223,11 @@ impl Preview {
                 continue;
             }
             if slots[i] == Slot::Extra {
-                if let Some((small, old_age)) = result.as_ref().and_then(|b| {
-                    b.frames
-                        .iter()
-                        .find(|((n, _), a)| n == name && a.saturating_add(dt) < 500)
-                }) {
-                    emit(small.clone(), old_age + dt, true, false);
-                    continue;
+                if let (Some((small, old_age, quality)), Some(dt @ 15..=80)) = (reduced, elapsed) {
+                    if quality == level && old_age.saturating_add(dt) < 500 {
+                        emit(small, old_age + dt, true, false);
+                        continue;
+                    }
                 }
             }
             emit(frame.clone(), age, false, false);
@@ -238,7 +253,8 @@ mod tests {
             binding: "test:boot:r".into(),
             policy: Policy::default(),
             encoder: None,
-            previous: None,
+            previous: [None; 5],
+            resized: Default::default(),
         }
     }
 
@@ -282,6 +298,43 @@ mod tests {
         }
         assert!(reduced > 0 && full >= 2);
         assert_eq!(frames[0].1.len(), 50);
+    }
+
+    #[test]
+    fn sibling_capture_does_not_discard_a_completed_resize() {
+        let mut p = fixture();
+        assert!(p.request(0, b"test:boot:r preview front_left:12,front_right:5"));
+        p.record(1000, 1_100_000, true);
+        let left: Frame = ("front_left", vec![1; 50].into());
+        let right: Frame = ("front_right", vec![1; 50].into());
+        let (work, _rx) = sync_channel(0);
+        let (tx, done) = sync_channel(1);
+        p.encoder = Some(Encoder { work, done });
+        for now in [1000, 1033, 1066, 1099] {
+            p.choose(now, true, std::iter::once((&left, 10)), |_, _, _, _| {});
+        }
+        tx.try_send(Batch {
+            at: 1099,
+            level: 1,
+            frames: vec![(("front_left", vec![2; 10].into()), 10)],
+        })
+        .unwrap();
+        p.choose(
+            1110,
+            true,
+            std::iter::once((&right, 3)),
+            |_, _, reduced, _| assert!(!reduced),
+        );
+        let mut received = None;
+        p.choose(
+            1132,
+            true,
+            std::iter::once((&left, 10)),
+            |frame, age, reduced, _| {
+                received = Some((frame.1.len(), age, reduced));
+            },
+        );
+        assert_eq!(received, Some((10, 43, true)));
     }
 
     #[test]

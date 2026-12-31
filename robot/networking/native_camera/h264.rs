@@ -6,7 +6,10 @@ use crate::drivers::cameras::yuyv;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
-    sync::mpsc::{sync_channel, SyncSender},
+    sync::{
+        mpsc::{sync_channel, SyncSender, TrySendError},
+        Arc,
+    },
     thread,
     time::Duration,
 };
@@ -125,6 +128,32 @@ fn command(encoder: &str, direct: bool) -> Command {
     cmd
 }
 
+// One encoder job can be outstanding. The sender borrows the worker's
+// completed allocation via Arc through the entire vectored socket write.
+// A slow sender keeps its bytes. Never clone an old payload to replace it.
+#[derive(Default)]
+struct Output(Arc<Vec<u8>>);
+
+impl Output {
+    fn writable(&mut self) -> &mut Vec<u8> {
+        if Arc::get_mut(&mut self.0).is_none() {
+            self.0 = Arc::default();
+        }
+        Arc::get_mut(&mut self.0).unwrap()
+    }
+
+    fn packet(&mut self, reader: &mut impl Read, length: usize) -> Option<bool> {
+        let out = self.writable();
+        if out.capacity() < length {
+            // Reserve the next page, bounded by packet_length's 256 KiB limit.
+            out.reserve_exact(length.next_multiple_of(4096) - out.len());
+        }
+        out.resize(length, 0);
+        reader.read_exact(out).ok()?;
+        access_unit(out)
+    }
+}
+
 pub(super) struct Encoder {
     process: Child,
     input: SyncSender<(Image, bool)>,
@@ -170,41 +199,45 @@ impl Encoder {
                 };
                 let mut previous = 0;
                 let mut line = String::with_capacity(128);
+                let mut output = Output::default();
                 while let Ok((mut image, video)) = jobs.recv() {
-                    let pixels = if direct.is_some() {
-                        if direct != Some(image.name) || image.payload.len() != yuyv::SIZE {
+                    let source = image.payload;
+                    if let Some(name) = direct {
+                        if name != image.name || source.len() != yuyv::SIZE {
                             break;
                         }
                         if !video {
-                            let Some(snapshot) = yuyv::snapshot(&image.payload) else {
+                            if yuyv::snapshot_into(&source, output.writable()).is_none() {
                                 break;
-                            };
-                            image.bytes = snapshot.len();
-                            image.payload = snapshot.into();
+                            }
+                            drop(source);
+                            image.bytes = output.0.len();
+                            image.payload = output.0.clone();
                             image.preview = false;
                             if results.blocking_send(image).is_err() {
                                 break;
                             }
                             continue;
                         }
-                        image.payload.as_slice()
-                    } else {
-                        if !video || !decode(&image.payload, &mut rgb) {
+                        // Pass the capture allocation directly to the pipe. The
+                        // driver can reclaim it as soon as write_all completes.
+                        if input.write_all(&source).is_err() {
                             break;
                         }
-                        rgb.as_slice()
-                    };
-                    if input.write_all(pixels).is_err() {
-                        break;
+                        drop(source);
+                    } else {
+                        if !video || !decode(&source, &mut rgb) {
+                            break;
+                        }
+                        drop(source);
+                        if input.write_all(&rgb).is_err() {
+                            break;
+                        }
                     }
                     let Some(length) = packet_length(&mut sizes, &mut line) else {
                         break;
                     };
-                    let mut coded = vec![0; length];
-                    if bytes.read_exact(&mut coded).is_err() {
-                        break;
-                    }
-                    let Some(key) = access_unit(&coded) else {
+                    let Some(key) = output.packet(&mut bytes, length) else {
                         break;
                     };
                     if (!key && previous == 0) || image.captured_ms <= previous {
@@ -214,7 +247,7 @@ impl Encoder {
                     previous = image.captured_ms;
                     image.preview = true;
                     image.bytes = length;
-                    image.payload = coded.into();
+                    image.payload = output.0.clone();
                     if results.blocking_send(image).is_err() {
                         break;
                     }
@@ -224,20 +257,23 @@ impl Encoder {
         Some(encoder)
     }
 
-    pub fn submit(&mut self, image: &Image, video: bool) -> bool {
-        // A host publication can include the same capture multiple times.
-        // Do not let a repeated sample disrupt the decoder reference chain.
-        if image.captured_ms <= self.last_submit
-            || self.deadline.is_some()
-            || self.input.try_send((image.clone(), video)).is_err()
-        {
-            return false;
+    pub fn submit(&mut self, image: Image, video: bool) -> Result<(), Image> {
+        // Transfer ownership instead of retaining another Arc. Return the
+        // original frame intact on backpressure for the JPEG fallback.
+        let stamp = image.captured_ms;
+        if stamp <= self.last_submit || self.deadline.is_some() {
+            return Err(image);
         }
-        self.last_submit = image.captured_ms;
+        if let Err(TrySendError::Full((original, _)) | TrySendError::Disconnected((original, _))) =
+            self.input.try_send((image, video))
+        {
+            return Err(original);
+        }
+        self.last_submit = stamp;
         let now = Instant::now();
         self.direct_until = self.direct.map(|_| now + Duration::from_secs(2));
         self.deadline = Some(now + Duration::from_millis(300));
-        true
+        Ok(())
     }
 
     // Cancellation-safe. Renewals and unrelated JPEGs continue during a job.
@@ -310,6 +346,76 @@ fn access_unit(bytes: &[u8]) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reused_packets_are_exact_and_slow_readers_keep_their_frame() {
+        let mut slot = Output::default();
+        let large = [0, 0, 0, 1, 0x41, 1, 2, 3, 4];
+        let small = [0, 0, 0, 1, 0x41, 8];
+        assert_eq!(slot.packet(&mut large.as_slice(), large.len()), Some(false));
+        let storage = slot.0.as_ptr();
+        let tag = Arc::as_ptr(&slot.0);
+        let combined = [small.as_slice(), large.as_slice()].concat();
+        let mut stream = combined.as_slice();
+        assert_eq!(slot.packet(&mut stream, small.len()), Some(false));
+        assert_eq!(storage, slot.0.as_ptr());
+        assert_eq!(tag, Arc::as_ptr(&slot.0));
+        assert_eq!(slot.0.as_slice(), small);
+        assert_eq!(stream, large);
+        let pending = slot.0.clone();
+        assert_eq!(slot.packet(&mut stream, large.len()), Some(false));
+        assert!(stream.is_empty());
+        assert!(!Arc::ptr_eq(&pending, &slot.0));
+        assert_eq!(pending.as_slice(), small);
+        assert_eq!(slot.0.as_slice(), large);
+        assert!(slot.packet(&mut small.as_slice(), large.len()).is_none());
+        assert_eq!(pending.as_slice(), small);
+    }
+
+    #[test]
+    fn packet_and_snapshot_share_retired_storage_without_exposing_raw_pixels() {
+        let raw = [76, 85, 76, 255].repeat(yuyv::SIZE / 4);
+        let mut slot = Output::default();
+        yuyv::snapshot_into(&raw, slot.writable()).unwrap();
+        let addr = slot.0.as_ptr();
+        let sample = slot.0.clone();
+        assert!(sample.starts_with(&[255, 216]));
+        drop(sample);
+        let delta = [0, 0, 1, 0x41, 2];
+        assert_eq!(slot.packet(&mut delta.as_slice(), delta.len()), Some(false));
+        assert_eq!(slot.0.as_slice(), delta);
+        assert_eq!(slot.0.as_ptr(), addr);
+        yuyv::snapshot_into(&raw, slot.writable()).unwrap();
+        assert_eq!(slot.0.as_ptr(), addr);
+        assert!(slot.0.starts_with(&[255, 216]) && slot.0.ends_with(&[255, 217]));
+    }
+
+    #[test]
+    #[ignore = "repeatable output storage benchmark, no camera or encoder needed"]
+    fn benchmark_packet_reuse() {
+        let mut packet = vec![127u8; 24576];
+        packet[..5].copy_from_slice(&[0, 0, 0, 1, 0x41]);
+        let mut slot = Output::default();
+        let mut same = 0;
+        let start = Instant::now();
+        for tick in 0..2500 {
+            let bytes = &packet[..packet.len() - tick % 1024];
+            let addr = slot.0.as_ptr();
+            let ptr = Arc::as_ptr(&slot.0);
+            assert_eq!(
+                slot.packet(&mut std::hint::black_box(bytes), bytes.len()),
+                Some(false)
+            );
+            let wire = std::hint::black_box(slot.0.clone());
+            assert_eq!(wire.len(), bytes.len());
+            same += usize::from(wire.as_ptr() == addr && ptr == Arc::as_ptr(&wire));
+        }
+        eprintln!(
+            "24 KiB synthetic AVC output, {same}/2500 retained allocations, {:?}",
+            start.elapsed()
+        );
+        assert_eq!(same, 2499);
+    }
+
     #[test]
     fn validate_bounded_encoder_packets() {
         let mut line = String::new();

@@ -27,6 +27,7 @@ const IDLE_PERIOD: Duration = Duration::from_millis(200);
 const READER_GRACE: Duration = Duration::from_secs(1);
 const WARM_FOR: Duration = Duration::from_secs(4);
 
+pub(crate) mod events;
 pub mod yuyv;
 pub type Frame = (&'static str, Arc<Vec<u8>>);
 #[derive(Default)]
@@ -35,6 +36,7 @@ struct Slot {
     retired: Option<Arc<Vec<u8>>>,
     error: Option<String>,
     sequence: u64,
+    listener: Option<events::Listener>,
     reader_until: Option<Instant>,
     // Direct demand is exclusive. Any ordinary reader (cloud, QA, legacy)
     // takes priority and requests camera-produced MJPEG again.
@@ -64,6 +66,7 @@ impl Slot {
             || self.reader_until.is_some_and(|until| now < until)
     }
     fn capture(&mut self, stamp: Instant, payload: &[u8]) {
+        let native = self.preview_demand();
         // Still drain and validate every UVC buffer. A skipped copy must
         // never advance the timestamp or sequence of the retained bytes.
         if !self.streaming(stamp) {
@@ -83,6 +86,9 @@ impl Slot {
             }
         }
         self.store(stamp, payload);
+        if native {
+            self.preview_ready();
+        }
     }
     fn store(&mut self, stamp: Instant, payload: &[u8]) {
         // A reader may hold an older frame across captures. Reuse only
@@ -192,34 +198,6 @@ impl Cameras {
                 let frame = slot.request(now)?;
                 Some(((name, frame), slot.last.as_ref()?.0))
             })
-    }
-    /// Read a single raw source only when selected by the local Kiosk
-    /// configuration and a negotiated native encoder. Other readers always
-    /// take the JPEG-only path. Never put raw bytes in an observation.
-    pub fn native_frames(
-        &self,
-        direct: &'static str,
-    ) -> (Vec<(Frame, Instant)>, Option<yuyv::Capture>) {
-        let now = Instant::now();
-        let mut jpeg = Vec::with_capacity(5);
-        let mut raw = None;
-        for (slot, (name, _)) in self.slots.iter().zip(CAMERAS) {
-            let mut slot = slot.lock().unwrap();
-            if name == direct {
-                slot.direct_until = Some(now + READER_GRACE);
-                if let Some(bytes) = slot.fresh(now) {
-                    let at = slot.last.as_ref().unwrap().0;
-                    if slot.is_yuyv {
-                        raw = yuyv::Capture::new(name, bytes.clone(), at);
-                    } else {
-                        jpeg.push(((name, bytes.clone()), at));
-                    }
-                }
-            } else if let Some(bytes) = slot.request(now) {
-                jpeg.push(((name, bytes), slot.last.as_ref().unwrap().0));
-            }
-        }
-        (jpeg, raw)
     }
     /// Kiosk-only samples don't need the full per-camera wire report.
     pub fn health(&self) -> Value {
@@ -538,39 +516,6 @@ mod v4l2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn direct_capture_stays_private_and_yields_to_jpeg_readers() {
-        let now = Instant::now();
-        let slot = Arc::new(Mutex::new(Slot::default()));
-        let cameras = Cameras {
-            slots: vec![slot.clone()],
-            quit: Arc::default(),
-            workers: vec![],
-        };
-        assert!(!slot.lock().unwrap().wants_yuyv(now));
-        cameras.native_frames("front_left");
-        {
-            let mut guard = slot.lock().unwrap();
-            assert!(guard.wants_yuyv(Instant::now()));
-            assert!(!guard.wants_yuyv(now + Duration::from_secs(2)));
-            guard.is_yuyv = true;
-            guard.capture(now, &vec![60; yuyv::SIZE]);
-        }
-        let (legacy, raw) = cameras.native_frames("front_left");
-        assert!(legacy.is_empty());
-        let raw = raw.unwrap();
-        assert_eq!(raw.at, now);
-        assert_eq!(raw.frame.1.len(), yuyv::SIZE);
-        assert_eq!(cameras.health()["front_left"], true);
-        assert!(cameras.frames().is_empty());
-        assert!(!slot.lock().unwrap().wants_yuyv(Instant::now()));
-        assert!(cameras.native_frames("wrist_left").1.is_none());
-        let mut guard = slot.lock().unwrap();
-        guard.capture(Instant::now(), &vec![23; yuyv::SIZE]);
-        assert_eq!(raw.frame.1[0], 60);
-        guard.failed(io::ErrorKind::NotConnected.into());
-        assert!(guard.fresh(Instant::now()).is_none());
-    }
     #[test]
     fn idle_sampling_resumes_on_read_and_expires() {
         let mut slot = Slot::default();

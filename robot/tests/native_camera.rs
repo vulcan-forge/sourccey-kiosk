@@ -143,6 +143,41 @@ fn native_camera_delivers_sample_and_reverts_on_close() {
 }
 
 #[test]
+fn priority_image_precedes_larger_siblings_and_preserves_payload_order() {
+    let host = server();
+    let mut socket = connect(&host);
+    writeln!(
+        socket,
+        "{BINDING} preview front_left:3,front_right:5,wrist_right:12 1"
+    )
+    .unwrap();
+    assert_eq!(header(&mut socket)["nonce"], 1);
+    wait_for(&host, true, 1);
+    let make = |marker, len| {
+        let mut body = vec![marker; len];
+        body[..2].copy_from_slice(&[255, 216]);
+        body[len - 2..].copy_from_slice(&[255, 217]);
+        std::sync::Arc::new(body)
+    };
+    let at = Instant::now();
+    let frames = [
+        (("front_left", make(1, 128 * 1024)), at),
+        (("front_right", make(2, 16384)), at),
+        (("wrist_right", make(3, 1024)), at),
+    ];
+    assert!(host.publish(&frames));
+    let meta = header(&mut socket);
+    assert_eq!(meta["frames"].as_array().unwrap().len(), 3);
+    for (i, ((name, body), _)) in frames.iter().rev().enumerate() {
+        assert_eq!(meta["frames"][i]["name"], *name);
+        assert_eq!(meta["frames"][i]["bytes"], body.len());
+        let mut got = vec![0; body.len()];
+        socket.read_exact(&mut got).unwrap();
+        assert_eq!(got.as_slice(), body.as_slice());
+    }
+}
+
+#[test]
 fn idle_keeps_clock_without_images_and_resumes_with_fresh_capture() {
     let host = server();
     let mut socket = connect(&host);

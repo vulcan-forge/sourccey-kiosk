@@ -254,9 +254,20 @@ including after resizing. Drivers without a monotonic sample timestamp use
 the host's dequeue time. Neither clock synchronization nor this fallback
 measures physical glass-to-glass latency exactly.
 
-The single camera worker waits for new observations or socket activity.
-Only one batch can be in flight and a newer observation replaces the
-pending batch. A 200 ms write stall, invalid request, socket close or two
+A requested camera wakes the native socket worker directly on capture.
+LAN observations renew a 500 ms presence lease. The worker retains only
+one pending bit per camera and reads the newest shared capture when ready.
+Each feed spends its own rate budget. When multiple images are ready
+together, the highest requested FPS is sent first, with stable ties.
+A socket write already in progress runs to completion.
+
+The encoder shares capture buffers until its input write finishes.
+Only exclusively owned output buffers can be reused. Device capture
+and FFmpeg pipes still involve copies. To check allocation reuse without
+opening hardware, run
+`cargo test --locked --lib benchmark_packet_reuse -- --ignored --nocapture`.
+
+A 200 ms write stall, invalid request, socket close or two
 seconds without a renewal ends the session. The next LAN publication returns
 to ordinary protocol 3. No other robot service must restart.
 
