@@ -11,6 +11,9 @@ use std::{io, sync::Arc};
 pub type TravelFaults = [Option<crate::calibration::TravelFault>; 12];
 
 pub trait Board {
+    fn start_blocker(&self) -> Option<&'static str> {
+        None
+    }
     fn travel_faults(&self) -> TravelFaults {
         [None; 12]
     }
@@ -24,6 +27,7 @@ pub trait Board {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlSnapshot {
+    pub start_blocker: Option<&'static str>,
     ready: [bool; 4],
     owners: [Option<Source>; 4],
     pub enabled: bool,
@@ -94,6 +98,7 @@ impl<B: Board> Controller<B> {
     /// All JSON work for observations belongs to the publisher.
     pub fn snapshot(&self) -> ControlSnapshot {
         ControlSnapshot {
+            start_blocker: self.board.start_blocker(),
             ready: self.board.ready(),
             owners: self.leases.owners(),
             enabled: self.enabled,

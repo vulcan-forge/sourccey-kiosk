@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import types
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "updater")]
@@ -374,6 +375,54 @@ class Publication(ReleaseFixture):
         self.assertFalse(client.assets)
         self.assertEqual(sum("create" in call for call in client.calls), 1)
         self.assertFalse(any("upload" in call or "edit" in call for call in client.calls))
+
+    def test_prepared_rc_matches_exact_asset_ids_and_never_edits(self):
+        tag = "v0.2.0-rc.1"
+        folder = self.public_bundle(tag[1:])
+        draft = {"id": 42, "draft": True, "prerelease": True, "tag_name": tag, "assets": []}
+
+        def read(args):
+            self.assertEqual(args, ["gh", "api", f"repos/{github.REPO}/releases/42"])
+            return subprocess.CompletedProcess(args, 0, json.dumps(draft), "")
+
+        def upload(rid, path):
+            self.assertEqual(rid, 42)
+            asset_id = sorted(folder.iterdir()).index(path) + 1
+            draft["assets"].append({"name": path.name, "id": asset_id})
+            return asset_id
+
+        def stage():
+            return github.stage_prepared(folder, self.key, tag, 42, runner=read, transfer=upload)
+
+        self.assertEqual(stage(), {"state": "draft_verified", "id": 42})
+        self.assertEqual(len(draft["assets"]), 5)
+        with self.assertRaisesRegex(ValueError, "empty draft"):
+            stage()
+        draft.update(draft=False, assets=[])
+        with self.assertRaisesRegex(ValueError, "draft changed"):
+            stage()
+        draft.update(draft=True, tag_name="another-tag")
+        with self.assertRaisesRegex(ValueError, "draft changed"):
+            stage()
+        self.assertFalse(draft["assets"])
+
+    def test_upload_requires_matching_readback(self):
+        path = self.public_bundle() / "update.json"
+        with patch.dict(os.environ, GH_TOKEN="fixture"), patch.object(
+            github.http.client, "HTTPSConnection"
+        ) as connect, patch.object(github.subprocess, "run") as download:
+            response = connect.return_value.getresponse.return_value
+            response.status = 201
+            response.read.return_value = b'{"name":"update.json","state":"uploaded","id":108}'
+            download.side_effect = lambda *a, **kw: kw["stdout"].write(b"wrong bytes")
+            with self.assertRaisesRegex(ValueError, "asset verification"):
+                github.upload_verified(42, path)
+            download.side_effect = lambda *a, **kw: kw["stdout"].write(path.read_bytes())
+            self.assertEqual(github.upload_verified(42, path), 108)
+            self.assertIn("releases/assets/108", download.call_args.args[0][2])
+            response.status = 422
+            with self.assertRaisesRegex(ValueError, "HTTP 422"):
+                github.upload_verified(42, path)
 
     def test_concurrent_staging_verifies_but_never_opens_the_draft(self):
         folder, client = self.public_bundle("0.2.0-rc.1"), GitHub()

@@ -78,7 +78,7 @@ impl Pad {
         card.add_css_class("card");
         card.set_visible(false);
         root.append(&card);
-        card.append(&label("Controls", "rk-title"));
+        card.append(&label("Steering", "rk-title"));
         let blocked = label("", "rk-caption");
         card.append(&blocked);
         let manual = column(10);
@@ -305,8 +305,14 @@ impl Pad {
         if !key.is_empty() && !can_drive(s, &session.epoch, key) {
             self.stop_input();
         }
-        self.card.set_visible(actions(s));
-        let message = if matches!(text(&control(s)["owner"]), "lan" | "cloud") {
+        // Keep the layout stable while starting. Never give the preview input
+        // focus or accept a direction until the host confirms this session.
+        let live = actions(s);
+        self.card
+            .set_visible(live || (valid && s["mode"] == "observe"));
+        let message = if !live {
+            ""
+        } else if matches!(text(&control(s)["owner"]), "lan" | "cloud") {
             "The workstation owns this session. Stop and start actions to switch to touchscreen control."
         } else if drivers(s) {
             "Remote driver active. Wait for release."
@@ -317,6 +323,7 @@ impl Pad {
         };
         notice(&self.blocked, message);
         self.manual.set_visible(message.is_empty());
+        self.manual.set_sensitive(live && message.is_empty());
         for (&(key, _), b) in KEYS.iter().zip(&self.buttons) {
             b.set_sensitive(key.is_empty() || can_drive(s, &session.epoch, key));
         }
@@ -366,7 +373,7 @@ impl Pad {
         if !down {
             self.down.borrow_mut().retain(|k| *k != key);
         }
-        if !self.manual.is_mapped() {
+        if !self.manual.is_mapped() || !self.manual.is_sensitive() {
             return false;
         }
         if key == gdk::Key::Escape {

@@ -2,6 +2,10 @@
 """Create or verify the public GitHub mirror without changing published bytes."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import http.client
+import os
+from urllib.parse import quote
 import hashlib
 import json
 import re
@@ -89,6 +93,66 @@ def ensure_release(tag, *, runner=run, pause=time.sleep):
     return current
 
 
+def upload_verified(release_id, path):
+    # POST only to the fixed uploads host. Do not follow authenticated redirects.
+    client = http.client.HTTPSConnection("uploads.github.com", timeout=120)
+    try:
+        with path.open("rb") as body:
+            client.request(
+                "POST",
+                f"/repos/{REPO}/releases/{release_id}/assets?name={quote(path.name, safe='')}",
+                body,
+                {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                 "User-Agent": "sourccey-kiosk-release",
+                 "Content-Type": "application/octet-stream",
+                 "Content-Length": str(path.stat().st_size)},
+            )
+            response = client.getresponse()
+            if response.status != 201:
+                raise ValueError(f"GitHub upload failed for {path.name}: HTTP {response.status}")
+            asset = json.load(response)
+    finally:
+        client.close()
+    if asset["name"] != path.name or asset["state"] != "uploaded":
+        raise ValueError("Unexpected GitHub upload response.")
+    asset_id = int(asset["id"])
+    # gh handles the authenticated API request and the storage redirect.
+    with tempfile.TemporaryDirectory() as temp:
+        downloaded = Path(temp) / path.name
+        with downloaded.open("wb") as out:
+            subprocess.run(
+                ["gh", "api", f"repos/{REPO}/releases/assets/{asset_id}",
+                 "-H", "Accept: application/octet-stream"],
+                stdout=out, timeout=120, check=True,
+            )
+        if not same_file(path, downloaded):
+            raise ValueError(f"GitHub asset verification failed for {path.name}.")
+    return asset_id
+
+
+def stage_prepared(bundle, key, tag, release_id, *, runner=run, transfer=upload_verified):
+    """Only use a known empty private RC draft. Never replace an existing asset."""
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+", tag):
+        raise ValueError("Expected an RC tag.")
+    names = release.asset_names(release.verify_bundle(bundle, key, tag=tag))
+    def draft():
+        result = checked(runner, ["gh", "api", f"repos/{REPO}/releases/{int(release_id)}"])
+        data = json.loads(result.stdout)
+        if (data["id"] != release_id or data["tag_name"] != tag
+                or not data["draft"] or not data["prerelease"]):
+            raise ValueError("Prepared RC draft changed.")
+        return data["assets"]
+
+    if draft():
+        raise ValueError("Expected an empty draft. Retry through normal publication.")
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        ids = list(pool.map(lambda name: transfer(release_id, bundle / name), names))
+    assets = draft()
+    if len(assets) != len(names) or {a["name"]: a["id"] for a in assets} != dict(zip(names, ids)):
+        raise ValueError("Draft contents changed after verification.")
+    return {"state": "draft_verified", "id": release_id}
+
+
 def mirror(bundle, key, tag, *, runner=run, pause=time.sleep, stage_only=False):
     manifest = release.verify_bundle(bundle, key, tag=tag)
     names = release.asset_names(manifest)
@@ -165,7 +229,7 @@ def mirror(bundle, key, tag, *, runner=run, pause=time.sleep, stage_only=False):
 def prepare_rc(tag, *, runner=run):
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+", tag):
         raise ValueError("Only release candidates can prepare a draft before signing.")
-    ensure_release(tag, runner=runner)
+    return ensure_release(tag, runner=runner)
 
 
 def main():
@@ -175,14 +239,22 @@ def main():
     parser.add_argument("--tag", required=True)
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--prepare-rc", action="store_true")
+    parser.add_argument("--prepared-id", type=int)
     args = parser.parse_args()
     if args.prepare_rc:
         if args.bundle or args.public_key or args.stage_only:
             parser.error("--prepare-rc only accepts --tag")
-        prepare_rc(args.tag)
+        current = prepare_rc(args.tag)
+        if current["draft"] and not current["assets"]:
+            print(current["id"])
         return
     if not args.bundle or not args.public_key:
         parser.error("--bundle and --public-key are required")
+    if args.prepared_id is not None:
+        if not args.stage_only:
+            parser.error("--prepared-id requires --stage-only")
+        print(json.dumps(stage_prepared(args.bundle, args.public_key, args.tag, args.prepared_id)))
+        return
     print(json.dumps(mirror(args.bundle, args.public_key, args.tag,
                             stage_only=args.stage_only), indent=2))
 

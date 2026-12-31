@@ -183,7 +183,10 @@ runs:
     - name: Stop Bookworm builder
       if: always()
       shell: bash
-      run: docker stop --time 0 kiosk-build >/dev/null || true
+      run: |
+        # All docker exec work is complete. Let the ephemeral runner tear
+        # down the --rm container while the tested binary is uploaded.
+        docker stop --time 0 kiosk-build </dev/null >"$RUNNER_TEMP/builder-stop.log" 2>&1 &
     - name: Keep a compact base for the next GTK startup
       if: github.ref == 'refs/heads/main' && inputs.crate == 'kiosk' && inputs.warm == 'true' && steps.seed.outputs.cache-hit != 'true'
       id: save-base

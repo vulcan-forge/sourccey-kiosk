@@ -61,14 +61,18 @@ fn shutdown_on_unix_signals() {
     }
 }
 
+static LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static COMMANDS: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 pub fn reply(input: &Value) -> Result<Value, String> {
     Ok(match input["op"].as_str().unwrap_or_default() {
         "status" => {
             let active = ACTIVE.load(std::sync::atomic::Ordering::SeqCst);
+            let blocker = LOCKED
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .then_some("Motion disabled");
             json!({"protocol":1,"mode":if active{"remote"}else{"observe"},"epoch":"test-only","runtime":{"implementation":"native"},
-                "sample":{"pid":1,"control":{"actions_enabled":active},"cameras":{"front_left":true},"capabilities":{"base_ready":true,
+                "sample":{"pid":1,"control":{"actions_enabled":active,"studio_enabled":false,"start_blocker":blocker},"cameras":{"front_left":true},"capabilities":{"base_ready":true,
                     "connector":{"version":1,"boot":"test","device":"fixture","revision":"rev1","parts":["base"]}}}})
         }
         "remote" | "disarm" => {
@@ -165,7 +169,27 @@ fn touchscreen() {
     navigate("close");
     tap(root, "Robot");
     assert_eq!(shell::route(), "robot");
-    tap(root, "Start Robot");
+    let shown = |name: &str| {
+        find(root, &|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().as_str() == name)
+        })
+    };
+    assert!(shown("Motion disabled").is_some());
+    assert!(shown("Studio access").is_none());
+    assert!(!shown("Steering locked").unwrap().is_sensitive());
+    assert!(!shown("↑ Forward").unwrap().is_sensitive());
+    assert!(!robot::key(gdk::Key::w, true));
+    LOCKED.store(false, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..40 {
+        settle();
+        if shown("Start steering").is_some_and(|l| l.is_sensitive()) {
+            break;
+        }
+    }
+    tap(root, "Start steering");
+    assert!(COMMANDS.lock().unwrap().is_empty());
+    assert!(shown("↑ Forward").unwrap().is_sensitive());
     assert!(ACTIVE.load(std::sync::atomic::Ordering::SeqCst));
     assert!(robot::key(gdk::Key::w, true));
     settle();

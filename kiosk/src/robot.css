@@ -36,6 +36,8 @@
 .rk-consent { padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.04); }
 .rk-consent check { min-width: 24px; min-height: 24px; }
 
+.robot-page .rk-pad button:disabled { background: #151f2b; border-color: #243142; color: #8694a5; }
+.robot-page button.rk-start:disabled { background: #23303f; border-color: #334155; color: #a4b1c1; }
 .rk-controls { border-radius: 12px; padding: 20px; }
 .rk-controls button.rk-disclosure { background: #161f2b; border: 1px solid rgba(255,255,255,0.07); padding: 0 14px; }
 .rk-controls button.rk-start, .rk-controls button.rk-stop { min-height: 54px; }

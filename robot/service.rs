@@ -233,6 +233,7 @@ fn publish(
                 "control":data["control"],"capabilities":data["capabilities"],"cameras":map,"motors":data["motors"],
                 "events":audio.as_ref().map_or_else(||json!({}),Audio::status),"imu":data["imu"]["healthy"],"lidar":data["lidar"]["healthy"],
                 "battery":(data["battery"]["healthy"]==true).then_some(&data["battery"])});
+            report["control"]["start_blocker"] = json!(snapshot.status.start_blocker);
             report["control"]["studio_enabled"] = json!(lan_control);
             report["control"]["request_id"] = json!(snapshot.status.request_id());
             if sample.submit(report) {

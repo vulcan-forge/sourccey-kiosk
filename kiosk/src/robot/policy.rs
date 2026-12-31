@@ -109,6 +109,7 @@ pub(super) fn studio_state(s: &Value, key: &str) -> &'static str {
 
 pub(super) fn can_start(s: &Value) -> bool {
     current(s)
+        && control(s)["start_blocker"].is_null()
         && s["stopping"] != true
         && !running(s)
         && parts(s).is_some()
@@ -253,6 +254,16 @@ mod tests {
             "maintenance_available":true,"maintenance_handoff":true,"untorque_available":true,
             "qa_sections":["wheels","calibration","lidar"]})
     }
+    #[test]
+    fn start_requires_host_clearance_even_with_a_valid_connector() {
+        let mut s = host();
+        s["sample"]["control"]["start_blocker"] = json!("Observation only");
+        assert!(!can_start(&s));
+        assert!(arm(&s, &[]).is_none());
+        s["sample"]["control"]["start_blocker"] = Value::Null;
+        assert!(arm(&s, &[]).is_some());
+    }
+
     #[test]
     fn grants_are_explicit_and_profile_scoped() {
         let mut s = host();

@@ -94,18 +94,41 @@ impl Hardware {
         }
     }
 }
-impl Board for Hardware {
-    fn arm(&mut self) -> io::Result<()> {
-        let chip = self
-            .chip
-            .ok_or_else(|| io::Error::other("Observation-only configuration"))?;
-        if self
+// Report the same latched startup checks to the touchscreen before a tap.
+fn startup_check(chip: Option<i32>, arms_ready: bool) -> Result<i32, &'static str> {
+    match (chip, arms_ready) {
+        (None, false) => {
+            Err("Observation only. Motion is disabled and arm checks failed at startup.")
+        }
+        (None, true) => Err("Observation only. Motion is disabled on this robot."),
+        (Some(_), false) => Err("Arm checks failed at startup. Check connections and calibration."),
+        (Some(chip), true) => Ok(chip),
+    }
+}
+
+#[test]
+fn steering_requires_configuration_and_both_calibrated_arms() {
+    assert!(startup_check(None, false).is_err());
+    assert!(startup_check(None, true).is_err());
+    assert!(startup_check(Some(0), false).is_err());
+    assert_eq!(startup_check(Some(0), true), Ok(0));
+}
+
+impl Hardware {
+    fn drive_chip(&self) -> Result<i32, &'static str> {
+        let arms_ready = self
             .buses
             .iter()
-            .any(|bus| !bus.as_ref().is_some_and(|b| b.valid_at_startup))
-        {
-            return Err(io::Error::other("Both calibrated arms are required"));
-        }
+            .all(|bus| bus.as_ref().is_some_and(|b| b.valid_at_startup));
+        startup_check(self.chip, arms_ready)
+    }
+}
+impl Board for Hardware {
+    fn start_blocker(&self) -> Option<&'static str> {
+        self.drive_chip().err()
+    }
+    fn arm(&mut self) -> io::Result<()> {
+        let chip = self.drive_chip().map_err(io::Error::other)?;
         self.base = Some(Base::open(chip, false)?);
         for bus in self.buses.iter_mut().flatten() {
             if !bus.enabled {

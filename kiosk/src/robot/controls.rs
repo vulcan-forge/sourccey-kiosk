@@ -19,7 +19,8 @@ pub(super) struct Controls {
     error: Label,
     studio: Panel,
     chooser: Panel,
-    disabled: Label,
+    studio_toggle: Button,
+    limits: Label,
     grants: Vec<gtk::CheckButton>,
     summary: Label,
     check: Label,
@@ -38,7 +39,7 @@ impl Controls {
         update.set_sensitive(false);
         update.set_hexpand(true);
         let start = row(10);
-        let start_text = Label::new(Some("Start Robot"));
+        let start_text = Label::new(Some("Start steering"));
         start.append(&glyph("play", 20, "#ffffff"));
         start.append(&start_text);
         let stop = row(10);
@@ -82,13 +83,22 @@ impl Controls {
             card.append(l);
         }
 
+        let limits = label("", "rk-warn");
+        limits.set_visible(false);
+        card.append(&limits);
+
+        let status = Rc::new(RefCell::new(Status::default()));
+        let pad = Pad::new(root, status.clone());
+        let details = column(8);
+        details.add_css_class("card");
+        details.add_css_class("rk-controls");
+        root.append(&details);
         let studio = column(6);
-        studio.set_visible(false);
-        studio.append(&label("Studio access", "rk-bold"));
+        let studio_toggle = disclosure("Studio access", &studio);
+        studio_toggle.set_visible(false);
+        details.append(&studio_toggle);
         let chooser = column(4);
         chooser.append(&label("Allow Studio control on next start", "rk-small"));
-        let disabled = label("Studio control is disabled on this host.", "rk-warn");
-        chooser.append(&disabled);
         let checks = row(12);
         let grants = PARTS
             .iter()
@@ -102,10 +112,8 @@ impl Controls {
         studio.append(&chooser);
         let summary = label("", "rk-caption");
         studio.append(&summary);
-        card.append(&studio);
-        logs(&card);
-        let status = Rc::new(RefCell::new(Status::default()));
-        let pad = Pad::new(root, status.clone());
+        details.append(&studio);
+        logs(&details);
         let c = Rc::new(Self {
             status,
             busy: Cell::new(false),
@@ -120,12 +128,21 @@ impl Controls {
             error,
             studio,
             chooser,
-            disabled,
+            studio_toggle,
+            limits,
             grants,
             summary,
             check,
             incomplete: Cell::new(false),
             pad,
+        });
+        let weak = Rc::downgrade(&c);
+        c.studio.connect_visible_notify(move |panel| {
+            if !panel.get_visible() {
+                if let Some(c) = weak.upgrade() {
+                    c.clear_parts();
+                }
+            }
         });
         let weak = Rc::downgrade(&c);
         c.update.connect_clicked(move |_| {
@@ -309,18 +326,23 @@ impl Controls {
         let remote = s["mode"] == "remote";
         self.start.set_visible(!remote);
         self.stop.set_visible(remote);
+        let locked = !control(s)["start_blocker"].is_null() && !remote;
         self.start_text.set_text(if s["mode"] == "disarming" {
             "Stopping Robot…"
+        } else if locked {
+            "Steering locked"
+        } else if self.busy.get() || matches!(self.target.get(), Some((true, _))) {
+            "Starting…"
         } else {
-            "Start Robot"
+            "Start steering"
         });
-        style(&self.update, "rk-start", !remote);
+        style(&self.update, "rk-start", !remote && !locked);
         style(&self.update, "rk-stop", remote);
         self.update.set_sensitive(self.allowed(s));
         notice(
             &self.progress,
             match self.target.get() {
-                Some((true, _)) => "Starting…",
+                Some((true, _)) if remote => "Waiting for steering controls…",
                 Some((false, _)) => "Stopping…",
                 _ => "",
             },
@@ -329,6 +351,10 @@ impl Controls {
             &self.message,
             if s.is_null() {
                 "Robot service unavailable."
+            } else if locked && text(&s["message"]).is_empty() {
+                text(&control(s)["start_blocker"])
+            } else if parts(s).is_none() {
+                "Unsupported robot profile."
             } else {
                 text(&s["message"])
             },
@@ -341,17 +367,33 @@ impl Controls {
                         .iter()
                         .any(|side| cap["arms"][*side]["ready"] == false),
         );
-        self.studio.set_visible(cap.is_object());
+        let faults = s["sample"]["motors"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, motor)| motor["outside_travel"].is_object())
+            .map(|(name, _)| name.replace('_', " "))
+            .collect::<Vec<_>>();
+        notice(
+            &self.limits,
+            &if faults.is_empty() {
+                String::new()
+            } else {
+                format!("Outside calibrated range · {}", faults.join(", "))
+            },
+        );
         let list = parts(s);
-        self.chooser.set_visible(
-            list.is_some() && cap.get("connector").is_some() && s["mode"] == "observe",
-        );
-        let off = control(s)["studio_enabled"] == false;
-        self.chooser.set_sensitive(
-            bridge::interactive() && !self.busy.get() && self.target.get().is_none() && !off,
-        );
-        self.disabled.set_visible(off);
-        if let Some(list) = list {
+        let studio = control(s)["studio_enabled"] == true
+            && list.is_some()
+            && cap.get("connector").is_some();
+        self.studio_toggle.set_visible(studio);
+        if !studio {
+            self.studio.set_visible(false);
+        }
+        self.chooser.set_visible(s["mode"] == "observe");
+        self.chooser.set_sensitive(self.allowed(s) && !remote);
+        self.summary.set_visible(remote);
+        if let Some(list) = list.filter(|_| studio) {
             let summary = PARTS
                 .iter()
                 .zip(&self.grants)
@@ -362,9 +404,7 @@ impl Controls {
                 })
                 .collect::<Vec<_>>()
                 .join("  /  ");
-            notice(&self.summary, &summary);
-        } else {
-            notice(&self.summary, "Unsupported robot profile");
+            self.summary.set_text(&summary);
         }
         self.pad.render(s);
     }
@@ -373,14 +413,13 @@ impl Controls {
 fn logs(card: &Panel) {
     let panel = column(8);
     let open = disclosure("Logs", &panel);
-    card.append(&gtk::Separator::new(Orientation::Horizontal));
     card.append(&open);
     card.append(&panel);
     let clear = Button::with_label("Clear logs");
     clear.set_halign(gtk::Align::End);
     clear.set_sensitive(false);
     panel.append(&clear);
-    let tail = label("Start Robot for logs", "rk-log");
+    let tail = label("No logs yet", "rk-log");
     tail.set_selectable(true);
     tail.set_valign(gtk::Align::Start);
     let scroll = gtk::ScrolledWindow::builder()
@@ -419,7 +458,7 @@ fn logs(card: &Panel) {
         clear.set_sensitive(!visible.is_empty());
         let next = if visible.is_empty() {
             if marker.is_empty() {
-                "Start Robot for logs".to_owned()
+                "No logs yet".to_owned()
             } else {
                 "No new logs".to_owned()
             }
