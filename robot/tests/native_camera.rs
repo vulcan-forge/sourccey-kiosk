@@ -219,7 +219,10 @@ fn invalid_identity_request_and_nonce_never_divert() {
         format!("{BINDING} preview - {}", "1".repeat(416)),
     ] {
         let mut socket = connect(&host);
-        writeln!(socket, "{line}").unwrap();
+        // The server may reject an oversized line before the newline.
+        // Avoid racing its reset with a second write for the terminator.
+        let request = format!("{line}\n");
+        socket.write_all(request.as_bytes()).unwrap();
         let read = socket.read(&mut [0]);
         assert!(
             matches!(read, Ok(0))
