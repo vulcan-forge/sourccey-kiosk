@@ -64,11 +64,22 @@ impl Preview {
             .join(":");
         Ok(Self {
             socket: Some(Socket::preview(address)?),
+            ..Self::for_stream(binding)
+        })
+    }
+
+    pub(super) fn for_stream(binding: String) -> Self {
+        Self {
+            socket: None,
             binding,
             policy: Policy::default(),
             encoder: None,
             previous: None,
-        })
+        }
+    }
+
+    pub(super) fn request(&mut self, now: u64, request: &[u8]) -> bool {
+        self.policy.request(now, &self.binding, request)
     }
 
     /// One nonblocking read per observation. Failure disables only this option.
@@ -107,6 +118,42 @@ impl Preview {
     /// Called only for the active LAN packet. Preserve full camera health on
     /// partial packets, and tag each resized JPEG with its own original age.
     pub fn select(&mut self, now: u64, frames: &[Frame], data: &mut Value) -> Vec<Frame> {
+        let mut chosen = Vec::with_capacity(5);
+        let mut video = json!({});
+        for (name, status) in data["cameras"].as_object().into_iter().flatten() {
+            video[name] = json!({"healthy":status["healthy"] == true});
+        }
+        self.choose(
+            now,
+            frames.iter().map(|frame| {
+                let age = (data["cameras"][frame.0]["age_s"]
+                    .as_f64()
+                    .unwrap_or_default()
+                    * 1000.) as u64;
+                (frame, age)
+            }),
+            |frame, age, reduced| {
+                let name = frame.0;
+                video[name] = json!({"healthy":true,"age_ms":age});
+                if reduced {
+                    video[name]["preview"] = json!(true);
+                }
+                chosen.push(frame);
+            },
+        );
+        data["video"] = video;
+        data["preview_level"] = json!(self.policy.level());
+        chosen
+    }
+
+    /// Shared scheduler for interleaved protocol 3 and the native camera link.
+    /// A resized image retains its original sample age, including encode time.
+    pub(super) fn choose<'a>(
+        &mut self,
+        now: u64,
+        frames: impl Iterator<Item = (&'a Frame, u64)>,
+        mut emit: impl FnMut(Frame, u64, bool),
+    ) {
         let slots = self.policy.select(now);
         let level = self.policy.level();
         let dt = self
@@ -130,16 +177,10 @@ impl Preview {
             .and_then(|e| e.done.try_recv().ok())
             .filter(|b| b.level == level && Some(b.at) == now.checked_sub(dt));
         let mut pending = Vec::new();
-        let mut chosen = Vec::with_capacity(5);
-        let mut video = json!({});
-        for (name, status) in data["cameras"].as_object().into_iter().flatten() {
-            video[name] = json!({"healthy":status["healthy"] == true});
-        }
-        for frame @ (name, _) in frames {
+        for (frame @ (name, _), age) in frames {
             let Some(i) = NAMES.iter().position(|n| n == name) else {
                 continue;
             };
-            let age = (data["cameras"][*name]["age_s"].as_f64().unwrap_or_default() * 1000.) as u64;
             if next[i] == Slot::Extra {
                 pending.push((frame.clone(), age));
             }
@@ -152,13 +193,11 @@ impl Preview {
                         .iter()
                         .find(|((n, _), a)| n == name && a.saturating_add(dt) < 500)
                 }) {
-                    chosen.push(small.clone());
-                    video[*name] = json!({"healthy":true, "age_ms":old_age + dt, "preview":true});
+                    emit(small.clone(), old_age + dt, true);
                     continue;
                 }
             }
-            video[*name] = json!({"healthy":true,"age_ms":age});
-            chosen.push(frame.clone());
+            emit(frame.clone(), age, false);
         }
         if let Some(worker) = self.encoder.as_ref().filter(|_| !pending.is_empty()) {
             let _ = worker.work.try_send(Batch {
@@ -167,9 +206,6 @@ impl Preview {
                 frames: pending,
             });
         }
-        data["video"] = video;
-        data["preview_level"] = json!(level);
-        chosen
     }
 }
 

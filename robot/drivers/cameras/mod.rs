@@ -121,14 +121,20 @@ impl Cameras {
         result
     }
     pub fn frames(&self) -> Vec<Frame> {
+        self.captured().map(|(frame, _)| frame).collect()
+    }
+    /// Read the exact capture time and JPEG under one slot lock. A status
+    /// sample taken before the frame lookup may refer to a different capture.
+    pub fn captured(&self) -> impl Iterator<Item = (Frame, Instant)> + '_ {
         let now = Instant::now();
         self.slots
             .iter()
             .zip(CAMERAS)
-            .filter_map(|(slot, (name, _))| {
-                slot.lock().unwrap().request(now).map(|frame| (name, frame))
+            .filter_map(move |(slot, (name, _))| {
+                let mut slot = slot.lock().unwrap();
+                let frame = slot.request(now)?;
+                Some(((name, frame), slot.last.as_ref()?.0))
             })
-            .collect()
     }
     /// Kiosk-only samples don't need the full per-camera wire report.
     pub fn health(&self) -> Value {
@@ -477,6 +483,16 @@ mod tests {
         assert_eq!(&**cameras.frames()[0].1, &[3]);
         slot.lock().unwrap().capture(now, &[4]);
         assert_eq!(&**cameras.frames()[0].1, &[4]);
+        let ((_, bytes), at) = cameras.captured().next().unwrap();
+        slot.lock()
+            .unwrap()
+            .capture(now + Duration::from_millis(30), &[5]);
+        assert_eq!(at, now);
+        assert_eq!(bytes.as_slice(), &[4]);
+        assert_eq!(
+            cameras.captured().next().unwrap().1,
+            now + Duration::from_millis(30)
+        );
     }
     #[test]
     fn malformed_frames_and_padding() {

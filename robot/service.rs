@@ -10,7 +10,10 @@ use sourccey_host::{
     },
     drivers::{audio::Audio, cameras::Cameras},
     lan::Socket,
-    networking::{connector::Connector, encode_with_lidar, preview::Preview, MAX_COMMAND_BYTES},
+    networking::{
+        connector::Connector, encode_with_lidar, native_camera::NativeCamera, preview::Preview,
+        MAX_COMMAND_BYTES,
+    },
     safety::Source,
     telemetry::Sensors,
 };
@@ -124,6 +127,9 @@ fn publish(
     let mut preview = socket
         .as_ref()
         .and_then(|_| Preview::new("tcp://*:5558", &profile).ok());
+    let native = socket
+        .as_ref()
+        .and_then(|_| NativeCamera::bind(([0, 0, 0, 0], 5559).into(), &profile).ok());
     let mut packet = Vec::new();
     let lan_control = socket.is_some() && flag("SOURCCEY_NATIVE_LAN_CONTROL");
     let mut next_sample = 0;
@@ -233,12 +239,18 @@ fn publish(
         if !sending {
             continue;
         }
-        let frames = cameras.frames();
+        // Idle native viewers need health only. Allow the capture slots to
+        // return to their low-copy idle cadence unless another reader needs them.
+        let captured: Vec<_> = if !cloud_ready && native.as_ref().is_some_and(NativeCamera::idle) {
+            Vec::new()
+        } else {
+            cameras.captured().collect()
+        };
         let mut borrowed = [("", &[][..]); 5];
-        for (slot, (name, bytes)) in borrowed.iter_mut().zip(&frames) {
+        for (slot, ((name, bytes), _)) in borrowed.iter_mut().zip(&captured) {
             *slot = (*name, bytes.as_slice());
         }
-        let borrowed = &borrowed[..frames.len().min(borrowed.len())];
+        let borrowed = &borrowed[..captured.len().min(borrowed.len())];
         // An observation-only LAN must never inherit another transport's grant.
         let redact = lan_ready && !lan_control && data["control"]["actions_enabled"] == true;
         // When the cloud also needs a packet, serialize originals before
@@ -267,12 +279,20 @@ fn publish(
             if preview.as_ref().is_some_and(Preview::available) {
                 data["capabilities"]["preview_v1"] = json!(true);
             }
-            let selected = preview
-                .as_mut()
-                .filter(|_| paced)
-                .map(|p| p.select(now, &frames, &mut data));
+            // With a verified camera reader, only JPEGs leave protocol 3.
+            // Keep health, motors, grants and sensor telemetry on 5556.
+            let routed = native
+                .as_ref()
+                .is_some_and(|c| c.route(&captured, &mut data));
+            let paced = paced && !routed;
+            let selected = preview.as_mut().filter(|_| paced).map(|p| {
+                let frames: Vec<_> = captured.iter().map(|(f, _)| f.clone()).collect();
+                p.select(now, &frames, &mut data)
+            });
             let mut partial = [("", &[][..]); 5];
-            let lan_frames = if let Some(items) = &selected {
+            let lan_frames = if routed {
+                &borrowed[..0]
+            } else if let Some(items) = &selected {
                 for (slot, (name, bytes)) in partial.iter_mut().zip(items) {
                     *slot = (*name, bytes.as_slice());
                 }
@@ -295,10 +315,10 @@ fn publish(
                 data.as_object_mut().unwrap().remove("video");
                 data.as_object_mut().unwrap().remove("preview_level");
             }
-            data["capabilities"]
-                .as_object_mut()
-                .unwrap()
-                .remove("preview_v1");
+            let caps = data["capabilities"].as_object_mut().unwrap();
+            caps.remove("preview_v1");
+            caps.remove("native_camera_v1");
+            data.as_object_mut().unwrap().remove("native_camera_active");
             if redact {
                 data["control"]["actions_enabled"] = json!(true);
                 data["capabilities"]["motion_commands"] = json!(true);

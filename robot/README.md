@@ -185,9 +185,55 @@ still incomplete. See the repository's `docs/robot-runtime.md` for migration.
 
 ## Universal Robot Connector camera previews
 
+### Native Rust camera stream
+
+With LAN observations enabled, the host attempts to open a dedicated TCP
+listener on 5559. Only a successful bind advertises
+`telemetry.capabilities.native_camera_v1`. Use one Studio viewer on a trusted
+LAN. The profile identifies the current device and boot. It does not
+authenticate clients. Keep this port private like 5555 and 5556.
+
+The Studio camera client sends a newline-terminated ASCII request of at most
+448 bytes including the newline. It supplies its verified connector binding,
+the same camera rates as below and a strictly increasing positive u64 nonce.
+
+    device:boot:revision preview front_left:12,wrist_left:3 1
+    device:boot:revision preview - 2
+
+Each renewal gets an immediate clock reply with an empty frame list. A dash
+pauses all native JPEG delivery, including the baseline, until new demand.
+Camera health, sensor data and available motor state continue on 5556. While
+the client is active, LAN telemetry includes `native_camera_active: true` and
+protocol 3 omits JPEGs. The relay keeps original images. The camera socket
+cannot accept control commands. The 5558 rate channel has no effect on 5559.
+
+Replies start with a big-endian u32 JSON header length (up to 4096), then
+UTF-8 JSON and the concatenated JPEGs in header order. The header contains
+`binding`, `nonce`, `receivedMs`, `sentMs` and `frames`. Up to five frames
+each give `name`, `bytes` (maximum 1 MiB), `capturedMs` and `preview`. A true
+preview flag identifies a reduced image. All timestamps use the same
+host monotonic clock. Capture time comes from the retained V4L2 sample,
+including after resizing. Drivers without a monotonic sample timestamp use
+the host's dequeue time. Neither clock synchronization nor this fallback
+measures physical glass-to-glass latency exactly.
+
+The single camera worker waits for new observations or socket activity.
+Only one batch can be in flight and a newer observation replaces the
+pending batch. A 200 ms write stall, invalid request, socket close or two
+seconds without a renewal ends the session. The next LAN publication returns
+to ordinary protocol 3. No other robot service must restart.
+
+Run `cargo test --locked --test native_camera` for loopback tests. The optional
+`cargo test --locked --test native_camera camera_fixture -- --ignored --nocapture`
+prints a random loopback address and accepts the synthetic binding
+`test-01:test-boot:sourccey-v1-p3-mirrored` for a Studio integration run.
+No hardware is opened.
+
+### Protocol 3 fallback
+
 When LAN observations are enabled, the native Kiosk host attempts to bind a
-separate ZeroMQ PULL socket on TCP 5558. A bind failure preserves the full
-observation stream. Only a successful bind advertises
+separate ZeroMQ PULL socket on TCP 5558. If neither camera socket is
+available the host preserves the full observation stream. Only a successful bind advertises
 `telemetry.capabilities.preview_v1` on the LAN. Use a trusted LAN with
 one Studio viewer. The profile identifies the device and boot but does not
 authenticate clients. The LAN observation stream is shared.
@@ -200,8 +246,7 @@ built-in camera. Wrong bindings, duplicate names, malformed and oversized
 requests are ignored. After two seconds without renewal, full observations
 resume. Preview demand never grants control or extends a motion lease.
 
-During a preview, each LAN observation still carries available motor state
-and camera health. The host interleaves camera JPEGs, staggering 5 full
+Both active preview paths use the same scheduler. The host staggers 5 full
 images per second per camera. Above 8 Mbit/s or after repeated blocked sends,
 that target drops to 4. Supplemental previews are capped at 12 total FPS per
 camera with 240 x 180 JPEG quality 32, then 8 with 160 x 120 quality 24.

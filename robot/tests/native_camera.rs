@@ -1,0 +1,229 @@
+//! Synthetic camera fixtures only. No hardware, action or control sockets.
+use sourccey_host::{
+    drivers::cameras::Frame,
+    networking::{connector::Connector, native_camera::NativeCamera},
+};
+use std::{
+    io::{Read, Write},
+    net::TcpStream,
+    thread,
+    time::{Duration, Instant},
+};
+
+const BINDING: &str = "test-01:test-boot:sourccey-v1-p3-mirrored";
+
+fn server() -> NativeCamera {
+    let connector = Connector::new("test-01", "test-boot").unwrap();
+    NativeCamera::bind("127.0.0.1:0".parse().unwrap(), connector.profile()).unwrap()
+}
+
+fn wait_for(host: &NativeCamera, active: bool, seconds: u64) {
+    let start = Instant::now();
+    while host.active() != active {
+        assert!(start.elapsed() < Duration::from_secs(seconds));
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn jpeg(v: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, 80)
+        .encode(
+            &vec![v; 320 * 240 * 3],
+            320,
+            240,
+            jpeg_encoder::ColorType::Rgb,
+        )
+        .unwrap();
+    out
+}
+
+#[test]
+#[ignore = "Studio integration fixture on a random loopback port"]
+fn camera_fixture() {
+    let host = server();
+    let camera_names = [
+        "front_left",
+        "front_bottom",
+        "front_right",
+        "wrist_left",
+        "wrist_right",
+    ];
+    let frames: Vec<Vec<Frame>> = [40, 210]
+        .into_iter()
+        .map(|v| {
+            let bytes = std::sync::Arc::new(jpeg(v));
+            camera_names.map(|name| (name, bytes.clone())).to_vec()
+        })
+        .collect();
+    println!("CAMERA_ADDR={}", host.address());
+    std::io::stdout().flush().unwrap();
+    wait_for(&host, true, 8);
+    let start = Instant::now();
+    while host.active() && start.elapsed() < Duration::from_secs(10) {
+        let at = Instant::now();
+        let index = (start.elapsed().as_millis() / 200) as usize % 2;
+        host.publish(
+            &frames[index]
+                .iter()
+                .map(|f| (f.clone(), at))
+                .collect::<Vec<_>>(),
+        );
+        thread::sleep(Duration::from_millis(33));
+    }
+}
+
+fn connect(host: &NativeCamera) -> TcpStream {
+    let socket = TcpStream::connect(host.address()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    socket
+}
+
+fn header(socket: &mut TcpStream) -> serde_json::Value {
+    let mut size = [0; 4];
+    socket.read_exact(&mut size).unwrap();
+    let len = u32::from_be_bytes(size) as usize;
+    assert!(len <= 4096);
+    let mut header = vec![0; len];
+    socket.read_exact(&mut header).unwrap();
+    serde_json::from_slice(&header).unwrap()
+}
+
+#[test]
+fn native_camera_delivers_sample_and_reverts_on_close() {
+    let host = server();
+    let mut socket = connect(&host);
+    assert!(!host.active());
+    let mut status =
+        serde_json::json!({"capabilities":{},"cameras":{"front_left":{"healthy":true}}});
+    assert!(!host.route(&[], &mut status));
+    assert_eq!(status["capabilities"]["native_camera_v1"], true);
+    assert!(status["native_camera_active"].is_null());
+    write!(socket, "{BINDING} preview front_").unwrap();
+    writeln!(socket, "left:15 42").unwrap();
+    let ping = header(&mut socket);
+    assert_eq!(ping["nonce"], 42);
+    assert_eq!(ping["binding"], BINDING);
+    assert_eq!(ping["frames"], serde_json::json!([]));
+    wait_for(&host, true, 1);
+    let expected = jpeg(127);
+    let at = Instant::now();
+    thread::sleep(Duration::from_millis(12));
+    assert!(host.route(
+        &[(("front_left", expected.clone().into()), at)],
+        &mut status
+    ));
+    assert_eq!(status["native_camera_active"], true);
+    assert_eq!(status["cameras"]["front_left"]["healthy"], true);
+    let frame = header(&mut socket);
+    assert_eq!(frame["nonce"], 42);
+    assert_eq!(frame["frames"][0]["bytes"], expected.len());
+    assert_eq!(frame["frames"][0]["preview"], false);
+    assert!(
+        frame["sentMs"].as_u64().unwrap()
+            >= frame["frames"][0]["capturedMs"].as_u64().unwrap() + 10
+    );
+    let mut got = vec![0; expected.len()];
+    socket.read_exact(&mut got).unwrap();
+    assert_eq!(got, expected);
+    writeln!(socket, "{BINDING} preview - 43").unwrap();
+    assert_eq!(header(&mut socket)["nonce"], 43);
+    drop(socket);
+    wait_for(&host, false, 1);
+    assert!(!host.publish(&[]));
+}
+
+#[test]
+fn idle_keeps_clock_without_images_and_resumes_with_fresh_capture() {
+    let host = server();
+    let mut socket = connect(&host);
+    writeln!(socket, "{BINDING} preview - 1").unwrap();
+    assert_eq!(header(&mut socket)["nonce"], 1);
+    wait_for(&host, true, 1);
+    assert!(host.idle());
+    let old = (("front_left", jpeg(30).into()), Instant::now());
+    for _ in 0..5 {
+        assert!(host.publish(std::slice::from_ref(&old)));
+        thread::sleep(Duration::from_millis(10));
+    }
+    writeln!(socket, "{BINDING} preview front_left:15 2").unwrap();
+    let ack = header(&mut socket);
+    assert_eq!(ack["nonce"], 2);
+    assert!(ack["frames"].as_array().unwrap().is_empty());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while host.idle() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    let expected = jpeg(215);
+    assert!(host.publish(&[(("front_left", expected.clone().into()), Instant::now())]));
+    let frame = header(&mut socket);
+    assert_eq!(frame["frames"][0]["bytes"], expected.len());
+    let mut got = vec![0; expected.len()];
+    socket.read_exact(&mut got).unwrap();
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn invalid_identity_request_and_nonce_never_divert() {
+    let host = server();
+    for line in [
+        "test-01:stale:v1 preview front_left:15 1".to_string(),
+        format!("{BINDING} preview front_left:16 1"),
+        format!("{BINDING} preview front_left:15 -1"),
+        format!("{BINDING} preview front_left:15 0"),
+        format!("{BINDING} preview - {}", "1".repeat(416)),
+    ] {
+        let mut socket = connect(&host);
+        writeln!(socket, "{line}").unwrap();
+        let read = socket.read(&mut [0]);
+        assert!(
+            matches!(read, Ok(0))
+                || read.unwrap_err().kind() == std::io::ErrorKind::ConnectionReset
+        );
+        assert!(!host.active());
+    }
+    let mut socket = connect(&host);
+    writeln!(socket, "{BINDING} preview front_left:10 10").unwrap();
+    assert_eq!(header(&mut socket)["nonce"], 10);
+    wait_for(&host, true, 1);
+    writeln!(socket, "{BINDING} preview front_left:10 10").unwrap();
+    wait_for(&host, false, 1);
+}
+
+#[test]
+fn missed_renewal_reverts_without_socket_close() {
+    let host = server();
+    let mut socket = connect(&host);
+    writeln!(socket, "{BINDING} preview front_left:15 10").unwrap();
+    header(&mut socket);
+    wait_for(&host, true, 1);
+    wait_for(&host, false, 3);
+    assert!(!host.publish(&[]));
+    assert!(host.available());
+}
+
+#[test]
+fn blocked_writes_cannot_hold_observations_or_keep_a_viewer() {
+    let host = server();
+    let mut socket = connect(&host);
+    writeln!(socket, "{BINDING} preview front_left:15 10").unwrap();
+    header(&mut socket);
+    wait_for(&host, true, 1);
+    // Keep the receiving socket open but never consume JPEGs.
+    let mut bytes = vec![1; 1_048_576];
+    bytes[..2].copy_from_slice(&[255, 216]);
+    bytes[1_048_574..].copy_from_slice(&[255, 217]);
+    let frame: Frame = ("front_left", bytes.into());
+    let begin = Instant::now();
+    let mut submitted = 0;
+    while host.active() && begin.elapsed() < Duration::from_millis(1500) {
+        host.publish(&[(frame.clone(), Instant::now())]);
+        submitted += 1;
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(submitted > 5);
+    assert!(!host.active());
+}
