@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", test))]
+mod device_mcp;
 #[cfg(target_os = "linux")]
 mod service;
 
@@ -7,6 +9,14 @@ fn main() -> std::io::Result<()> {
     if args == ["--device-stats"] {
         println!("{}", sourccey_host::telemetry::device::snapshot());
         return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if args == ["--device-stats-mcp"] {
+        return device_mcp::serve(
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+            sourccey_host::telemetry::device::snapshot,
+        );
     }
     if args == ["--self-test"] {
         let mut buf = Vec::new();
@@ -35,6 +45,6 @@ fn main() -> std::io::Result<()> {
         return service::run(&args);
     }
     Err(std::io::Error::other(
-        "Usage: sourccey-host --self-test | --schema | --device-stats | --standalone (Pi only)",
+        "Usage: sourccey-host --self-test | --schema | --device-stats | --device-stats-mcp | --standalone (Pi only)",
     ))
 }

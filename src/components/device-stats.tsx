@@ -3,7 +3,7 @@ import { Icon } from "./icon";
 import "./device-stats.css";
 
 type Capacity = { used_bytes: number; total_bytes: number };
-type Snapshot = {
+export type Snapshot = {
   cpu: {
     percent: number | null;
     cores: { id: number; percent: number | null }[];

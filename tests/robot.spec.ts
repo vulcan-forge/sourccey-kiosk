@@ -775,6 +775,7 @@ test("compact Home keeps its overview visible and removes redundant actions", as
   const sizes = await Promise.all(
     buttons.map((button) => button.boundingBox()),
   );
+  expect(buttons).toHaveLength(3);
   expect(sizes[0]!.height).toBeGreaterThanOrEqual(44);
   expect(sizes[0]!.height).toBe(sizes[1]!.height);
   expect(sizes[0]!.width).toBe(sizes[1]!.width);
@@ -1486,7 +1487,9 @@ test("audio switches stay independent, never start capture and use actual volume
   const changes = await page.evaluate(() =>
     (Reflect.get(window, "actions") as { op: string }[]).filter(
       (action) =>
-        !["status", "system", "audioStatus", "screenIdle"].includes(action.op),
+        !["status", "system", "deviceStats", "audioStatus", "screenIdle"].includes(
+          action.op,
+        ),
     ),
   );
   expect(changes.map((change) => change.op)).toEqual([
@@ -2198,12 +2201,11 @@ test("Audio settings suspend background reads while the display rests", async ({
   await expect.poll(reads).toBeGreaterThan(sleeping);
 });
 
-test("Device performance samples on demand and clears missing readings", async ({
+test("Navbar device stats share live readings with the detail panel", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 800, height: 480 });
-  await page.goto("/");
-  await page.evaluate(() => {
+  await page.addInitScript(() => {
     Object.assign(window, {
       deviceSample: {
         cpu: {
@@ -2229,10 +2231,12 @@ test("Device performance samples on demand and clears missing readings", async (
   });
   const reads = () =>
     page.evaluate(() => Reflect.get(window, "deviceReads") ?? 0);
-  expect(await reads()).toBe(0);
-  await page
-    .getByRole("button", { name: "Open device performance and thermals" })
-    .click();
+  await page.goto("/settings/power/");
+  const device = page.getByRole("banner").getByRole("button", { name: "Device stats" });
+  await expect(device).toContainText("52°C");
+  await expect(device).toContainText("CPU 33% · RAM 25%");
+  await expect(device).toBeInViewport({ ratio: 1 });
+  await device.click();
   const panel = page.getByRole("dialog", { name: "Device performance" });
   for (const text of [
     "51.5 °C",
@@ -2261,8 +2265,28 @@ test("Device performance samples on demand and clears missing readings", async (
   await page.evaluate(() => Reflect.deleteProperty(window, "deviceSample"));
   await expect(panel).not.toContainText("51.5 °C");
   await expect(panel).toContainText("Unavailable");
+  await expect(device).not.toContainText("52°C");
+  await expect(device).toContainText("CPU — · RAM —");
   await panel.getByRole("button", { name: "Close dialog" }).click();
-  const count = await reads();
-  await page.waitForTimeout(2250);
-  expect(await reads()).toBe(count);
+  await expect(device).toBeFocused();
+  await expect.poll(reads).toBeGreaterThan(1);
+});
+
+test("Device stats pause with the screen and resume with one fresh sample", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/robot/");
+  const reads = () => page.evaluate(() => Reflect.get(window, "deviceReads") ?? 0);
+  await expect.poll(reads).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    document.documentElement.dataset.screenIdle = "true";
+    window.dispatchEvent(new Event("sourccey:screen-idle"));
+  });
+  const before = await reads();
+  await page.clock.runFor(15000);
+  expect(await reads()).toBe(before);
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.screenIdle;
+    window.dispatchEvent(new Event("sourccey:screen-awake"));
+  });
+  await expect.poll(reads).toBe(before + 1);
 });

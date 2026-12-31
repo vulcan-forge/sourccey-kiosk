@@ -100,6 +100,33 @@ fieldset:disabled {
   gap: 9px;
   background: var(--color-raised);
 }
+.header-status .device-button {
+  font-variant-numeric: tabular-nums;
+}
+.device-button > svg,
+.device-button .header-status-label > span {
+  color: var(--color-accent-soft);
+}
+@media (min-width: 760px) {
+  .header-status button {
+    width: 176px;
+  }
+}
+@media (min-width: 701px) and (max-width: 759px) {
+  .header-status button {
+    width: 146px;
+    padding-inline: 6px;
+    gap: 5px;
+  }
+}
+@media (min-width: 500px) and (max-width: 700px) {
+  .header-status button.device-button {
+    width: 176px;
+  }
+  .device-button .header-status-label {
+    display: block;
+  }
+}
 .header-status button > svg {
   flex-shrink: 0;
 }

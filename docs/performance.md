@@ -5,10 +5,43 @@ Pi 5. A fast first screen and usable hardware are separate milestones.
 
 ## Device stats on the Pi
 
-Tap **Device stats** next to Battery on Home. The tile shows CPU temperature.
-The panel samples about every two seconds while open and awake. It uses the
-same Rust reader as the agent command. It needs no network or running robot
-service. No sampling is added to the robot control loop.
+The **Device** button between Battery and Network shows CPU usage, RAM usage
+and temperature on every page. Tap it or the Home **Device stats** tile for
+the full panel. The navbar samples every five seconds while awake. Opening
+the panel speeds up the same poll to two seconds. Both pause with the screen.
+The reader runs outside the robot control loop and works without the network
+or robot service.
+
+### Read-only MCP tool
+
+Start `/opt/sourccey-host/sourccey-host --device-stats-mcp` as an MCP stdio
+server on the Pi. It exposes only `get_device_stats` with no arguments.
+Each call returns a fresh snapshot in structured content and as JSON text.
+There is no control socket access, listening port, sudo or persistent daemon.
+
+For a workstation client with noninteractive SSH access, replace
+`robot-host` with a trusted SSH alias or `user@host`. Use a configuration
+like this in clients that accept an `mcpServers` map.
+
+```json
+{
+  "mcpServers": {
+    "sourccey": {
+      "command": "ssh",
+      "args": [
+        "-T",
+        "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=yes",
+        "robot-host",
+        "/opt/sourccey-host/sourccey-host",
+        "--device-stats-mcp"
+      ]
+    }
+  }
+}
+```
+
+### One-shot JSON for scripts
 
 For a single JSON snapshot over an existing SSH session, run
 `/opt/sourccey-host/sourccey-host --device-stats`. The command exits before

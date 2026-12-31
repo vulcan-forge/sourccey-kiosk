@@ -28,6 +28,9 @@ Setup starts LightDM when the display is free. Reboot if Pi boot settings change
 then run `python3 deploy/doctor.py` as the kiosk account. Verify on real
 hardware before rolling out to customers.
 
+Tap **Device** in the top bar for live CPU, RAM, storage and thermals.
+Agents can read the same values via [get_device_stats over MCP or one-shot JSON](docs/performance.md#device-stats-on-the-pi).
+
 ## Development
 
 On a robot with a tagged kiosk installed, use the managed UI workflow:

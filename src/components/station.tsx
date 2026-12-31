@@ -14,6 +14,7 @@ import { Icon } from "./icon";
 import { HomeUpdateLink } from "./update-activity";
 import { Modal } from "./modal";
 import { compactAddress } from "./network-address";
+import type { Snapshot } from "./device-stats";
 import type { AudioState } from "./audio-state";
 import { usePathname } from "next/navigation";
 
@@ -405,6 +406,37 @@ function RobotToast({ state }: { state?: State }) {
     </div>
   ) : null;
 }
+function DeviceButton({ onOpen }: { onOpen: () => void }) {
+  const sample = usePoll<Snapshot>("deviceStats", 5000);
+  const temp = sample?.thermal?.temperature_celsius;
+  const cpu = sample?.cpu?.percent;
+  const ram = sample?.ram;
+  const memory = ram && ram.total_bytes > 0
+    ? (100 * ram.used_bytes) / ram.total_bytes
+    : null;
+  const percent = (value?: number | null) =>
+    value == null ? "—" : Math.round(value) + "%";
+  return (
+    <button
+      type="button"
+      className="device-button"
+      aria-label="Device stats"
+      aria-haspopup="dialog"
+      aria-describedby="device-summary"
+      onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        onOpen();
+      }}
+    >
+      <Icon name="chip" />
+      <span className="header-status-label" id="device-summary">
+        Device{temp != null && <span> · {Math.round(temp)}°C</span>}
+        <small>CPU {percent(cpu)} · RAM {percent(memory)}</small>
+      </span>
+    </button>
+  );
+}
+
 export function HeaderStatus() {
   const state = usePoll<State>("status", 1000),
     sys = usePoll<System>("system", 10000),
@@ -429,6 +461,7 @@ export function HeaderStatus() {
             <small style={{ color: battery.color }}>{battery.level}</small>
           </span>
         </button>
+        <DeviceButton onOpen={() => open("temperature")} />
         <button
           type="button"
           aria-label="Open network settings"
