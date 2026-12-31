@@ -35,6 +35,7 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
                 .read_to_end(&mut output)
                 .map_err(|_| "Robot request timed out")?;
         }
+        "deviceStats" => return Ok(crate::system::device::snapshot()),
         "system" => return Ok(crate::system::snapshot()),
         "logs" | "clearLogs" | "environmentStatus" | "saveHotspot" | "hotspotSecret"
         | "wifiMode" | "pair" | "robotCode" | "robotDisplay" | "pairStatus" | "environment"

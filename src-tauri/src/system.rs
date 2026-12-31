@@ -14,9 +14,8 @@ const DEVICES: [&str; 8] = [
     "lidarFront",
 ];
 
-fn number(path: &Path) -> Option<i64> {
-    fs::read_to_string(path).ok()?.trim().parse().ok()
-}
+#[path = "../../robot/telemetry/device.rs"]
+pub(crate) mod device;
 
 fn audio_present(pcm: &str, direction: &str) -> bool {
     pcm.lines().any(|line| {
@@ -28,12 +27,6 @@ fn audio_present(pcm: &str, direction: &str) -> bool {
 }
 
 fn inventory(root: &Path) -> Value {
-    let temp = number(&root.join("sys/class/thermal/thermal_zone0/temp"));
-    let fan = fs::read_dir(root.join("sys/class/hwmon"))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .find_map(|entry| number(&entry.path().join("fan1_input")));
     let mut devices = json!({});
     let dev = root.join("dev");
     for name in DEVICES {
@@ -46,12 +39,7 @@ fn inventory(root: &Path) -> Value {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     json!({
-        "thermal":{
-            "temperature_celsius":temp.map(|t| t as f64 / 1000.0),
-            "status":"unknown",
-            "fan_speed_rpm":fan,
-            "fan_running":fan.map(|rpm| rpm > 0)
-        },
+        "thermal":device::thermal(root),
         "devices":devices,
         "runtime":runtime,
     })

@@ -3,6 +3,47 @@
 The goal is a short, predictable **power-on to usable robot** time on Raspberry
 Pi 5. A fast first screen and usable hardware are separate milestones.
 
+## Device stats on the Pi
+
+Tap **Device stats** next to Battery on Home. The tile shows CPU temperature.
+The panel samples about every two seconds while open and awake. It uses the
+same Rust reader as the agent command. It needs no network or running robot
+service. No sampling is added to the robot control loop.
+
+For a single JSON snapshot over an existing SSH session, run
+`/opt/sourccey-host/sourccey-host --device-stats`. The command exits before
+service initialization and requires no sudo or control lease. Agents can use
+this function from a workstation with SSH access to the Pi.
+
+```python
+import json
+import subprocess
+
+
+def device_stats(host):
+    result = subprocess.check_output(
+        ["ssh", "-o", "BatchMode=yes", "--", host,
+         "/opt/sourccey-host/sourccey-host --device-stats"],
+        timeout=8,
+    )
+    return json.loads(result)
+```
+
+Schema version 1 includes a Unix timestamp in milliseconds (`timestamp_ms`)
+and the CPU measurement interval (`sample_ms`, normally 250 ms). Missing
+readings are null. A zero fan speed is a valid reading.
+
+- `cpu.percent` and each entry of `cpu.cores` report busy time on a 0–100%
+  scale, excluding idle and I/O wait. `frequency_mhz` and `max_mhz` use the
+  Pi's shared CPU frequency policy. `load_average` covers 1, 5 and 15 minutes.
+- `ram`, `swap` and root `storage` report `used_bytes` and `total_bytes`.
+  RAM usage excludes available memory, including reclaimable cache. A zero
+  swap total means swap is disabled. Storage also reports `available_bytes`
+  for unprivileged processes, excluding reserved space.
+- `thermal` reports `temperature_celsius`, the kernel's `critical_celsius`
+  trip point when available, and `fan_speed_rpm`. The critical trip point
+  is distinct from the temperature where throttling starts.
+
 ## Foundation measurements
 
 `bun run check:performance` reads the exported home document and counts the

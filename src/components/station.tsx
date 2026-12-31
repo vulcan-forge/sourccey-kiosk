@@ -17,6 +17,7 @@ import { compactAddress } from "./network-address";
 import type { AudioState } from "./audio-state";
 import { usePathname } from "next/navigation";
 
+const DeviceStats = lazy(() => import("./device-stats"));
 const NetworkPanel = lazy(() => import("./wifi-picker"));
 const HardwareGrid = lazy(() => import("./hardware-grid"));
 const Pairing = lazy(() => import("./pairing"));
@@ -139,7 +140,12 @@ export function usePoll<T>(op: string, ms: number) {
       queueMicrotask(() => {
         if (current.listeners.has(listener)) listener(current.value);
       });
-    const background = ["system", "audioStatus", "logs"].includes(op);
+    const background = [
+      "system",
+      "deviceStats",
+      "audioStatus",
+      "logs",
+    ].includes(op);
     function paused() {
       return (
         background && document.documentElement.dataset.screenIdle === "true"
@@ -443,7 +449,6 @@ export function HeaderStatus() {
           detail={detail}
           close={() => open(undefined)}
           state={state}
-          sys={sys}
         />
       )}
     </>
@@ -453,15 +458,12 @@ export function SystemDialog({
   detail,
   close,
   state,
-  sys,
 }: {
   detail: Detail;
   close: () => void;
   state?: State;
-  sys?: System;
 }) {
-  const battery = batteryFor(state),
-    thermal = sys?.thermal;
+  const battery = batteryFor(state);
   return (
     <Modal
       className={`system-modal${detail === "network" ? " network-modal" : ""}`}
@@ -469,7 +471,7 @@ export function SystemDialog({
         detail === "battery"
           ? "Battery Information"
           : detail === "temperature"
-            ? "Temperature & Cooling"
+            ? "Device performance"
             : "Network Settings"
       }
       close={close}
@@ -510,23 +512,9 @@ export function SystemDialog({
           )}
         </div>
       ) : (
-        <>
-          <p className="dialog-description">
-            Processor temperature and active fan readings.
-          </p>
-          <Readings
-            values={{
-              Temperature:
-                thermal?.temperature_celsius != null
-                  ? thermal.temperature_celsius.toFixed(1) + " °C"
-                  : "Unavailable",
-              "Fan Speed":
-                thermal?.fan_speed_rpm != null
-                  ? thermal.fan_speed_rpm + " RPM"
-                  : "Unavailable",
-            }}
-          />
-        </>
+        <Suspense fallback={<p role="status">Reading device stats…</p>}>
+          <DeviceStats />
+        </Suspense>
       )}
     </Modal>
   );
@@ -626,13 +614,13 @@ export function Overview() {
           </button>
           <button
             type="button"
-            aria-label="Open temperature and cooling details"
+            aria-label="Open device performance and thermals"
             onClick={() => open("temperature")}
           >
             <span>
               <span className="tile-label">
                 <Icon name="temperature" />
-                Temperature
+                Device stats
               </span>
               <b>
                 {sys?.thermal?.temperature_celsius != null
@@ -727,7 +715,6 @@ export function Overview() {
           detail={detail}
           close={() => open(undefined)}
           state={state}
-          sys={sys}
         />
       )}
     </>

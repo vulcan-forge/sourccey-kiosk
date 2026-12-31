@@ -1,5 +1,7 @@
 //! Latest-only telemetry. No blocking bus calls in the consumer.
 #[cfg(any(target_os = "linux", test))]
+pub mod device;
+#[cfg(any(target_os = "linux", test))]
 pub(crate) mod i2c;
 
 use serde_json::{json, Value};

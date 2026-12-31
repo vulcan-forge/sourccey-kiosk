@@ -89,11 +89,12 @@ mod policy {
         }
     }
     pub fn level(pcm: &[u8]) -> i32 {
-        let mean = pcm
-            .chunks_exact(2)
-            .map(|b| (i16::from_le_bytes([b[0], b[1]]) as f64 / 32768.).powi(2))
+        let (samples, _) = pcm.as_chunks::<2>();
+        let mean = samples
+            .iter()
+            .map(|b| (i16::from_le_bytes(*b) as f64 / 32768.).powi(2))
             .sum::<f64>()
-            / (pcm.len() / 2).max(1) as f64;
+            / samples.len().max(1) as f64;
         (10. * mean.log10()).round().clamp(-100., 0.) as i32
     }
     // Only canonical playback/capture PCMs from the trusted profile.

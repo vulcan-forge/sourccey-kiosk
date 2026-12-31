@@ -179,6 +179,13 @@ test.beforeEach(async ({ page }) => {
               sessionStorage.setItem("fixtureMode", mode);
               Object.assign(window, { controlOwner: null });
               return {};
+            case "deviceStats":
+              Reflect.set(
+                window,
+                "deviceReads",
+                (Reflect.get(window, "deviceReads") ?? 0) + 1,
+              );
+              return Reflect.get(window, "deviceSample");
             case "system":
               return {
                 ip: Reflect.get(window, "networkData")?.ip ?? "",
@@ -836,10 +843,10 @@ test("Home detail dialogs and preserved settings pages work in the local preview
 }) => {
   await page.goto("/");
   await page
-    .getByRole("button", { name: "Open temperature and cooling details" })
+    .getByRole("button", { name: "Open device performance and thermals" })
     .click();
   await expect(
-    page.getByRole("dialog", { name: "Temperature & Cooling" }),
+    page.getByRole("dialog", { name: "Device performance" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Close dialog" }).click();
   await page.getByRole("button", { name: "Open network details" }).click();
@@ -2189,4 +2196,70 @@ test("Audio settings suspend background reads while the display rests", async ({
   expect(await reads()).toBe(sleeping);
   await wake.click();
   await expect.poll(reads).toBeGreaterThan(sleeping);
+});
+
+test("Device performance samples on demand and clears missing readings", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 480 });
+  await page.goto("/");
+  await page.evaluate(() => {
+    Object.assign(window, {
+      deviceSample: {
+        cpu: {
+          percent: 32.5,
+          cores: [
+            { id: 0, percent: 0 },
+            { id: 1, percent: 65 },
+          ],
+          frequency_mhz: 1500,
+          max_mhz: 2400,
+          load_average: [1, 0.5, 0.25],
+        },
+        thermal: {
+          temperature_celsius: 51.5,
+          critical_celsius: 95,
+          fan_speed_rpm: 0,
+        },
+        ram: { used_bytes: 2 ** 30, total_bytes: 4 * 2 ** 30 },
+        swap: { used_bytes: 0, total_bytes: 0 },
+        storage: { used_bytes: 5 * 2 ** 30, total_bytes: 32 * 2 ** 30 },
+      },
+    });
+  });
+  const reads = () =>
+    page.evaluate(() => Reflect.get(window, "deviceReads") ?? 0);
+  expect(await reads()).toBe(0);
+  await page
+    .getByRole("button", { name: "Open device performance and thermals" })
+    .click();
+  const panel = page.getByRole("dialog", { name: "Device performance" });
+  for (const text of [
+    "51.5 °C",
+    "Critical at 95 °C",
+    "0 RPM",
+    "32.5% / 100%",
+    "Core 0",
+    "1500 / 2400 MHz",
+    "1.00 / 4.00 GiB",
+    "Off",
+    "5.00 / 32.00 GiB",
+    "1.00 · 0.50 · 0.25",
+  ])
+    await expect(panel).toContainText(text);
+  await expect(
+    panel.getByRole("button", { name: "Close dialog" }),
+  ).toBeInViewport({ ratio: 1 });
+  expect(
+    await panel
+      .locator(".modal-body")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  await page.evaluate(() => Reflect.deleteProperty(window, "deviceSample"));
+  await expect(panel).not.toContainText("51.5 °C");
+  await expect(panel).toContainText("Unavailable");
+  await panel.getByRole("button", { name: "Close dialog" }).click();
+  const count = await reads();
+  await page.waitForTimeout(2250);
+  expect(await reads()).toBe(count);
 });

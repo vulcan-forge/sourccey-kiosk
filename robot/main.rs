@@ -3,6 +3,11 @@ mod service;
 
 fn main() -> std::io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if args == ["--device-stats"] {
+        println!("{}", sourccey_host::telemetry::device::snapshot());
+        return Ok(());
+    }
     if args == ["--self-test"] {
         let mut buf = Vec::new();
         let mut state = [None; 16];
@@ -30,6 +35,6 @@ fn main() -> std::io::Result<()> {
         return service::run(&args);
     }
     Err(std::io::Error::other(
-        "Usage: sourccey-host --self-test | --schema | --standalone (Pi only)",
+        "Usage: sourccey-host --self-test | --schema | --device-stats | --standalone (Pi only)",
     ))
 }
