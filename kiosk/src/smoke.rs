@@ -104,7 +104,8 @@ pub fn reply(input: &Value) -> Result<Value, String> {
 }
 fn settle() {
     let context = glib::MainContext::default();
-    for _ in 0..12 {
+    // Drain events across two display frames. Poll asynchronous state separately.
+    for _ in 0..5 {
         while context.pending() {
             context.iteration(false);
         }
@@ -221,10 +222,8 @@ fn touchscreen() {
             })
         })
     };
-    for _ in 0..30 {
-        if loaded().is_some() {
-            break;
-        }
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while loaded().is_none() && std::time::Instant::now() < deadline {
         settle();
     }
     assert!(
