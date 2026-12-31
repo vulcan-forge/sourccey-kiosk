@@ -89,6 +89,31 @@ impl Preview {
         self.policy.level()
     }
 
+    pub(super) fn set_photos(&mut self, mask: Option<u8>) -> bool {
+        if let Some(bits) = mask {
+            if bits > 31
+                || self
+                    .rates()
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &rate)| rate == 0 && bits & (1 << i) != 0)
+            {
+                return false;
+            }
+        }
+        self.policy.photos = mask;
+        true
+    }
+
+    pub(super) fn photo_sent(&mut self, name: &str) {
+        if let (Some(mask), Some(i)) = (
+            &mut self.policy.photos,
+            NAMES.iter().position(|&n| n == name),
+        ) {
+            *mask &= !(1 << i);
+        }
+    }
+
     pub(super) fn set_video(&mut self, index: Option<usize>) -> bool {
         self.policy.set_video(index)
     }

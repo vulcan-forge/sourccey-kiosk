@@ -239,10 +239,19 @@ protocol 3 omits JPEGs. The relay keeps original images. The camera socket
 cannot accept control commands. The 5558 rate channel has no effect on 5559.
 
 On the native stream only, an omitted camera stops sending JPEGs on
-renewal. A requested camera targets at least three full-size frames per
-second even when Studio asks for a lower display rate. This leaves fresh
-originals available for snapshots. A new request for a hidden camera
-resumes delivery. Protocol 3 and relay scheduling are unchanged.
+renewal. Older subscriptions keep at least three original slots per
+second per requested feed. Protocol 3 and relay scheduling are unchanged.
+
+A reader that sees both `adaptive: true` and `onDemand: true` may append
+`photos=0` after `adaptive=N` before the nonce. This uses a single preview
+budget per camera, including quiet feeds below 3 FPS. A nonzero decimal
+mask requests the next original JPEG for each selected feed, even on an
+exact repeat. Bits 0 through 4 identify front left, front bottom, front
+right, wrist left and wrist right. Each bit must select a subscribed feed
+and clears after sending its full JPEG. For example, request a front left
+photo while viewing video with
+
+    device:boot:revision preview front_left:12 avc=0 adaptive=0 photos=1 8
 
 Replies start with a big-endian u32 JSON header length (up to 4096), then
 UTF-8 JSON and the concatenated JPEGs in header order. The header contains
@@ -284,8 +293,9 @@ When the header advertises `adaptive: true`, a reader can append
 the nonce. The stricter of this request and local congestion controls
 supplemental JPEG scaling and the H.264 profile on renewal. The three
 video profiles target 400, 240 and 120 kbit/s at 320 × 240, 240 × 180
-and 160 × 120 respectively. Profile restarts are rate limited to one
-every three seconds and start a new keyframe chain. The encoder scales
+and 160 × 120 respectively. Profile changes have a three-second
+cooldown and start a new keyframe chain. The active encoder keeps working
+during launch. Obsolete launches are discarded. The encoder scales
 JPEGs during decode and packed YUYV in FFmpeg. Original photo slots
 remain full size.
 
@@ -313,8 +323,8 @@ to disable. No codec process starts during Kiosk startup or idle viewing.
 After the host advertises `h264: true` in the native camera header,
 Studio may request one eligible camera at 8 FPS or more by inserting
 `avc=N` before the nonce. N is the camera index from zero through four.
-At least three original JPEG slots per second remain scheduled on this
-feed. Additional slots may use a persistent low-delay Annex B encoder.
+A persistent low-delay Annex B encoder can use all preview slots with
+on-demand stills. Legacy readers retain the three original JPEG slots.
 By default the host decodes each selected 320 × 240 camera JPEG into a
 reused planar YUV 4:2:0 buffer on a separate thread. At full resolution
 4:2:0 inputs decode directly into their destination planes. For 4:2:2
@@ -332,13 +342,15 @@ Measure CPU cost and bandwidth on the target hardware before enabling
 this option for customers.
 
 Only one video job can be outstanding. Busy encoders leave newer frames
-as JPEGs. A failed process or 300 ms stall disables encoding for that
-connection. The sender releases the child process on idle or disconnect.
+as JPEGs. On failure or a 300 ms stall, JPEG delivery continues and
+renewals retry encoding after 1, 2, 4, 8 and then 16 seconds. A successful
+coded frame resets the delay. Launch and replacement cleanup run outside
+the socket loop. The sender releases the child process on idle or disconnect.
 An optional software-only test uses a debug build and FFmpeg with libx264.
 From the robot directory run
 
 ```sh
-SOURCCEY_H264_ENCODER=test_libx264 cargo test --locked --test native_camera camera_avc_fixture -- --ignored --nocapture
+SOURCCEY_H264_ENCODER=test_libx264 cargo test --locked --test native_camera -- --ignored --nocapture camera_avc_fixture live_encoder_recovery_and_switch
 ```
 
 #### Direct camera input
@@ -377,7 +389,8 @@ A QA, protocol 3 or relay reader takes precedence and requests camera JPEGs.
 Idle or lost native demand also restores MJPEG. The camera thread latches
 a failed raw probe until the host restarts. If no raw frame reaches the
 encoder for two seconds, it releases the process and continues JPEG delivery
-for that connection. The ordinary 300 ms deadline applies after submission.
+while retrying with MJPEG input for that connection. The ordinary 300 ms
+deadline applies after submission.
 
 Raw mode increases USB traffic to approximately 4.6 MB/s for this camera
 at 30 FPS. Confirm the USB budget, image quality, mode switching and
@@ -412,7 +425,7 @@ built-in camera. Wrong bindings, duplicate names, malformed and oversized
 requests are ignored. After two seconds without renewal, full observations
 resume. Preview demand never grants control or extends a motion lease.
 
-Both active preview paths use the same scheduler. The host staggers 5 full
+Both paths share a scheduler. For interleaved previews the host staggers 5 full
 images per second per camera. Above 8 Mbit/s or after repeated blocked sends,
 that target drops to 4. Supplemental previews are capped at 12 total FPS per
 camera with 240 x 180 JPEG quality 32, then 8 with 160 x 120 quality 24.

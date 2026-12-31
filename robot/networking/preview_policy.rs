@@ -20,6 +20,7 @@ pub struct Policy {
     renewed: Option<u64>,
     target: [u8; 5],
     pub(super) video: Option<usize>,
+    pub(super) photos: Option<u8>,
     tick: [Option<u64>; 5],
     full: [u64; 5],
     extra: [u64; 5],
@@ -181,6 +182,14 @@ impl Policy {
             if !present[i] {
                 return Slot::Skip;
             }
+            if native && self.photos.is_some_and(|mask| mask & (1 << i) != 0) {
+                // Retry a busy raw encoder on the next capture. Clear the
+                // request only after a full image reaches the socket.
+                self.tick[i] = Some(now);
+                self.full[i] = 0;
+                self.extra[i] = 0;
+                return Slot::Full;
+            }
             let elapsed = match self.tick[i].replace(now).and_then(|t| now.checked_sub(t)) {
                 Some(0) => return Slot::Skip,
                 Some(dt) if dt <= 125 => dt,
@@ -190,6 +199,20 @@ impl Policy {
                     0
                 }
             };
+            if native && self.photos.is_some() {
+                // One rate budget for the visible stream. An AVC feed no
+                // longer spends three slots per second encoding stills.
+                self.full[i] += elapsed * u64::from(self.target[i].min(ceiling));
+                if self.full[i] < 1000 {
+                    return Slot::Skip;
+                }
+                self.full[i] -= 1000;
+                return if self.video == Some(i) || self.level() > 0 {
+                    Slot::Extra
+                } else {
+                    Slot::Full
+                };
+            }
             // Leave a supplemental slot even on a 4 FPS congested feed.
             // Preserve three full originals per second for photo requests.
             let baseline = if native && (self.video == Some(i) || self.remote_level > 0) {
@@ -220,6 +243,41 @@ mod tests {
     use super::*;
     const ID: &str = "dev:boot:v1";
     const LIVE: &[u8] = b"dev:boot:v1 preview front_left:15,wrist_left:3";
+
+    #[test]
+    fn photo_mask_does_not_spend_video_or_sibling_slots_without_demand() {
+        let mut p = Policy::default();
+        let mut video = 0;
+        let mut stills = 0;
+        let mut quiet = 0;
+        for tick in 0..300 {
+            let now = tick * 1000 / 30;
+            if tick % 30 == 0 {
+                assert!(p.request(now, ID, b"dev:boot:v1 preview front_left:12,wrist_left:2"));
+                assert!(p.set_video(Some(0)));
+                p.photos = Some(0);
+            }
+            if tick == 74 {
+                p.photos = Some(1);
+            }
+            let slots = p.select_native(now);
+            match slots[0] {
+                Slot::Full => {
+                    assert!(tick == 74 || tick == 75);
+                    stills += 1;
+                    if tick == 75 {
+                        p.photos = Some(0);
+                    }
+                }
+                Slot::Extra => video += 1,
+                _ => {}
+            }
+            quiet += usize::from(slots[3] != Slot::Skip);
+        }
+        assert_eq!(stills, 2);
+        assert_eq!(quiet, 20);
+        assert!((116..=120).contains(&video));
+    }
 
     #[test]
     fn a_four_fps_congested_feed_can_still_send_scaled_previews() {

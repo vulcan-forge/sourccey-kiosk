@@ -443,3 +443,88 @@ fn unsupported_quality_cannot_enable_native_routing() {
     assert!(matches!(socket.read(&mut [0; 1]), Ok(0) | Err(_)));
     assert!(!host.active());
 }
+
+#[test]
+fn invalid_photo_demands_never_enable_routing() {
+    for request in [
+        "front_left:12 adaptive=0 photos=32",
+        "front_left:12 adaptive=0 photos=2",
+        "front_left:12 photos=1",
+        "- adaptive=0 photos=1",
+    ] {
+        let host = server();
+        let mut socket = connect(&host);
+        writeln!(socket, "{BINDING} preview {request} 1").unwrap();
+        assert!(matches!(socket.read(&mut [0; 1]), Ok(0) | Err(_)));
+        assert!(!host.active());
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "set SOURCCEY_H264_ENCODER=test_libx264 with MJPEG input and install FFmpeg"]
+fn live_encoder_recovery_and_switch() {
+    let host = server();
+    let mut socket = connect(&host);
+    writeln!(socket, "{BINDING} preview - 1").unwrap();
+    let capabilities = header(&mut socket);
+    assert_eq!(capabilities["h264"], true);
+    assert_eq!(capabilities["onDemand"], true);
+    let good = std::sync::Arc::new(jpeg(80));
+    let bad = std::sync::Arc::new(vec![255, 216, 1, 255, 217]);
+    let mut siblings = [0; 10];
+    let mut fallback = false;
+    let mut original = false;
+    let mut first_key = None;
+    let mut switched = false;
+    // Force a decoder failure, let the next renewal retry, then change
+    // resolution in-stream. The sibling must survive every phase.
+    for (phase, count) in siblings.iter_mut().enumerate() {
+        let quality = u8::from(phase >= 7);
+        let photo = u8::from(phase == 5);
+        let nonce = phase * 2 + 2;
+        writeln!(socket, "{BINDING} preview front_left:12,wrist_right:3 avc=0 adaptive={quality} photos={photo} {nonce}").unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(590) {
+            let source = if phase == 0 { &bad } else { &good };
+            let at = Instant::now();
+            host.publish(&[
+                (("front_left", source.clone()), at),
+                (("wrist_right", good.clone()), at),
+            ]);
+            thread::sleep(Duration::from_millis(33));
+        }
+        // A second renewal fences all writes without cancelling video.
+        let fence = nonce + 1;
+        writeln!(socket, "{BINDING} preview front_left:12,wrist_right:3 avc=0 adaptive={quality} photos=0 {fence}").unwrap();
+        loop {
+            let h = header(&mut socket);
+            if h["nonce"] == fence {
+                break;
+            }
+            for frame in h["frames"].as_array().unwrap() {
+                let mut body = vec![0; frame["bytes"].as_u64().unwrap() as usize];
+                socket.read_exact(&mut body).unwrap();
+                if frame["name"] == "wrist_right" {
+                    assert!(frame["previousMs"].is_null());
+                    *count += 1;
+                } else if frame["previousMs"] == 0 {
+                    if phase < 7 {
+                        first_key.get_or_insert(body);
+                    } else if let Some(key) = &first_key {
+                        // The SPS in a new IDR carries the reduced dimensions.
+                        switched |= body.get(..20) != key.get(..20);
+                    }
+                } else if frame["preview"] == false && body == *good {
+                    fallback |= phase == 1;
+                    original |= phase == 5;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "sibling samples {siblings:?}, fallback {fallback}, photo {original}, switched {switched}"
+    );
+    assert!(siblings.into_iter().all(|count| count > 0));
+    assert!(fallback && original && first_key.is_some() && switched);
+}

@@ -230,6 +230,7 @@ struct Header<'a> {
     sent_ms: u64,
     h264: bool,
     adaptive: bool,
+    on_demand: bool,
     #[serde(skip)]
     negotiated: bool,
     #[serde(skip)]
@@ -284,6 +285,15 @@ impl Header<'_> {
         policy: &mut Preview,
     ) -> Option<(u8, Option<usize>, u8)> {
         let (request, nonce) = std::str::from_utf8(line).ok()?.rsplit_once(' ')?;
+        let (request, photos) = match request.rsplit_once(" photos=") {
+            Some((base, value))
+                if value.len() <= 2 && value.bytes().all(|c| c.is_ascii_digit()) =>
+            {
+                (base, Some(value.parse::<u8>().ok()?))
+            }
+            Some(_) => return None,
+            None => (request, None),
+        };
         let (request, quality) = match request.rsplit_once(" adaptive=") {
             Some((base, q @ ("0" | "1" | "2"))) => (base, Some(q.parse::<u8>().ok()?)),
             Some(_) => return None,
@@ -302,11 +312,17 @@ impl Header<'_> {
             || (self.received_ms != 0 && id <= self.nonce)
             || !policy.request(now, request.as_bytes())
             || !policy.set_video(video)
+            || (photos.is_some() && quality.is_none())
+            || !policy.set_photos(photos)
         {
             return None;
         }
         self.negotiated = quality.is_some();
-        for (cache, rate) in self.originals.iter_mut().zip(policy.rates()) {
+        for (i, (cache, rate)) in self.originals.iter_mut().zip(policy.rates()).enumerate() {
+            // A still request must also repair an evicted repeat reference.
+            if photos.is_some_and(|bits| bits & (1 << i) != 0) {
+                cache.last = 0;
+            }
             if !self.negotiated || rate == 0 {
                 *cache = Original::default();
             }
@@ -453,6 +469,89 @@ impl Header<'_> {
     }
 }
 
+// Starting and reaping FFmpeg must never block renewals or another camera.
+// Keep at most one pending process. Results from superseded requests are
+// discarded and a failed raw backend can retry with the MJPEG input path.
+type Launch = tokio::task::JoinHandle<Option<h264::Encoder>>;
+struct Switch {
+    target: Option<(usize, u8)>,
+    pending: Option<((usize, u8), Launch)>,
+    next_start: Instant,
+    failures: u8,
+    raw_failed: bool,
+}
+
+fn retire(encoder: Option<h264::Encoder>) {
+    if let Some(old) = encoder {
+        tokio::task::spawn_blocking(move || drop(old));
+    }
+}
+
+impl Switch {
+    fn new() -> Self {
+        Self {
+            target: None,
+            pending: None,
+            next_start: Instant::now(),
+            failures: 0,
+            raw_failed: false,
+        }
+    }
+    fn failed(&mut self, now: Instant) {
+        let delay = 1u64 << self.failures.min(4);
+        self.failures = self.failures.saturating_add(1);
+        self.next_start = now + Duration::from_secs(delay);
+    }
+    fn request(
+        &mut self,
+        slot: Option<usize>,
+        level: u8,
+        backend: Option<&'static str>,
+        direct_index: Option<usize>,
+        encoder: &mut Option<h264::Encoder>,
+        now: Instant,
+    ) {
+        if self.target.map(|(i, _)| i) != slot {
+            retire(encoder.take());
+        }
+        self.target = slot.map(|i| (i, level));
+        let (Some(target), Some(codec)) = (self.target, backend) else {
+            return;
+        };
+        if self.pending.is_some()
+            || now < self.next_start
+            || encoder.as_ref().is_some_and(|e| e.level == level)
+        {
+            return;
+        }
+        self.next_start = now + Duration::from_secs(3);
+        let direct = slot
+            .filter(|i| !self.raw_failed && Some(*i) == direct_index)
+            .map(|i| NAMES[i]);
+        self.pending = Some((
+            target,
+            tokio::task::spawn_blocking(move || h264::Encoder::start(codec, direct, level)),
+        ));
+    }
+
+    async fn ready(&mut self) -> Option<(usize, h264::Encoder)> {
+        let (target, launch) = self.pending.as_mut().unwrap();
+        let target = *target;
+        let result = launch.await.ok().flatten();
+        self.pending = None;
+        if self.target != Some(target) {
+            retire(result);
+            return None;
+        }
+        if let Some(encoder) = result {
+            Some((target.0, encoder))
+        } else {
+            self.failed(Instant::now());
+            None
+        }
+    }
+}
+
 async fn serve(
     mut socket: TcpStream,
     binding: &str,
@@ -468,12 +567,11 @@ async fn serve(
         .ok()
         .and_then(|name| NAMES.iter().position(|&v| v == name));
     let mut encoder: Option<h264::Encoder> = None;
-    let mut selected = None;
-    let mut cooldown = Instant::now();
-    let mut failed = false;
+    let mut switch = Switch::new();
     let mut header = Header {
         h264: backend.is_some(),
         adaptive: true,
+        on_demand: true,
         negotiated: false,
         originals: Default::default(),
         binding,
@@ -503,21 +601,7 @@ async fn serve(
                         else { return Ok(()) };
                     expires = received + LEASE;
                     header.send(&socket,clock,&mut metadata).await?;
-                    if selected != slot {
-                        encoder = None;
-                        selected = slot;
-                    }
-                    // A profile switch starts a new IDR chain. Throttle
-                    // restarts and keep the working encoder until eligible.
-                    if encoder.as_ref().is_some_and(|e| e.level != level) && received >= cooldown {
-                        encoder = None;
-                    }
-                    if slot.is_some() && !failed && encoder.is_none() && received >= cooldown {
-                        cooldown = received + Duration::from_secs(3);
-                        let direct = slot.filter(|i| Some(*i) == direct_index).map(|i| NAMES[i]);
-                        encoder = backend.and_then(|backend| h264::Encoder::start(backend,direct,level));
-                        failed = encoder.is_none();
-                    }
+                    switch.request(slot,level,backend,direct_index,&mut encoder,received);
                     if encoder.is_none() {
                         preview.set_video(None);
                     }
@@ -544,21 +628,33 @@ async fn serve(
                 }
                 if used == line.len() { return Ok(()) }
             },
+            launched = switch.ready(), if switch.pending.is_some() => {
+                if let Some((index,next))=launched {
+                    let raw=next.direct;
+                    retire(encoder.replace(next));
+                    preview.set_video(Some(index));
+                    active.raw.store(raw.map_or(0,|_| index as u8+1),Ordering::Release);
+                    if let Some(source)=source {source.subscribe(preview.rates(),raw);}
+                }
+            }
             image = async { encoder.as_mut().unwrap().next().await }, if encoder.is_some() => {
                 let Some(image) = image else {
                     // A failed or late sidecar never breaks the JPEG stream.
-                    failed = true;
+                    switch.raw_failed |= encoder.as_ref().is_some_and(|e|e.direct.is_some());
+                    switch.failed(Instant::now());
                     active.raw.store(0, Ordering::Release);
-                    encoder = None;
+                    retire(encoder.take());
                     preview.set_video(None);
                     if let Some(source)=source { source.subscribe(preview.rates(),None); }
                     continue;
                 };
                 let now = clock.now();
                 if now.saturating_sub(image.captured_ms) >= 500 { continue; }
+                if image.previous_ms.is_some() {switch.failures=0;}
                 header.frames.clear();
                 header.frames.push(image);
                 let bytes = header.send(&socket,clock,&mut metadata).await?;
+                for f in &header.frames { if !f.preview {preview.photo_sent(f.name);} }
                 preview.record(now, bytes, clock.now().saturating_sub(now) < 33);
                 header.frames.clear();
             }
@@ -589,6 +685,7 @@ async fn serve(
                 batch.raw = None;
                 if header.frames.is_empty() { continue }
                 let bytes = header.send(&socket,clock,&mut metadata).await?;
+                for f in &header.frames { if !f.preview {preview.photo_sent(f.name);} }
                 preview.record(now, bytes, clock.now().saturating_sub(now) < 33);
                 header.frames.clear();
             }
@@ -599,6 +696,19 @@ async fn serve(
 #[cfg(test)]
 mod repeat_tests {
     use super::*;
+    #[test]
+    fn retries_back_off_and_are_bounded() {
+        let mut switch = Switch::new();
+        let now = Instant::now();
+        for delay in [1, 2, 4, 8, 16, 16] {
+            switch.failed(now);
+            assert_eq!(
+                switch.next_start.duration_since(now),
+                Duration::from_secs(delay)
+            );
+        }
+    }
+
     #[test]
     fn stationary_originals_refresh_and_never_substitute_video_or_small_previews() {
         let mut cache = Original::default();
