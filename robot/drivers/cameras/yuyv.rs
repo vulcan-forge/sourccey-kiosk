@@ -1,4 +1,4 @@
-//! Exactly one packed YUYV frame. Mapping lifetimes never leave the owner.
+//! One packed YUYV capture, backed by owned storage or a bounded DMA-BUF lease.
 use super::{Arc, Frame, Instant, CAMERAS};
 use jpeg_encoder::{Encoder, ImageBuffer, JpegColorType};
 
@@ -7,6 +7,7 @@ pub(crate) const SIZE: usize = 320 * 240 * 2;
 #[derive(Clone)]
 pub struct Capture {
     pub(crate) frame: Frame,
+    pub(crate) mapped: Option<super::dma::Lease>,
     pub(crate) at: Instant,
 }
 
@@ -14,6 +15,7 @@ impl Capture {
     pub fn new(name: &'static str, pixels: Arc<Vec<u8>>, at: Instant) -> Option<Self> {
         (pixels.len() == SIZE && CAMERAS.iter().any(|(id, _)| *id == name)).then_some(Self {
             frame: (name, pixels),
+            mapped: None,
             at,
         })
     }

@@ -229,6 +229,11 @@ struct Header<'a> {
     received_ms: u64,
     sent_ms: u64,
     h264: bool,
+    adaptive: bool,
+    #[serde(skip)]
+    negotiated: bool,
+    #[serde(skip)]
+    originals: [Original; 5],
     frames: Vec<Image>,
 }
 #[derive(Serialize, Clone)]
@@ -240,8 +245,35 @@ struct Image {
     preview: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repeat_ms: Option<u64>,
     #[serde(skip)]
     payload: Arc<Vec<u8>>,
+}
+
+// A bounded comparison buffer avoids pinning the driver's rotating Arc or
+// an encoder output slot. Require exact equality, including JPEG metadata.
+#[derive(Default)]
+struct Original {
+    bytes: Vec<u8>,
+    last: u64,
+    sent: u64,
+}
+
+impl Original {
+    fn compare(&mut self, image: &mut Image) {
+        if image.preview || image.previous_ms.is_some() || image.captured_ms <= self.last {
+            return;
+        }
+        let last = std::mem::replace(&mut self.last, image.captured_ms);
+        if last != 0 && self.last - self.sent < 1000 && self.bytes == *image.payload {
+            image.repeat_ms = Some(last);
+            image.bytes = 0;
+        } else {
+            self.sent = self.last;
+            self.bytes.clone_from(&image.payload);
+        }
+    }
 }
 
 impl Header<'_> {
@@ -250,8 +282,13 @@ impl Header<'_> {
         line: &[u8],
         now: u64,
         policy: &mut Preview,
-    ) -> Option<(u8, Option<usize>)> {
+    ) -> Option<(u8, Option<usize>, u8)> {
         let (request, nonce) = std::str::from_utf8(line).ok()?.rsplit_once(' ')?;
+        let (request, quality) = match request.rsplit_once(" adaptive=") {
+            Some((base, q @ ("0" | "1" | "2"))) => (base, Some(q.parse::<u8>().ok()?)),
+            Some(_) => return None,
+            None => (request, None),
+        };
         let (request, video) = match request.rsplit_once(" avc=") {
             Some((base, slot)) if self.h264 && slot.len() == 1 => {
                 (base, Some(slot.parse::<usize>().ok()?))
@@ -268,6 +305,13 @@ impl Header<'_> {
         {
             return None;
         }
+        self.negotiated = quality.is_some();
+        for (cache, rate) in self.originals.iter_mut().zip(policy.rates()) {
+            if !self.negotiated || rate == 0 {
+                *cache = Original::default();
+            }
+        }
+        let level = policy.quality(quality.unwrap_or(0));
         self.nonce = id;
         self.received_ms = now;
         self.frames.clear();
@@ -278,6 +322,7 @@ impl Header<'_> {
                 LIVE
             },
             video,
+            if self.negotiated { level } else { 0 },
         ))
     }
 
@@ -311,28 +356,39 @@ impl Header<'_> {
                     .then_some((frame, age))
             })
             .chain(raw.map(|r| (&r.frame, now.saturating_sub(clock.ms(r.at)))));
-        preview.choose(now, true, live, |(name, jpeg), age, small, video| {
-            let image = Image {
-                name,
-                bytes: jpeg.len(),
-                captured_ms: now - age,
-                preview: small,
-                previous_ms: None,
-                payload: jpeg,
-            };
-            if raw.is_some_and(|r| r.frame.0 == name) {
-                // Busy raw jobs are dropped, never passed through as JPEG.
-                if let Some(worker) = encoder.as_mut() {
-                    let _ = worker.submit(image, video);
-                }
-            } else if let Some(worker) = encoder.as_mut().filter(|e| video && e.direct.is_none()) {
-                if let Err(image) = worker.submit(image, true) {
+        let repeated =
+            |i: usize, frame: &Frame| self.negotiated && self.originals[i].bytes == *frame.1;
+        preview.choose(
+            now,
+            true,
+            live,
+            repeated,
+            |(name, jpeg), age, small, video| {
+                let image = Image {
+                    name,
+                    bytes: jpeg.len(),
+                    captured_ms: now - age,
+                    preview: small,
+                    previous_ms: None,
+                    repeat_ms: None,
+                    payload: jpeg,
+                };
+                if let Some(capture) = raw.filter(|r| r.frame.0 == name) {
+                    // Busy raw jobs are dropped, never passed through as JPEG.
+                    if let Some(worker) = encoder.as_mut() {
+                        let _ = worker.submit_source(image, video, capture.mapped.clone());
+                    }
+                } else if let Some(worker) =
+                    encoder.as_mut().filter(|e| video && e.direct.is_none())
+                {
+                    if let Err(image) = worker.submit(image, true) {
+                        self.frames.push(image);
+                    }
+                } else {
                     self.frames.push(image);
                 }
-            } else {
-                self.frames.push(image);
-            }
-        });
+            },
+        );
         // The metadata order is also the vectored body order. Preserve
         // sibling order on ties and never copy payloads to sort them.
         if self.frames.len() > 1 {
@@ -354,6 +410,13 @@ impl Header<'_> {
         clock: &Clock,
         header: &mut Vec<u8>,
     ) -> io::Result<usize> {
+        if self.negotiated {
+            for image in &mut self.frames {
+                if let Some(i) = NAMES.iter().position(|&name| name == image.name) {
+                    self.originals[i].compare(image);
+                }
+            }
+        }
         self.sent_ms = clock.now();
         header.clear();
         header.extend_from_slice(&[0; 4]);
@@ -367,7 +430,7 @@ impl Header<'_> {
         let mut slices = [IoSlice::new(&[]); 6];
         slices[0] = IoSlice::new(header);
         for (slot, meta) in slices[1..].iter_mut().zip(&self.frames) {
-            *slot = IoSlice::new(&meta.payload);
+            *slot = IoSlice::new(&meta.payload[..meta.bytes]);
         }
         let mut pending = &mut slices[..self.frames.len() + 1];
         let mut total = 0;
@@ -410,6 +473,9 @@ async fn serve(
     let mut failed = false;
     let mut header = Header {
         h264: backend.is_some(),
+        adaptive: true,
+        negotiated: false,
+        originals: Default::default(),
         binding,
         nonce: 0,
         received_ms: 0,
@@ -433,7 +499,7 @@ async fn serve(
                 while let Some(end) = line[..used].iter().position(|b| *b == b'\n') {
                     let received = Instant::now();
                     if received >= expires { return Ok(()) }
-                    let Some((mode, slot)) = header.renew(&line[..end], clock.ms(received), &mut preview)
+                    let Some((mode, slot, level)) = header.renew(&line[..end], clock.ms(received), &mut preview)
                         else { return Ok(()) };
                     expires = received + LEASE;
                     header.send(&socket,clock,&mut metadata).await?;
@@ -441,10 +507,15 @@ async fn serve(
                         encoder = None;
                         selected = slot;
                     }
+                    // A profile switch starts a new IDR chain. Throttle
+                    // restarts and keep the working encoder until eligible.
+                    if encoder.as_ref().is_some_and(|e| e.level != level) && received >= cooldown {
+                        encoder = None;
+                    }
                     if slot.is_some() && !failed && encoder.is_none() && received >= cooldown {
                         cooldown = received + Duration::from_secs(3);
                         let direct = slot.filter(|i| Some(*i) == direct_index).map(|i| NAMES[i]);
-                        encoder = backend.and_then(|backend| h264::Encoder::start(backend,direct));
+                        encoder = backend.and_then(|backend| h264::Encoder::start(backend,direct,level));
                         failed = encoder.is_none();
                     }
                     if encoder.is_none() {
@@ -522,5 +593,54 @@ async fn serve(
                 header.frames.clear();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+    #[test]
+    fn stationary_originals_refresh_and_never_substitute_video_or_small_previews() {
+        let mut cache = Original::default();
+        let data = Arc::new(vec![7; 24 * 1024]);
+        let mut sent = 0;
+        for i in 0..100 {
+            let mut image = Image {
+                name: "front_left",
+                bytes: data.len(),
+                captured_ms: 1000 + i * 100,
+                preview: false,
+                previous_ms: None,
+                repeat_ms: None,
+                payload: data.clone(),
+            };
+            cache.compare(&mut image);
+            sent += image.bytes;
+            if i % 10 == 0 {
+                assert_eq!(image.bytes, data.len());
+                assert!(image.repeat_ms.is_none());
+            } else {
+                assert_eq!(image.bytes, 0);
+                assert_eq!(image.repeat_ms, Some(image.captured_ms - 100));
+            }
+            for previous_ms in [None, Some(0)] {
+                let mut different = Image {
+                    preview: true,
+                    previous_ms,
+                    repeat_ms: None,
+                    captured_ms: image.captured_ms + 20,
+                    bytes: data.len(),
+                    ..image.clone()
+                };
+                cache.compare(&mut different);
+                assert_eq!(different.bytes, data.len());
+                assert!(different.repeat_ms.is_none());
+            }
+        }
+        assert_eq!(sent, 10 * data.len());
+        eprintln!(
+            "100 static JPEG samples: {} -> {sent} payload bytes",
+            100 * data.len()
+        );
     }
 }

@@ -174,7 +174,15 @@ impl CameraEvents {
             }
             if slot.is_yuyv {
                 if direct {
-                    raw = Capture::new(name, bytes.clone(), *at);
+                    raw = if let Some(lease) = &slot.mapped {
+                        Some(Capture {
+                            frame: (name, bytes.clone()),
+                            at: *at,
+                            mapped: Some(lease.clone()),
+                        })
+                    } else {
+                        Capture::new(name, bytes.clone(), *at)
+                    };
                 }
             } else {
                 jpeg.push(((name, bytes.clone()), *at));

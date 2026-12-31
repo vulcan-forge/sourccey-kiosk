@@ -209,3 +209,35 @@ fn capture_reaches_real_native_socket_without_another_telemetry_tick() {
         thread::yield_now();
     }
 }
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+#[test]
+fn mapped_capture_keeps_ownership_across_a_copy_fallback_and_never_leaks_into_jpeg() {
+    use super::super::{dma::Lease, yuyv::SIZE};
+    let cameras = fake_cameras();
+    let source = CameraEvents::new(cameras.clone());
+    source.observed();
+    source.subscribe([12, 0, 0, 0, 0], Some("front_left"));
+    let slot = &cameras.slots[0];
+    let bytes = Arc::new(vec![77; SIZE]);
+    let stamp = Instant::now();
+    {
+        let mut guard = slot.lock().unwrap();
+        guard.is_yuyv = true;
+        guard.mapped_capture(stamp, Lease::synthetic(bytes.clone()));
+    }
+    let mut jpeg = Vec::new();
+    let raw = source.latest(&mut jpeg).unwrap();
+    assert!(jpeg.is_empty() && raw.frame.1.is_empty());
+    assert!(cameras.frames().is_empty());
+    slot.lock()
+        .unwrap()
+        .capture(Instant::now(), &vec![31; SIZE]);
+    let copy = source.latest(&mut jpeg).unwrap();
+    assert!(copy.mapped.is_none());
+    assert_eq!(copy.frame.1[0], 31);
+    let lease = raw.mapped.unwrap();
+    assert!(lease.read(|data| data.as_ptr() == bytes.as_ptr() && data[0] == 77));
+    drop(lease);
+    assert_eq!(Arc::strong_count(&bytes), 1);
+}

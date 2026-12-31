@@ -24,6 +24,7 @@ pub struct Policy {
     full: [u64; 5],
     extra: [u64; 5],
     level: u8,
+    remote_level: u8,
     clear_windows: u8,
     window: u64,
     sent_bytes: u64,
@@ -97,7 +98,11 @@ impl Policy {
     }
 
     pub fn level(&self) -> u8 {
-        self.level
+        self.level.max(self.remote_level)
+    }
+
+    pub(super) fn remote_level(&mut self, level: u8) {
+        self.remote_level = level;
     }
 
     pub fn record(&mut self, now: u64, bytes: usize, sent: bool) {
@@ -157,7 +162,7 @@ impl Policy {
             *self = Self::default();
             return [Slot::Full; 5];
         }
-        let (baseline, ceiling) = match self.level {
+        let (baseline, ceiling) = match self.level() {
             0 => (5, 15),
             1 => (4, 12),
             _ => (4, 8),
@@ -185,7 +190,9 @@ impl Policy {
                     0
                 }
             };
-            let baseline = if native && self.video == Some(i) {
+            // Leave a supplemental slot even on a 4 FPS congested feed.
+            // Preserve three full originals per second for photo requests.
+            let baseline = if native && (self.video == Some(i) || self.remote_level > 0) {
                 3
             } else if native {
                 self.target[i].clamp(3, baseline)
@@ -213,6 +220,25 @@ mod tests {
     use super::*;
     const ID: &str = "dev:boot:v1";
     const LIVE: &[u8] = b"dev:boot:v1 preview front_left:15,wrist_left:3";
+
+    #[test]
+    fn a_four_fps_congested_feed_can_still_send_scaled_previews() {
+        let mut policy = Policy::default();
+        let (mut full, mut scaled) = (0, 0);
+        for tick in 0..300 {
+            let now = tick * 1000 / 30;
+            if tick % 30 == 0 {
+                assert!(policy.request(now, ID, b"dev:boot:v1 preview front_left:4"));
+                policy.remote_level(2);
+            }
+            match policy.select_native(now)[0] {
+                Slot::Full => full += 1,
+                Slot::Extra => scaled += 1,
+                Slot::Skip => (),
+            }
+        }
+        assert_eq!((full, scaled), (30, 9));
+    }
 
     #[test]
     fn independent_capture_clocks_preserve_sibling_budgets() {

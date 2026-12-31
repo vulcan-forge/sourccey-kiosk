@@ -72,7 +72,18 @@ fn camera_fixture() {
         let jpeg = frames[index]
             .iter()
             .filter(|f| Some(f.0) != direct)
-            .map(|f| (f.clone(), at))
+            // A stationary sibling exercises repeat notices and Studio's
+            // quiet classification while the other four scenes change.
+            .map(|f| {
+                (
+                    if f.0 == "wrist_right" {
+                        frames[0][4].clone()
+                    } else {
+                        f.clone()
+                    },
+                    at,
+                )
+            })
             .collect::<Vec<_>>();
         let source = direct.and_then(|name| Capture::new(name, raw[index].clone(), at));
         host.route_direct(&jpeg, source, &mut serde_json::json!({"capabilities":{}}));
@@ -385,4 +396,50 @@ fn unsupported_raw_capture_keeps_jpeg_and_retires_encoder() {
     assert_eq!(header(&mut socket)["frames"][0]["bytes"], source.len());
     socket.read_exact(&mut bytes).unwrap();
     assert_eq!(bytes, *source);
+}
+
+#[test]
+fn negotiated_repeats_skip_exact_originals_and_reset_when_hidden() {
+    let host = server();
+    let mut socket = connect(&host);
+    writeln!(socket, "{BINDING} preview front_left:15 adaptive=0 1").unwrap();
+    assert_eq!(header(&mut socket)["adaptive"], true);
+    wait_for(&host, true, 1);
+    let frame = |socket: &mut TcpStream, value: u8| {
+        thread::sleep(Duration::from_millis(108));
+        let jpeg = vec![255, 216, value, 255, 217];
+        host.publish(&[(("front_left", jpeg.clone().into()), Instant::now())]);
+        let meta = header(socket)["frames"][0].clone();
+        let mut body = vec![0; meta["bytes"].as_u64().unwrap() as usize];
+        socket.read_exact(&mut body).unwrap();
+        if !body.is_empty() {
+            assert_eq!(body, jpeg);
+        }
+        meta
+    };
+    let first = frame(&mut socket, 8);
+    assert_eq!(first["bytes"], 5);
+    let next = frame(&mut socket, 8);
+    assert_eq!(next["bytes"], 0);
+    assert_eq!(next["repeatMs"], first["capturedMs"]);
+    let changed = frame(&mut socket, 9);
+    assert_eq!(changed["bytes"], 5);
+    assert!(changed["repeatMs"].is_null());
+    writeln!(socket, "{BINDING} preview - adaptive=0 2").unwrap();
+    assert_eq!(header(&mut socket)["nonce"], 2);
+    writeln!(socket, "{BINDING} preview front_left:15 adaptive=0 3").unwrap();
+    assert_eq!(header(&mut socket)["nonce"], 3);
+    assert_eq!(frame(&mut socket, 9)["bytes"], 5);
+    writeln!(socket, "{BINDING} preview front_left:15 4").unwrap();
+    assert_eq!(header(&mut socket)["nonce"], 4);
+    assert_eq!(frame(&mut socket, 9)["bytes"], 5);
+}
+
+#[test]
+fn unsupported_quality_cannot_enable_native_routing() {
+    let host = server();
+    let mut socket = connect(&host);
+    writeln!(socket, "{BINDING} preview front_left:12 adaptive=3 1").unwrap();
+    assert!(matches!(socket.read(&mut [0; 1]), Ok(0) | Err(_)));
+    assert!(!host.active());
 }

@@ -27,12 +27,16 @@ const IDLE_PERIOD: Duration = Duration::from_millis(200);
 const READER_GRACE: Duration = Duration::from_secs(1);
 const WARM_FOR: Duration = Duration::from_secs(4);
 
+pub(crate) mod dma;
 pub(crate) mod events;
 pub mod yuyv;
 pub type Frame = (&'static str, Arc<Vec<u8>>);
 #[derive(Default)]
 struct Slot {
     last: Option<(Instant, Arc<Vec<u8>>)>,
+    // Only present for direct raw capture. In that case last stores
+    // the capture timestamp and an empty scheduling handle, never pixels.
+    mapped: Option<dma::Lease>,
     retired: Option<Arc<Vec<u8>>>,
     error: Option<String>,
     sequence: u64,
@@ -85,6 +89,7 @@ impl Slot {
                 return;
             }
         }
+        self.mapped = None;
         self.store(stamp, payload);
         if native {
             self.preview_ready();
@@ -121,7 +126,24 @@ impl Slot {
         self.error = None;
         self.sequence = self.sequence.wrapping_add(1);
     }
+    fn mapped_capture(&mut self, stamp: Instant, lease: dma::Lease) {
+        debug_assert!(self.is_yuyv);
+        let native = self.preview_demand();
+        if self.mapped.is_none() {
+            self.last = Some((stamp, Arc::default()));
+            self.retired = None;
+        } else if let Some((at, _)) = &mut self.last {
+            *at = stamp;
+        }
+        self.mapped = Some(lease);
+        self.error = None;
+        self.sequence = self.sequence.wrapping_add(1);
+        if native {
+            self.preview_ready();
+        }
+    }
     fn failed(&mut self, error: io::Error) {
+        self.mapped = None;
         self.last = None;
         self.retired = None;
         self.error = Some(error.to_string());
@@ -150,19 +172,30 @@ impl Cameras {
                 let mut can_try_raw = true;
                 while !quit.load(Ordering::Relaxed) {
                     let raw = can_try_raw && slot.lock().unwrap().wants_yuyv(Instant::now());
-                    let res = capture(path, raw, &quit, |at, frame| {
+                    let res = capture(path, raw, &quit, |at, frame, mapped| {
                         let mut current = slot.lock().unwrap();
                         if current.is_yuyv != raw {
+                            current.mapped = None;
                             current.last = None;
                             current.retired = None;
                             current.is_yuyv = raw;
                         }
-                        current.capture(at, frame);
+                        if let Some(lease) = mapped {
+                            current.mapped_capture(at, lease);
+                        } else {
+                            current.capture(at, frame);
+                        }
                         pause = Duration::from_millis(50);
                         // Exit the capture loop before reopening in another
                         // format. No other thread opens this camera.
                         raw == (can_try_raw && current.wants_yuyv(Instant::now()))
                     });
+                    if raw {
+                        let mut slot = slot.lock().unwrap();
+                        if slot.mapped.take().is_some() {
+                            slot.last = None;
+                        }
+                    }
                     if let Err(e) = res {
                         if raw {
                             // Driver refusal, bad layout or a raw stream stall.
@@ -261,7 +294,7 @@ fn capture(
     _: &str,
     _: bool,
     _: &AtomicBool,
-    _: impl FnMut(Instant, &[u8]) -> bool,
+    _: impl FnMut(Instant, &[u8], Option<dma::Lease>) -> bool,
 ) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -350,7 +383,7 @@ mod v4l2 {
     }
     // ioctl size comes from the actual backing object to avoid kernel writes
     // past the Rust allocation. All members accept every bit pattern.
-    fn call<T>(fd: RawFd, n: u32, data: &mut T) -> io::Result<()> {
+    pub(super) fn call<T>(fd: RawFd, n: u32, data: &mut T) -> io::Result<()> {
         let code = 0xc0005600u32 | ((size_of::<T>() as u32) << 16) | n;
         if unsafe { libc::ioctl(fd, code as _, data) } < 0 {
             return Err(io::Error::last_os_error());
@@ -384,7 +417,7 @@ mod v4l2 {
         path: &str,
         raw: bool,
         quit: &AtomicBool,
-        mut publish: impl FnMut(Instant, &[u8]) -> bool,
+        mut publish: impl FnMut(Instant, &[u8], Option<dma::Lease>) -> bool,
     ) -> io::Result<()> {
         let file = OpenOptions::new()
             .read(true)
@@ -419,10 +452,17 @@ mod v4l2 {
         rate[4] = 30;
         let _ = call(fd, 22, &mut rate); // S_PARM, optional on fixed-rate devices
 
-        // One buffer for USB and one for dequeue/copy. Drivers can raise
-        // the minimum. No mapped buffer escapes this thread.
-        let mut req = [2u32, VIDEO, MMAP, 0, 0];
-        call(fd, 8, &mut req)?;
+        // Only opt-in raw streams can lend exported buffers. Keep the
+        // standard MMAP path ready if export fails or the pool is busy.
+        let shared = raw && std::env::var("SOURCCEY_H264_DMABUF").as_deref() == Ok("1");
+        let mut req = [if shared { 4u32 } else { 2 }, VIDEO, MMAP, 0, 0];
+        if let Err(error) = call(fd, 8, &mut req) {
+            if !shared {
+                return Err(error);
+            }
+            req = [2, VIDEO, MMAP, 0, 0];
+            call(fd, 8, &mut req)?;
+        }
         if !(2..=8).contains(&req[0]) {
             return Err(invalid());
         }
@@ -452,7 +492,24 @@ mod v4l2 {
                 return Err(invalid());
             }
             regions.push(region);
-            call(fd, 15, &mut b)?;
+        }
+        let mut pool = if shared && regions.iter().all(|r| r.1 >= yuyv::SIZE) {
+            dma::Pool::export(fd, req[0])
+        } else {
+            None
+        };
+        if shared {
+            eprintln!(
+                "{path}: {}",
+                if pool.is_some() {
+                    "DMA-BUF exports available for raw capture"
+                } else {
+                    "DMA-BUF export unavailable, using copied MMAP capture"
+                }
+            );
+        }
+        for i in 0..req[0] {
+            call(fd, 15, &mut Buffer::new(i))?;
         }
         if unsafe { libc::ioctl(fd, 0x40045612 as _, &VIDEO) } < 0 {
             return Err(io::Error::last_os_error());
@@ -467,6 +524,14 @@ mod v4l2 {
         while !quit.load(Ordering::Relaxed) {
             if last.elapsed() > Duration::from_secs(1) {
                 return Err(io::ErrorKind::TimedOut.into());
+            }
+            if let Some(pool) = &mut pool {
+                pool.reclaim(|index, mapping| {
+                    if !mapping.reusable() {
+                        return Err(invalid());
+                    }
+                    call(fd, 15, &mut Buffer::new(index))
+                })?;
             }
             let rc = unsafe { libc::poll(&mut poll, 1, 100) };
             if rc < 0 {
@@ -490,6 +555,22 @@ mod v4l2 {
             if b.used as usize > region.1 {
                 return Err(invalid());
             }
+            if let Some(stamp) = at.filter(|_| b.flags & 0x40 == 0 && b.used as usize == yuyv::SIZE)
+            {
+                // SAFETY: this is the current DQBUF index, validated above.
+                // A leased buffer skips QBUF until reclaim has exclusive access.
+                if let Some(lease) = pool
+                    .as_mut()
+                    .and_then(|p| unsafe { p.lease(b.index as usize) })
+                {
+                    if !publish(stamp, &[], Some(lease)) {
+                        return Ok(());
+                    }
+                    last = stamp;
+                    // Requeue on the capture thread after all readers drop.
+                    continue;
+                }
+            }
             // Only borrow after DQBUF and before QBUF. The owned JPEG is one
             // copy regardless of the number of consumers.
             let data =
@@ -501,7 +582,7 @@ mod v4l2 {
                     jpeg(data)
                 };
                 if let Some(frame) = valid {
-                    if !publish(at, frame) {
+                    if !publish(at, frame, None) {
                         return Ok(());
                     }
                     last = at;

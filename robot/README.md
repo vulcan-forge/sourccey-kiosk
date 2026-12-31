@@ -262,7 +262,7 @@ together, the highest requested FPS is sent first, with stable ties.
 A socket write already in progress runs to completion.
 
 The encoder shares capture buffers until its input write finishes.
-Only exclusively owned output buffers can be reused. Device capture
+Only exclusively owned output buffers can be reused. The default capture path
 and FFmpeg pipes still involve copies. To check allocation reuse without
 opening hardware, run
 `cargo test --locked --lib benchmark_packet_reuse -- --ignored --nocapture`.
@@ -276,6 +276,29 @@ Run `cargo test --locked --test native_camera` for loopback tests. The optional
 prints a random loopback address and accepts the synthetic binding
 `test-01:test-boot:sourccey-v1-p3-mirrored` for a Studio integration run.
 No hardware is opened.
+
+### Adaptive playback
+
+When the header advertises `adaptive: true`, a reader can append
+`adaptive=0`, `adaptive=1` or `adaptive=2` after any `avc=N` and before
+the nonce. The stricter of this request and local congestion controls
+supplemental JPEG scaling and the H.264 profile on renewal. The three
+video profiles target 400, 240 and 120 kbit/s at 320 × 240, 240 × 180
+and 160 × 120 respectively. Profile restarts are rate limited to one
+every three seconds and start a new keyframe chain. The encoder scales
+JPEGs during decode and packed YUYV in FFmpeg. Original photo slots
+remain full size.
+
+The suffix also opts into byte-exact original JPEG repeats. Each repeat
+carries a new `capturedMs`, zero bytes and `repeatMs` naming the preceding
+original capture for this feed. The first sample at least one second
+after the last full payload refreshes that payload. Hidden cameras and
+disconnects discard references. A reader without the suffix always
+receives complete images. Protocol 3 and the relay are unchanged.
+
+With FFmpeg and ffprobe available, run
+`cargo test --locked --lib adaptive_encoder_outputs -- --ignored`
+to check all three profiles with synthetic JPEG and packed input.
 
 ### Optional hardware H.264 previews
 
@@ -293,8 +316,18 @@ Studio may request one eligible camera at 8 FPS or more by inserting
 At least three original JPEG slots per second remain scheduled on this
 feed. Additional slots may use a persistent low-delay Annex B encoder.
 By default the host decodes each selected 320 × 240 camera JPEG into a
-reused RGB buffer on a separate thread and supplies the pixels to FFmpeg.
+reused planar YUV 4:2:0 buffer on a separate thread. At full resolution
+4:2:0 inputs decode directly into their destination planes. For 4:2:2
+the worker averages adjacent chroma rows. Other layouts and smaller
+profiles use a reusable YCbCr scratch buffer. The worker converts JPEG
+full range to video range before writing the planes to FFmpeg. This sends
+115,200 bytes per 320 × 240 image instead of 230,400 for RGB.
 The optional packed camera path below skips this decode.
+
+To compare both paths on synthetic frames using a software encoder,
+run `cargo test --locked --release --lib benchmark_planar_input -- --ignored --nocapture`.
+The benchmark times JPEG decode through receipt of each encoded packet
+after 20 warmup frames. It excludes camera capture, networking and display.
 Measure CPU cost and bandwidth on the target hardware before enabling
 this option for customers.
 
@@ -323,6 +356,22 @@ requesting YUYV. Mode transitions can cause a brief gap. Only tightly packed
 to the encoder as `yuyv422`, skipping both JPEG compression and decoding.
 Full-size slots convert the original capture into a JPEG on the same bounded
 worker. It reuses the source timestamp and never sends raw pixels to Studio.
+
+On validated 64-bit Linux hosts, set `SOURCCEY_H264_DMABUF=1` alongside
+the raw camera setting to try read-only DMA-BUF exports. This is disabled
+by default. Look for the export status in the host log. The camera owner
+requests four buffers and keeps at least two available to the device.
+Only a dequeued buffer can be leased. The encoder brackets its CPU read
+with DMA-BUF synchronization and releases its handle after the pipe write
+or JPEG conversion. The owner requeues the buffer after the last reference
+drops. A busy pool or unsupported export uses ordinary copied MMAP input.
+Synchronization failure retires the raw path. The FFmpeg stdin write
+still copies data. No GPU surface import is assumed.
+
+Validate on the intended camera and board with five live feeds, a photo
+request, a stalled viewer, disconnect and reconnect. Check for fresh
+images, stable capture cadence, and a return to MJPEG for ordinary readers.
+Unset `SOURCCEY_H264_DMABUF` to restore the default raw input path.
 
 A QA, protocol 3 or relay reader takes precedence and requests camera JPEGs.
 Idle or lost native demand also restores MJPEG. The camera thread latches

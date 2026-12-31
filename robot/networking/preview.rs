@@ -84,6 +84,11 @@ impl Preview {
         self.policy.rates()
     }
 
+    pub(super) fn quality(&mut self, requested: u8) -> u8 {
+        self.policy.remote_level(requested);
+        self.policy.level()
+    }
+
     pub(super) fn set_video(&mut self, index: Option<usize>) -> bool {
         self.policy.set_video(index)
     }
@@ -143,6 +148,7 @@ impl Preview {
                     * 1000.) as u64;
                 (frame, age)
             }),
+            |_, _| false,
             |frame, age, reduced, _| {
                 let name = frame.0;
                 video[name] = json!({"healthy":true,"age_ms":age});
@@ -164,6 +170,7 @@ impl Preview {
         now: u64,
         native: bool,
         frames: impl Iterator<Item = (&'a Frame, u64)> + Clone,
+        repeated: impl Fn(usize, &Frame) -> bool,
         mut emit: impl FnMut(Frame, u64, bool, bool),
     ) {
         let mut present = [!native; 5];
@@ -212,7 +219,10 @@ impl Preview {
             };
             let elapsed = self.previous[i].replace(now).map(|t| now.saturating_sub(t));
             let reduced = self.resized[i].take();
-            if next[i] == Slot::Extra {
+            // A zero-body original is cheaper and fresher than a resized
+            // preview. Avoid submitting another resize for an identical feed.
+            let same = (next[i] == Slot::Extra || reduced.is_some()) && repeated(i, frame);
+            if next[i] == Slot::Extra && !same {
                 pending.push((frame.clone(), age));
             }
             if slots[i] == Slot::Skip {
@@ -222,7 +232,7 @@ impl Preview {
                 emit(frame.clone(), age, false, true);
                 continue;
             }
-            if slots[i] == Slot::Extra {
+            if slots[i] == Slot::Extra && !same {
                 if let (Some((small, old_age, quality)), Some(dt @ 15..=80)) = (reduced, elapsed) {
                     if quality == level && old_age.saturating_add(dt) < 500 {
                         emit(small, old_age + dt, true, false);
@@ -311,7 +321,13 @@ mod tests {
         let (tx, done) = sync_channel(1);
         p.encoder = Some(Encoder { work, done });
         for now in [1000, 1033, 1066, 1099] {
-            p.choose(now, true, std::iter::once((&left, 10)), |_, _, _, _| {});
+            p.choose(
+                now,
+                true,
+                std::iter::once((&left, 10)),
+                |_, _| false,
+                |_, _, _, _| {},
+            );
         }
         tx.try_send(Batch {
             at: 1099,
@@ -323,6 +339,7 @@ mod tests {
             1110,
             true,
             std::iter::once((&right, 3)),
+            |_, _| false,
             |_, _, reduced, _| assert!(!reduced),
         );
         let mut received = None;
@@ -330,6 +347,7 @@ mod tests {
             1132,
             true,
             std::iter::once((&left, 10)),
+            |_, _| false,
             |frame, age, reduced, _| {
                 received = Some((frame.1.len(), age, reduced));
             },
