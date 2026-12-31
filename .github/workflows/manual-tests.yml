@@ -1,8 +1,13 @@
 name: Manual kiosk tests
+run-name: 'Native checks ${{ inputs.candidate || github.sha }}'
 
 on:
   workflow_dispatch:
     inputs:
+      candidate:
+        description: "Optional future release tag to prebuild on main (leave revision blank)"
+        required: false
+        type: string
       revision:
         description: "Commit, branch, or tag to test (blank uses the workflow commit)"
         required: false
@@ -31,13 +36,21 @@ jobs:
       - name: Resolve one commit for both test jobs
         id: revision
         env:
+          CANDIDATE: ${{ inputs.candidate }}
+          REVISION: ${{ inputs.revision }}
           REQUESTED_REVISION: ${{ inputs.revision || github.ref }}
         shell: bash
         run: |
           revision="$(git rev-parse HEAD)"
           requested="${REQUESTED_REVISION#refs/tags/}"
           release_tag=""
-          if [[ "$requested" == v* ]] && [[ "$(git rev-parse --verify "refs/tags/$requested^{commit}" 2>/dev/null || true)" == "$revision" ]]; then
+          if [[ -n "$CANDIDATE" ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            test "$revision" = "$GITHUB_SHA"
+            test -z "$REVISION"
+            python3 -c 'import os, sys; sys.path.insert(0, "deploy"); from updater import version_tuple; tag = os.environ["CANDIDATE"]; assert tag.startswith("v"); version_tuple(tag[1:], stable=False)'
+            release_tag="$CANDIDATE"
+          elif [[ "$requested" == v* ]] && [[ "$(git rev-parse --verify "refs/tags/$requested^{commit}" 2>/dev/null || true)" == "$revision" ]]; then
             python3 -c 'import sys; sys.path.insert(0, "deploy"); from updater import version_tuple; version_tuple(sys.argv[1][1:], stable=False)' "$requested"
             release_tag="$requested"
           fi
@@ -89,3 +102,11 @@ jobs:
           mode: test
           tag: ${{ needs.source.outputs.tag }}
           warm: ${{ needs.source.outputs.sha == github.sha }}
+      - name: Retain tested candidate binary
+        if: inputs.candidate != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.crate }}-arm64-${{ inputs.candidate }}-${{ github.run_attempt }}
+          path: ${{ matrix.crate }}/target/release/${{ matrix.crate == 'kiosk' && 'sourccey-gtk4' || 'sourccey-host' }}
+          if-no-files-found: error
+          retention-days: 7

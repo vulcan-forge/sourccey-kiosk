@@ -12,6 +12,27 @@ pull requests do not start release builds. Tags must use
 `kiosk/Cargo.toml` and its lockfile from that tag. Check the reviewed revision
 with [the native suite](../kiosk/README.md) before release.
 
+### Optional preparation on main
+
+In Actions, run **Manual kiosk tests** on main with the planned tag in
+`candidate` and leave `revision` empty. For example, use
+`gh workflow run manual-tests.yml --ref main -f candidate=v0.0.2-rc.25`.
+Wait for success and tag that exact commit. This prepares two unsigned
+ARM64 binaries without creating a tag, signing anything or publishing.
+The release accepts a complete pair from one successful attempt of that
+workflow on main at the same SHA and version. Artifacts expire after seven
+days. Missing, expired or mismatched pairs trigger a normal native build.
+Measure preparation separately when comparing tag-to-publication times.
+
+The manual suite warms a Docker image built from
+`scripts/release/arm64.Dockerfile` and separate Cargo caches. Run it on main
+with both inputs blank to warm just the environment. Image keys follow the
+Dockerfile. Update the recipe to refresh the base OS or compiler. A cold
+runner builds the same image locally. Only the build steps use this image.
+Signing and publication stay on separate runners.
+
+### Packaging and release
+
 The workflow validates signing configuration and versions. Separate native
 ARM64 jobs compile the host and GTK4 UI in parallel on Debian 12 with Rust
 1.100.0. Both use locked dependencies, Rust caches, formatting and Clippy.

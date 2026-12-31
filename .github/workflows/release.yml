@@ -14,6 +14,12 @@ permissions:
 
 jobs:
   validate:
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      prepared: ${{ steps.lookup.outputs.run }}
+      suffix: ${{ steps.lookup.outputs.suffix }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -39,59 +45,32 @@ jobs:
         run: |
           python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
           python3 scripts/release/release.py validate "$RELEASE_TAG"
+      - name: Look for a tested pair from main
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/prebuilt.py
 
   build:
     needs: validate
+    if: needs.validate.outputs.prepared == ''
     strategy:
       matrix:
         include:
           - crate: kiosk
             binary: sourccey-gtk4
-            dependencies: libgtk-4-dev
           - crate: robot
             binary: sourccey-host
-            dependencies: libzmq5
     runs-on: ubuntu-24.04-arm
-    container: debian:bookworm
     steps:
-      - name: Prepare native toolchain
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git python3 build-essential pkg-config zstd ${{ matrix.dependencies }}
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Stamp application versions from the pushed tag
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
-          python3 scripts/release/release.py validate "$RELEASE_TAG"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/native
         with:
-          toolchain: "1.100.0"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ${{ matrix.crate }}
-          shared-key: bookworm-arm64-${{ matrix.crate }}
-          cache-workspace-crates: true
-      - name: Check and compile once
-        working-directory: ${{ matrix.crate }}
-        run: |
-          cargo fmt --check
-          cargo clippy --release --locked --all-features --all-targets -- -D warnings
-          cargo build --release --locked --all-features
-      - name: Probe ARM64 output without accessing hardware
-        working-directory: ${{ matrix.crate }}
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          if [ "${{ matrix.crate }}" = kiosk ]; then
-            test "$(target/release/sourccey-gtk4 --version)" = "${RELEASE_TAG#v}"
-          else
-            target/release/sourccey-host --self-test
-          fi
+          crate: ${{ matrix.crate }}
+          mode: release
+          tag: ${{ github.ref_name }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.crate }}-arm64
@@ -101,7 +80,14 @@ jobs:
           retention-days: 1
 
   arm64:
-    needs: build
+    needs: [validate, build]
+    if: >-
+      !cancelled() && needs.validate.result == 'success' &&
+      (needs.build.result == 'success' ||
+       (needs.build.result == 'skipped' && needs.validate.outputs.prepared != ''))
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -115,11 +101,15 @@ jobs:
           python3 scripts/release/release.py validate "$RELEASE_TAG"
       - uses: actions/download-artifact@v4
         with:
-          name: kiosk-arm64
+          name: kiosk-arm64${{ needs.validate.outputs.suffix }}
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.validate.outputs.prepared || github.run_id }}
           path: kiosk/target/release
       - uses: actions/download-artifact@v4
         with:
-          name: robot-arm64
+          name: robot-arm64${{ needs.validate.outputs.suffix }}
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.validate.outputs.prepared || github.run_id }}
           path: robot/target/release
       - name: Assemble and verify ARM64 Debian package
         run: |
@@ -156,6 +146,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     needs: arm64
+    if: "!cancelled() && needs.arm64.result == 'success'"
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -184,8 +175,10 @@ jobs:
           assert manifest["source"]["commit"] == os.environ["GITHUB_SHA"], "Artifact source differs from tag"
           assert manifest["source"]["runtime"] == json.loads(Path("deploy/robot/runtime.json").read_text()), "Runtime pins differ"
           PY
-      - name: Install the isolated Spaces publishing tool
-        run: python3 -m pip install --user uv==0.8.4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.4"
+          enable-cache: false
       - name: Stage and verify the immutable DigitalOcean version folder
         env:
           SPACES_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
@@ -194,14 +187,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          "$HOME/.local/bin/uv" run scripts/release/publish-spaces.py --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG"
+          uv run scripts/release/publish-spaces.py --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG" --result-json "$RUNNER_TEMP/kiosk-publish.json"
       - name: Publish or verify the identical GitHub mirror
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: python3 scripts/release/publish-github.py --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG"
       - name: Promote verified stable discovery last
-        id: promote
+        if: "!contains(github.ref_name, '-')"
         env:
           SPACES_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
           SPACES_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
@@ -209,9 +202,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          options=()
-          if [[ "$RELEASE_TAG" != *-* ]]; then options+=(--latest); fi
-          "$HOME/.local/bin/uv" run scripts/release/publish-spaces.py --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG" --result-json "$RUNNER_TEMP/kiosk-publish.json" "${options[@]}"
+          uv run scripts/release/publish-spaces.py --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG" --result-json "$RUNNER_TEMP/kiosk-publish.json" --latest
+      - name: Record verified release
+        id: promote
+        run: |
           python3 - <<'PY'
           import json, os
           from pathlib import Path
