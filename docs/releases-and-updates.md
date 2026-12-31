@@ -48,6 +48,49 @@ marked commit. Retry a transient dispatch failure on the same SHA, or
 choose a new tag for changed source. Never move a tag. Without a matching
 trailer, the usual prepared-pair or source-build behavior still applies.
 
+### Prewarm for the next RC
+
+For UI changes, dispatch the manual suite on the current remote main
+**before** pushing the next commit. Two temporary hosted ARM64 runners
+and a test runner load the environment and wait up to 180 polls. No
+candidate compilation or tests start until the exact SHA lands on main.
+Waiting consumes runner time.
+
+Make one commit with the matching `Kiosk-Candidate` trailer above. It
+must have the current remote main as its only parent. If you change any
+of the build inputs listed in the diff below, use the after-push dispatch
+instead.
+
+```sh
+tag=v0.0.2-rc.28  # choose an unused version
+sha=$(git rev-parse HEAD)
+git fetch origin main &&
+  test "$(git show -s --format=%P HEAD)" = "$(git rev-parse origin/main)" &&
+  test "$(git show -s --format='%(trailers:key=Kiosk-Candidate,valueonly)' HEAD)" = "$tag" &&
+  git diff --quiet origin/main HEAD -- .github .cargo scripts/release robot kiosk/Cargo.lock kiosk/Cargo.toml &&
+  git tag -a "$tag" -m "Sourccey Kiosk $tag" "$sha" &&
+  gh workflow run manual-tests.yml --ref main -f candidate="$tag" -f next_sha="$sha"
+```
+
+Once both native jobs have started their containers and are waiting for
+main, push the commit and tag together. Avoid a second dispatch while
+the first is waiting.
+
+```sh
+git push --atomic origin "$sha:refs/heads/main" "refs/tags/$tag"
+```
+
+GitHub records the dispatch on the parent. Every job fetches the new main
+commit and checks its parent, inputs, trailer and clean checkout before
+testing. The signer independently checks parent compatibility and requires
+both binaries from one successful run and attempt, with the exact tag and
+target SHA in their names. If prewarming fails, dispatch the ordinary
+candidate on the pushed main SHA without `next_sha` and rerun the failed
+release if needed. Keep the original tag.
+
+Report elapsed time from prewarm dispatch and from push separately, ending
+both measurements at the same kiosk readiness event.
+
 ### Build caches
 
 The manual suite warms a Docker image built from
