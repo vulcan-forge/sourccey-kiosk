@@ -7,6 +7,10 @@ inputs:
   mode:
     required: true
     description: test or release
+  next-sha:
+    required: false
+    description: Optional next main commit to wait for after setup
+    default: ''
   warm:
     required: false
     description: Save from a trusted main checkout only
@@ -71,20 +75,15 @@ runs:
           ${{ runner.temp }}/cargo/registry
           ${{ inputs.crate }}/target/release
         key: cargo-arm64-v2-${{ inputs.crate }}-${{ hashFiles('scripts/release/arm64.Dockerfile', 'kiosk/Cargo.lock', 'robot/Cargo.lock') }}
-    - name: Compile and probe native output
+    - name: Start Bookworm builder
       shell: bash
       env:
         RELEASE_TAG: ${{ inputs.tag }}
         CRATE: ${{ inputs.crate }}
-        MODE: ${{ inputs.mode }}
         IMAGE_HIT: ${{ steps.image.outputs.cache-hit }}
         HOST_HIT: ${{ steps.host.outputs.cache-hit }}
       run: |
         set -euo pipefail
-        if [[ -n $RELEASE_TAG ]]; then
-          python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
-          python3 scripts/release/release.py validate "$RELEASE_TAG"
-        fi
         mounts=()
         if [[ $IMAGE_HIT == true ]]; then
           for dir in usr opt; do
@@ -95,23 +94,50 @@ runs:
           # Preserve Cargo's source and output timestamps together. A different
           # source tree gets dependencies only. Never run stale test results.
           host="$RUNNER_TEMP/host"
-          if [[ $HOST_HIT == true ]]; then
-            diff -qr --exclude=target --exclude=__pycache__ robot "$host"
-          else
+          if [[ $HOST_HIT != true ]]; then
             cp -a robot "$host"
           fi
           mounts+=(-v "$host:/src/robot")
         fi
         mkdir -p "$RUNNER_TEMP/cargo"
-        docker run --rm --user "$(id -u):$(id -g)" \
+        docker run -d --rm --name kiosk-build --user "$(id -u):$(id -g)" \
           -e HOST_HIT -e HOME=/tmp -e CARGO_HOME=/cargo -e RELEASE_TAG -e RUSTUP_HOME=/opt/rustup \
           -e PATH=/opt/cargo/bin:/usr/local/bin:/usr/bin:/bin \
           -v "$RUNNER_TEMP/cargo:/cargo" -v "$GITHUB_WORKSPACE:/src" -w /src \
-          "${mounts[@]}" kiosk-builder:bookworm bash scripts/release/native-build.sh "$CRATE" "$MODE"
+          "${mounts[@]}" kiosk-builder:bookworm sleep 1800
+    - name: Await expected main commit
+      if: inputs.next-sha != ''
+      shell: bash
+      env:
+        NEXT_SHA: ${{ inputs.next-sha }}
+        RELEASE_TAG: ${{ inputs.tag }}
+        GH_TOKEN: ${{ github.token }}
+      run: python3 scripts/release/await_main.py
+    - name: Compile and probe native output
+      shell: bash
+      env:
+        RELEASE_TAG: ${{ inputs.tag }}
+        CRATE: ${{ inputs.crate }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        set -euo pipefail
+        host="$RUNNER_TEMP/host"
+        if [[ -n $RELEASE_TAG ]]; then
+          python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
+          python3 scripts/release/release.py validate "$RELEASE_TAG"
+        fi
+        if [[ $CRATE == robot ]]; then
+          diff -qr --exclude=target --exclude=__pycache__ robot "$host"
+        fi
+        docker exec kiosk-build bash scripts/release/native-build.sh "$CRATE" "$MODE"
         if [[ $CRATE == robot ]]; then
           mkdir -p robot/target/release
           cp "$host/target/release/sourccey-host" robot/target/release/
         fi
+    - name: Stop Bookworm builder
+      if: always()
+      shell: bash
+      run: docker stop --time 1 kiosk-build >/dev/null || true
     - name: Save the tested host build for this tree
       if: github.ref == 'refs/heads/main' && inputs.warm == 'true' && inputs.crate == 'robot' && steps.host.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4

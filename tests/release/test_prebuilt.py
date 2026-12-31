@@ -3,6 +3,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/release"))
+from await_main import await_main, compatible_parent
+from unittest.mock import patch
 from prebuilt import candidate, resolve
 
 
@@ -77,3 +79,43 @@ class CandidateTests(unittest.TestCase):
         self.assertIsNone(resolve("abc", "v1.0.0-rc.1", False, empty, self.fail))
         with self.assertRaises(TimeoutError):
             resolve("abc", "v1.0.0-rc.1", True, empty, lambda _: None)
+
+    def test_prewarmed_pair_requires_parent_target_tag_and_attempt(self):
+        warm = dict(self.run_info, head_sha="base", display_title="Prewarmed v1.0.0-rc.1 abc")
+        pair = [dict(name=f"{crate}-arm64-v1.0.0-rc.1-abc-2", expired=False)
+                for crate in ("kiosk", "robot")]
+
+        def select(parent="base", assets=pair, **changes):
+            return candidate([dict(warm, **changes)], "abc", "v1.0.0-rc.1",
+                             lambda _: assets, parent)
+
+        self.assertEqual(select(), (5, "-v1.0.0-rc.1-abc-2"))
+        self.assertIsNone(select(parent=None))
+        self.assertIsNone(select(parent="other"))
+        self.assertIsNone(select(display_title="Prewarmed v1.0.0-rc.1 def"))
+        self.assertIsNone(select(display_title="Native checks v1.0.0-rc.1"))
+        self.assertIsNone(select(assets=self.pair))
+        self.assertIsNone(select(run_attempt=3))
+        self.assertIsNone(select(conclusion="failure"))
+        self.assertIsNone(select(head_branch="other"))
+
+    def test_prewarm_only_accepts_expected_main_transition(self):
+        base, target = "1" * 40, "2" * 40
+        tips = iter([base, base, target])
+        waits = []
+        await_main(base, target, "v1.0.0-rc.1", lambda: next(tips), waits.append)
+        self.assertEqual(waits, [1, 1])
+        with self.assertRaises(RuntimeError):
+            await_main(base, target, "v1.0.0-rc.1", lambda: "other", self.fail)
+        with self.assertRaises(TimeoutError):
+            await_main(base, target, "v1.0.0-rc.1", lambda: base, lambda _: None)
+        for sha, tag in [(base, "v1.0.0-rc.1"), ("main", "v1.0.0-rc.1"), (target, "v1.0.0")]:
+            with self.assertRaises(ValueError):
+                await_main(base, sha, tag, self.fail, self.fail)
+
+    def test_prewarm_rejects_merged_or_changed_build_inputs(self):
+        for parents, diff, expected in [("a b", "", None), ("a", "robot/src/lib.rs", None),
+                                        ("a", ".github/workflows/manual-tests.yml", None),
+                                        ("a", "", "a")]:
+            with patch("await_main.git", side_effect=[parents, diff]):
+                self.assertEqual(compatible_parent("b"), expected)

@@ -1,11 +1,15 @@
 name: Manual kiosk tests
-run-name: 'Native checks ${{ inputs.candidate || github.sha }}'
+run-name: '${{ inputs.next_sha && format(''Prewarmed {0} {1}'', inputs.candidate, inputs.next_sha) || format(''Native checks {0}'', inputs.candidate || github.sha) }}'
 
 on:
   workflow_dispatch:
     inputs:
       candidate:
         description: "Optional future release tag to prebuild on main (leave revision blank)"
+        required: false
+        type: string
+      next_sha:
+        description: "Prewarm for this full SHA before pushing it as the next main commit (candidate required)"
         required: false
         type: string
       revision:
@@ -31,7 +35,7 @@ jobs:
       tag: ${{ steps.revision.outputs.tag }}
     steps:
       - name: Reject an ambiguous candidate
-        if: inputs.candidate != ''
+        if: inputs.candidate != '' || inputs.next_sha != ''
         run: |
           echo "Candidates require main with an empty revision."
           exit 1
@@ -67,6 +71,13 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.source.outputs.sha || github.sha }}
+      - name: Await expected main commit
+        if: inputs.next_sha != ''
+        env:
+          NEXT_SHA: ${{ inputs.next_sha }}
+          RELEASE_TAG: ${{ inputs.candidate }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/await_main.py
       - name: Run independent suites in parallel
         shell: bash
         run: |
@@ -113,13 +124,14 @@ jobs:
         with:
           crate: ${{ matrix.crate }}
           mode: test
+          next-sha: ${{ inputs.next_sha }}
           tag: ${{ inputs.candidate || needs.source.outputs.tag }}
           warm: ${{ inputs.candidate != '' || needs.source.outputs.sha == github.sha }}
       - name: Retain tested candidate binary
         if: inputs.candidate != ''
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.crate }}-arm64-${{ inputs.candidate }}-${{ github.run_attempt }}
+          name: ${{ matrix.crate }}-arm64-${{ inputs.candidate }}-${{ inputs.next_sha && format('{0}-', inputs.next_sha) || '' }}${{ github.run_attempt }}
           path: ${{ matrix.crate }}/target/release/${{ matrix.crate == 'kiosk' && 'sourccey-gtk4' || 'sourccey-host' }}
           if-no-files-found: error
           retention-days: 7

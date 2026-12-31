@@ -5,21 +5,28 @@ import os
 import subprocess
 import time
 
+from await_main import compatible_parent
 
-def matches(run, sha, tag):
+
+def matches(run, sha, tag, parent=None):
     return (
-        run["head_sha"] == sha and run["head_branch"] == "main"
+        run["head_branch"] == "main"
         and run["event"] == "workflow_dispatch"
-        and run["display_title"] == f"Native checks {tag}"
+        and (
+            (run["head_sha"] == sha and run["display_title"] == f"Native checks {tag}")
+            or (parent is not None and run["head_sha"] == parent
+                and run["display_title"] == f"Prewarmed {tag} {sha}")
+        )
         and run["path"] == ".github/workflows/manual-tests.yml"
     )
 
 
-def candidate(runs, sha, tag, artifacts):
+def candidate(runs, sha, tag, artifacts, parent=None):
     for run in runs:
-        if not matches(run, sha, tag) or run["conclusion"] != "success":
+        if not matches(run, sha, tag, parent) or run["conclusion"] != "success":
             continue
-        suffix = f"-{tag}-{run['run_attempt']}"
+        target = "" if run["head_sha"] == sha else f"{sha}-"
+        suffix = f"-{tag}-{target}{run['run_attempt']}"
         names = {a["name"] for a in artifacts(run["id"]) if not a["expired"]}
         if all(f"{crate}-arm64{suffix}" in names for crate in ("kiosk", "robot")):
             return run["id"], suffix
@@ -33,18 +40,20 @@ def api(path):
     ))
 
 
-def resolve(sha, tag, required, request=api, pause=time.sleep):
+def resolve(sha, tag, required, request=api, pause=time.sleep, parent=None):
     # A marked commit can start its release concurrently with manual checks.
     # Never let a late, cancelled or incomplete candidate bypass the test gate.
     path = ("workflows/manual-tests.yml/runs?branch=main&event=workflow_dispatch"
-            f"&head_sha={sha}&per_page=20")
+            "&per_page=20")
+    if not parent:
+        path += f"&head_sha={sha}"
     for attempt in range(120 if required else 1):
-        runs = [r for r in request(path)["workflow_runs"] if matches(r, sha, tag)]
+        runs = [r for r in request(path)["workflow_runs"] if matches(r, sha, tag, parent)]
         if required and runs and runs[0]["conclusion"] not in (None, "success"):
             raise RuntimeError(f"Candidate {runs[0]['id']} did not pass")
         pair = candidate(
             runs[:1] if required else runs, sha, tag,
-            lambda run: request(f"runs/{run}/artifacts")["artifacts"],
+            lambda run: request(f"runs/{run}/artifacts")["artifacts"], parent,
         )
         if pair or not required:
             return pair
@@ -60,7 +69,8 @@ def main():
         ["git", "show", "-s", "--format=%(trailers:key=Kiosk-Candidate,valueonly)", sha],
         text=True,
     ).splitlines()
-    result = resolve(sha, tag, tag in required)
+    parent = compatible_parent(sha) if tag in required else None
+    result = resolve(sha, tag, tag in required, parent=parent)
     if result:
         run, suffix = result
         print(f"Using tested {tag} binaries from main workflow run {run}")
