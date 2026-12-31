@@ -20,12 +20,18 @@ const CAMERAS: [(&str, &str); 5] = [
 ];
 const FRESH: Duration = Duration::from_millis(500);
 
+// Keep a recent first frame for a new stream. Demand comes from actual
+// readers (including QA), independently of control mode and transport.
+const IDLE_PERIOD: Duration = Duration::from_millis(100);
+const READER_GRACE: Duration = Duration::from_secs(1);
+
 pub type Frame = (&'static str, Arc<Vec<u8>>);
 #[derive(Default)]
 struct Slot {
     last: Option<(Instant, Arc<Vec<u8>>)>,
     error: Option<String>,
     sequence: u64,
+    reader_until: Option<Instant>,
 }
 impl Slot {
     fn fresh(&self, now: Instant) -> Option<&Arc<Vec<u8>>> {
@@ -33,6 +39,23 @@ impl Slot {
             .as_ref()
             .filter(|(stamp, _)| now.saturating_duration_since(*stamp) < FRESH)
             .map(|(_, frame)| frame)
+    }
+    fn request(&mut self, now: Instant) -> Option<Arc<Vec<u8>>> {
+        self.reader_until = Some(now + READER_GRACE);
+        self.fresh(now).cloned()
+    }
+    fn capture(&mut self, stamp: Instant, jpeg: &[u8]) {
+        // Still drain and validate every UVC buffer. A skipped copy must
+        // never advance the timestamp or sequence of the retained bytes.
+        if !self.reader_until.is_some_and(|until| stamp < until)
+            && self
+                .last
+                .as_ref()
+                .is_some_and(|(at, _)| stamp.saturating_duration_since(*at) < IDLE_PERIOD)
+        {
+            return;
+        }
+        self.store(stamp, jpeg);
     }
     fn store(&mut self, stamp: Instant, jpeg: &[u8]) {
         // A reader may hold an older frame across captures. Reuse only
@@ -81,7 +104,7 @@ impl Cameras {
                 let mut pause = Duration::from_millis(50);
                 while !quit.load(Ordering::Relaxed) {
                     let res = capture(path, &quit, |at, frame| {
-                        slot.lock().unwrap().store(at, frame);
+                        slot.lock().unwrap().capture(at, frame);
                         pause = Duration::from_millis(50);
                     });
                     if let Err(e) = res {
@@ -103,12 +126,24 @@ impl Cameras {
             .iter()
             .zip(CAMERAS)
             .filter_map(|(slot, (name, _))| {
-                slot.lock()
-                    .unwrap()
-                    .fresh(now)
-                    .map(|frame| (name, frame.clone()))
+                slot.lock().unwrap().request(now).map(|frame| (name, frame))
             })
             .collect()
+    }
+    /// Kiosk-only samples don't need the full per-camera wire report.
+    pub fn health(&self) -> Value {
+        let now = Instant::now();
+        self.slots
+            .iter()
+            .zip(CAMERAS)
+            .map(|(slot, (name, _))| {
+                (
+                    name.to_owned(),
+                    Value::Bool(slot.lock().unwrap().fresh(now).is_some()),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
     }
     pub fn status(&self) -> Value {
         let now = Instant::now();
@@ -390,6 +425,59 @@ mod v4l2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_sampling_resumes_on_read_and_expires() {
+        let mut slot = Slot::default();
+        let start = Instant::now();
+        let at = |n: u64| start + Duration::from_micros(n * 1_000_000 / 30);
+        for n in 0..300 {
+            slot.capture(at(n), &[n as u8]);
+        }
+        assert_eq!(slot.sequence, 100);
+        let held = slot.request(at(300)).unwrap();
+        assert_eq!(&**held, &[297_u16 as u8]);
+        for n in 300..600 {
+            slot.capture(at(n), &[n as u8]);
+            assert_eq!(&**slot.request(at(n)).unwrap(), &[n as u8]);
+        }
+        assert_eq!(slot.sequence, 400);
+        assert_eq!(&**held, &[297_u16 as u8]);
+        for n in 600..660 {
+            slot.capture(at(n), &[n as u8]);
+        }
+        assert_eq!(slot.sequence, 439);
+        assert!(slot.request(at(675)).is_none());
+        slot.capture(at(676), &[4]);
+        slot.capture(at(677), &[5]);
+        assert_eq!(&**slot.fresh(at(677)).unwrap(), &[5]);
+    }
+    #[test]
+    fn idle_health_matches_wire_and_does_not_request_frames() {
+        let slot = Arc::new(Mutex::new(Slot::default()));
+        let cameras = Cameras {
+            slots: vec![slot.clone()],
+            quit: Arc::default(),
+            workers: vec![],
+        };
+        let now = Instant::now();
+        slot.lock().unwrap().capture(now, &[1]);
+        assert_eq!(cameras.health()["front_left"], true);
+        assert_eq!(
+            cameras.health()["front_left"],
+            cameras.status()["front_left"]["healthy"]
+        );
+        let mut s = slot.lock().unwrap();
+        s.capture(now + Duration::from_millis(20), &[2]);
+        assert_eq!(s.last.as_ref().unwrap().0, now);
+        assert!(s.fresh(now + FRESH).is_none());
+        s.failed(io::ErrorKind::NotConnected.into());
+        drop(s);
+        assert_eq!(cameras.health()["front_left"], false);
+        slot.lock().unwrap().capture(now, &[3]);
+        assert_eq!(&**cameras.frames()[0].1, &[3]);
+        slot.lock().unwrap().capture(now, &[4]);
+        assert_eq!(&**cameras.frames()[0].1, &[4]);
+    }
     #[test]
     fn malformed_frames_and_padding() {
         assert!(jpeg(&[0xff, 0xd8, 1, 2]).is_none());

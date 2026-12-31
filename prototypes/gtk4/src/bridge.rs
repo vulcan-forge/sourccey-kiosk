@@ -65,9 +65,17 @@ fn dispatch(mode: Mode, input: Value) -> Reply {
 
 async fn execute(input: Value) -> Reply {
     let mode = *MODE.get().unwrap();
-    gio::spawn_blocking(move || dispatch(mode, input))
-        .await
-        .unwrap_or_else(|_| Err("Kiosk worker stopped".into()))
+    gio::spawn_blocking(move || {
+        let channel = input["op"].as_str().and_then(crate::telemetry::monitor);
+        let started = std::time::Instant::now();
+        let reply = dispatch(mode, input);
+        if let Some(channel) = channel {
+            channel.publish(started, reply.as_ref().ok());
+        }
+        reply
+    })
+    .await
+    .unwrap_or_else(|_| Err("Kiosk worker stopped".into()))
 }
 
 pub fn call(input: Value, done: impl FnOnce(Reply) + 'static) {

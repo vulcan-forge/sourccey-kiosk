@@ -1,6 +1,6 @@
 //! Poll only the two fixed, read-only host operations. Sampling is bounded,
 //! happens off the UI thread and cannot acquire a robot control lease.
-use crate::{home, system, ui::*};
+use crate::{home, system, telemetry, ui::*};
 use serde_json::Value;
 use std::{
     io::{Read, Write},
@@ -43,6 +43,7 @@ fn status(audio: bool) -> Option<Value> {
 
 pub fn watch(rx: Receiver<bool>, tx: SyncSender<Snapshot>) {
     let mut fast = false;
+    let mut force = false;
     let mut next = Instant::now();
     let mut info = Value::Null;
     let mut network = next;
@@ -50,13 +51,22 @@ pub fn watch(rx: Receiver<bool>, tx: SyncSender<Snapshot>) {
     let mut sound = next;
     loop {
         let start = Instant::now();
-        if !crate::idle::sleeping() && start >= network {
-            info = system::snapshot();
-            network = start + Duration::from_secs(10);
-        }
-        if !crate::idle::sleeping() && start >= sound {
-            audio = status(true).unwrap_or_default();
-            sound = start + Duration::from_secs(2);
+        if !crate::idle::sleeping() {
+            if let Some(v) = telemetry::SYSTEM.read(
+                Duration::from_secs(10),
+                force && !fast,
+                &mut network,
+                system::snapshot,
+            ) {
+                info = v;
+            }
+            if let Some(v) =
+                telemetry::AUDIO.read(Duration::from_secs(2), force && !fast, &mut sound, || {
+                    status(true).unwrap_or_default()
+                })
+            {
+                audio = v;
+            }
         }
         let device = if !crate::idle::sleeping() && start >= next {
             next = start + Duration::from_secs(if fast { 2 } else { 5 });
@@ -64,9 +74,15 @@ pub fn watch(rx: Receiver<bool>, tx: SyncSender<Snapshot>) {
         } else {
             None
         };
-        let state = status(false)
+        // Status is due on every tick, including while the display sleeps.
+        let mut due = start;
+        let state = telemetry::STATUS
+            .read(Duration::from_secs(1), force, &mut due, || {
+                status(false).unwrap_or_default()
+            })
             .filter(|v| v["protocol"] == 1)
             .unwrap_or_default();
+        force = false;
         if tx
             .send(Snapshot {
                 state,
@@ -80,12 +96,10 @@ pub fn watch(rx: Receiver<bool>, tx: SyncSender<Snapshot>) {
         }
         match rx.recv_timeout(Duration::from_secs(1).saturating_sub(start.elapsed())) {
             Ok(detail) => {
+                force = true;
                 fast = rx.try_iter().last().unwrap_or(detail);
                 if fast {
                     next = Instant::now()
-                } else {
-                    network = Instant::now();
-                    sound = network;
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,

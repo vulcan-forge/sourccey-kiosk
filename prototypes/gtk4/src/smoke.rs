@@ -152,6 +152,25 @@ fn touchscreen() {
     tap(root, "System");
     tap(root, "Kiosk Updates");
     assert_eq!(shell::route(), "setup");
+    // The shell's next two-second poll must also populate the update page.
+    let loaded = || {
+        find(root, &|w| {
+            w.downcast_ref::<gtk::Label>().is_some_and(|l| {
+                l.text()
+                    .starts_with("Check for a signed touchscreen update")
+            })
+        })
+    };
+    for _ in 0..30 {
+        if loaded().is_some() {
+            break;
+        }
+        settle();
+    }
+    assert!(
+        loaded().is_some(),
+        "Update page did not receive shell status"
+    );
     for name in [
         "logs",
         "developer",

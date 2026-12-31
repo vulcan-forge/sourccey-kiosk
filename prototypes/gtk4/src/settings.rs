@@ -13,7 +13,7 @@ use std::{
 mod audio;
 mod developer;
 mod updates;
-pub use updates::{busy, stable_update, stage_label};
+pub use updates::{busy, on_update_status, stable_update, stage_label};
 pub const CSS: &str = include_str!("settings.css");
 
 fn column(gap: i32) -> gtk::Box {

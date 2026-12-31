@@ -12,6 +12,7 @@ mod readings;
 mod robot;
 mod settings;
 mod shell;
+mod telemetry;
 mod ui;
 include!(concat!(env!("OUT_DIR"), "/shared.rs"));
 use shell::{modal, navigate};

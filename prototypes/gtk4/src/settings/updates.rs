@@ -393,6 +393,18 @@ impl Center {
         self.refresh()
     }
 }
+// The shell already reads updates every two seconds for its banner.
+// Keep only a weak reference so navigation releases the settings page.
+thread_local! {
+    static CENTER: RefCell<std::rc::Weak<Center>> = const { RefCell::new(std::rc::Weak::new()) };
+}
+pub fn on_update_status(reply: &Result<Value, String>) {
+    if let Some(center) = CENTER.with_borrow(std::rc::Weak::upgrade) {
+        if center.progress.is_mapped() {
+            center.render(reply.clone());
+        }
+    }
+}
 pub(super) fn build(page: &gtk::Box) {
     let app = card("", "");
     let title = row(10);
@@ -475,17 +487,7 @@ pub(super) fn build(page: &gtk::Box) {
         click(b, &m, move |m| m.request(op))
     }
     m.refresh();
-    let weak = Rc::downgrade(&m);
-    poll(
-        page,
-        2000,
-        json!({"op":"get_update_status"}),
-        move |reply| {
-            if let Some(m) = weak.upgrade() {
-                m.render(reply)
-            }
-        },
-    );
+    CENTER.with_borrow_mut(|slot| *slot = Rc::downgrade(&m));
     retain(page, m);
 }
 

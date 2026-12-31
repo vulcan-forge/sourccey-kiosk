@@ -198,14 +198,21 @@ fn publish(
             &snapshot.state,
             now - snapshot.at,
         );
-        data["cameras"] = cameras.status();
+        if sending {
+            data["cameras"] = cameras.status();
+        }
         if now >= next_sample || changed {
-            let mut map = json!({});
-            if let Some(items) = data["cameras"].as_object() {
-                for (name, state) in items {
-                    map[name] = state["healthy"].clone()
+            let map = if sending {
+                let mut map = json!({});
+                if let Some(items) = data["cameras"].as_object() {
+                    for (name, state) in items {
+                        map[name] = state["healthy"].clone()
+                    }
                 }
-            }
+                map
+            } else {
+                cameras.health()
+            };
             let mut report = json!({"at":snapshot.at as f64/1000.,"pid":std::process::id(),"native_version":env!("CARGO_PKG_VERSION"),
                 "control":data["control"],"capabilities":data["capabilities"],"cameras":map,"motors":data["motors"],
                 "events":audio.as_ref().map_or_else(||json!({}),Audio::status),"imu":data["imu"]["healthy"],"lidar":data["lidar"]["healthy"],

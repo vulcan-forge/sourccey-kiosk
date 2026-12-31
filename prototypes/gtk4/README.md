@@ -116,6 +116,51 @@ Audio, Network, QA, both sensor shortcuts, System, Setup, Logs, Developer,
 Chat and Home five times in the same process. End-of-cycle PSS was 35.59,
 40.98, 41.03, 41.06 and 41.07 MiB. This short run omits live device work.
 
+## Shared dashboard readings
+
+A completed status, audio or system read from a panel can satisfy one
+dashboard read within its original sampling period. The dashboard falls back
+to its bounded reader on expiry. Control checks and commands always make
+their own requests. The updates page receives the shell's two-second poll.
+
+On the 4 GB Pi 5, two read-only GTK previews ran side by side on a private
+1024 × 600 Xvfb display. Each page ran for 9.6 seconds after both previews
+reported ready. These counts include startup. They count connections to the
+named host socket using `strace -f -e trace=connect` on the preview children.
+They measure IPC traffic only.
+
+| Page | Socket | ec279fc | Shared readings |
+| --- | --- | ---: | ---: |
+| Robot | control | 31 | 21 |
+| Chat | control | 20 | 12 |
+| Audio | audio-control | 12 | 8 |
+| Home | control | 10 | 10 |
+| Home | audio-control | 5 | 5 |
+
+## X11 window manager comparison
+
+The live Openbox process used 10.1 MiB PSS. To compare alternatives, an
+isolated GTK fixture requested fullscreen on Xvfb, reported its allocated
+size and active state, and received a synthetic pointer click at the center
+of the Device button. All four configurations activated the window and
+opened Device. PSS below is from the manager alone after the fixture closed
+on the 1024 × 600 test display. Shared library accounting depends on other
+running processes, including the live session.
+
+| Manager | PSS (MiB) | 1024 × 600 | 1280 × 720 |
+| --- | ---: | --- | --- |
+| Openbox | 8.3 | Filled | Filled |
+| Matchbox without title bar | 4.6 | Filled | Filled |
+| dwm (Debian default) | 2.5 | Filled | Filled |
+| None | 0 | Filled | Stayed at 1024 × 600 |
+
+Keep Openbox in the production session for now. The launcher waits on its
+PID and stops the kiosk when it exits. Removing that wait would also end
+the session. Matchbox merits a physical trial with touch, keyboard focus,
+app restart, screen wake and the Tauri fallback. Review window manager
+shortcuts and desktop escape paths before deploying any replacement.
+The fixture did not test physical touch or session recovery.
+
 ## Physical display trial
 
 The Pi 5 ran the ARM64 release from `ec279fc` on the 1024 × 600 HDMI

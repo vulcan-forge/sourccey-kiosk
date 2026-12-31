@@ -328,6 +328,7 @@ pub fn install(overlay: &gtk::Overlay) {
         2000,
         serde_json::json!({"op":"get_update_status"}),
         move |result| {
+            settings::on_update_status(&result);
             let data = result.unwrap_or_default();
             let state = data["state"].as_str().unwrap_or_default();
             let active = settings::busy(state);
