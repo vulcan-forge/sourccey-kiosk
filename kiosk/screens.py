@@ -1,5 +1,6 @@
 """Export a deterministic inventory of GTK pages without calling station services."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import time
@@ -13,7 +14,7 @@ ROUTES = [
 ]
 
 
-def export(exe, compact):
+def export(exe, compact, routes=ROUTES):
     args = [exe, "--offline", "--render"]
     if compact:
         args.append("--compact")
@@ -29,7 +30,7 @@ def export(exe, compact):
         try:
             if process.stdout.readline().strip() != "ready":
                 raise RuntimeError("GTK failed to start")
-            for name in ROUTES:
+            for name in routes:
                 time.sleep(0.06)
                 if name in {"device", "battery", "network", "hardware", "hw-microphone"}:
                     send(name)
@@ -50,12 +51,25 @@ def export(exe, compact):
                 process.wait(timeout=8)
         if process.returncode:
             raise RuntimeError(f"GTK exited with {process.returncode}")
-        print(f"Checked {len(ROUTES)} renders at {actual}")
+        print(f"Checked {len(routes)} renders at {actual}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("--compact", action="store_true")
+    parser.add_argument("--parallel", action="store_true", help="Use independent offline windows")
     options = parser.parse_args()
-    export(options.exe.resolve(), options.compact)
+    exe = options.exe.resolve()
+    if options.parallel:
+        # Start the second window on a top-level page. The hardware dialog and
+        # the microphone drill-down stay together in the first window.
+        split = ROUTES.index("power")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = [pool.submit(export, exe, options.compact, part)
+                     for part in (ROUTES[:split], ROUTES[split:])]
+            for task in tasks:
+                task.result()
+        print(f"Checked all {len(ROUTES)} renders")
+    else:
+        export(exe, options.compact)
