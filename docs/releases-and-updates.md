@@ -131,7 +131,10 @@ before restoring the large tool and Cargo caches. Its initial process
 only sleeps. Before running build commands, the action compares the two
 base archives and probes Cargo and GTK inside the container. A missing
 or incompatible base uses normal Docker startup.
-Only the build steps use this image.
+After the last build or test command exits, the hosted runner stops the
+disposable container in the background so cleanup can overlap artifact upload.
+The test results still gate the upload and candidate selection.
+
 The signing and publishing runners start together. For prepared candidates,
 the runner validating the tag also downloads the pair, packages and signs it.
 For tags without a matching candidate trailer, a missing pair triggers clean
@@ -142,7 +145,13 @@ For a marked RC on its first attempt, the publisher checks the successful
 candidate independently before preparing a private GitHub draft while the
 isolated signer packages the binaries. A failure may leave an empty draft.
 A retry reuses it. No assets are attached until the signed bundle passes
-verification. Spaces checks all existing immutable files before writing
+verification. For a new empty RC draft the publisher checks the release ID,
+tag and draft status, uploads the five assets concurrently, reads back each
+file by asset ID and compares its bytes with the signed bundle. It checks
+the complete name and ID set again before opening the draft by ID. Retries
+use the normal draft repair and published-release verification path.
+
+Spaces checks all existing immutable files before writing
 anything. Package, signature, key and checksum uploads and readbacks can
 run in parallel. The manifest is written and checked last.
 
@@ -151,6 +160,19 @@ signature, source commit, runtime and assets, then stages the GitHub draft
 and immutable Spaces folder concurrently. It opens the draft only after both
 readbacks pass. A failed stage can leave a private draft to reuse on retry.
 Stable discovery still advances last. Publisher jobs share one storage queue.
+
+### Steering check after an update
+
+On Robot, check the host's startup status before testing steering. An
+observation-only installation or a failed arm check shows Steering locked
+and keeps the pad inactive. The local status field
+`sample.control.start_blocker` gives the reason. Joint travel warnings come
+from `sample.motors`. Recheck live readings separately from startup checks.
+
+On an authorized motion-enabled test station, Start steering requests a new
+session. The pad requires host confirmation and a separate direction input.
+Studio access is optional and collapsed by default. Closing it clears pending
+selections. Never use a release smoke test to enable motors on a deployed robot.
 
 ### Packaging and release
 
