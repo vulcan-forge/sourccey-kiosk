@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
-    sync::mpsc::{Receiver, RecvTimeoutError, SyncSender},
+    sync::mpsc::{Receiver, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
@@ -41,7 +41,7 @@ fn status(audio: bool) -> Option<Value> {
     response.get_mut("data").map(Value::take)
 }
 
-pub fn watch(rx: Receiver<bool>, tx: SyncSender<Snapshot>) {
+pub fn watch(rx: Receiver<bool>, tx: async_channel::Sender<Snapshot>) {
     let mut fast = false;
     let mut force = false;
     let mut next = Instant::now();
@@ -84,7 +84,7 @@ pub fn watch(rx: Receiver<bool>, tx: SyncSender<Snapshot>) {
             .unwrap_or_default();
         force = false;
         if tx
-            .send(Snapshot {
+            .send_blocking(Snapshot {
                 state,
                 info: info.clone(),
                 device,

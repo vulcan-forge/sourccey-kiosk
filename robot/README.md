@@ -84,24 +84,28 @@ no Python dependency.
   LAN identity is an IP address, not individual authentication. Never expose
   these ports on a public network.
 - `telemetry/` holds the latest samples, with freshness and errors. The host
-  skips camera serialization without writable consumers. After one second
-  without a frame reader, each camera keeps at most one new JPEG per 100 ms.
-  The first reader may receive a slightly older warm frame. The next capture
-  runs at full rate and quality. Studio, relay and camera QA all trigger this
-  behavior. Skipped frames never refresh the retained frame's timestamp or
-  sequence. The existing 500 ms freshness limit still applies. Capture and
-  validation continue at the device rate, so USB bandwidth is unchanged.
+  skips camera serialization without writable consumers. Studio, relay or
+  QA frame requests restore full-rate retention on the next valid capture.
+  For one second after the last request, the host retains every frame. It
+  then keeps at most one JPEG per 100 ms for four seconds to support quick
+  reconnects. At startup and after five seconds with no reader, the interval
+  is 200 ms. The first cached frame can therefore be older after a long idle.
+  Health checks never raise the rate. Skipped frames do not change timestamps
+  or sequence numbers, and the 500 ms freshness limit still applies. All five
+  cameras on the test Pi offered only 30 FPS at 320 × 240 MJPEG. Capture and
+  validation continue at that rate, so USB bandwidth is unchanged.
   Idle kiosk reports read health flags directly. A bounded channel
   keeps capture, status file writes, TLS and JSON encoding off the motor path.
   The PWM refresh target is 50 Hz. Observation scheduling targets ~15 Hz
   while disarmed and ~30 Hz when armed. These are scheduling targets only.
 
-On a Pi 5, a synthetic 30 FPS workload with five cameras and 24 KiB buffers
-dropped from 150,000 copies to 50,000 over 1,000 simulated seconds. Median
-elapsed time over seven alternating runs was 403 ms for unconditional
-storage and 116 ms for idle storage. This measures JPEG validation and
-the Rust slot only, excluding device I/O, locking, transport and scheduling.
-The expected whole-host CPU benefit from copies alone is small.
+A synthetic Pi 5 comparison fed five slots 24 KiB JPEG-shaped buffers at
+30 FPS over 500 simulated seconds. The previous 100 ms idle policy retained
+25,000 frames and the new policy retained 12,500. Median loop time across
+seven alternating runs went from 18.14 to 9.64 ms. With a reader on every
+capture, both versions retained all 15,000 frames in a separate 100-second
+workload. This measures validation and storage only, excluding USB, locking,
+scheduling and transport. Whole-system CPU and power savings are unproven.
 
 ### Studio and data compatibility
 

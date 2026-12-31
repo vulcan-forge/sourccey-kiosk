@@ -1,6 +1,66 @@
 //! Integration test for a private Xvfb session. No call leaves this process.
 use super::*;
 use serde_json::{json, Value};
+use std::time::Duration;
+
+#[test]
+fn readings_wake_the_ui_with_one_pending_snapshot() {
+    let context = glib::MainContext::new();
+    let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let output = seen.clone();
+    let tx = snapshots(&context, move |v| output.borrow_mut().push(v));
+    context.iteration(false);
+    assert!(!context.pending());
+    tx.try_send(1).unwrap();
+    assert!(tx.try_send(2).unwrap_err().is_full());
+    assert!(context.iteration(false));
+    assert_eq!(*seen.borrow(), [1]);
+    std::thread::spawn(move || tx.send_blocking(2).unwrap())
+        .join()
+        .unwrap();
+    assert!(context.iteration(false));
+    assert_eq!(*seen.borrow(), [1, 2]);
+    assert!(!context.pending());
+}
+
+#[test]
+fn shutdown_on_unix_signals() {
+    // Signal only an isolated copy of this test. No GTK display or robot
+    // session is opened, and no other test inherits the signal handlers.
+    const CHILD: &str = "SOURCCEY_GTK_SIGNAL_TEST";
+    if let Ok(name) = std::env::var(CHILD) {
+        let app = glib::MainLoop::new(None, false);
+        shutdown_signals(&app);
+        let timeout = app.clone();
+        let expired = std::rc::Rc::new(std::cell::Cell::new(false));
+        let failed = expired.clone();
+        glib::timeout_add_local_once(Duration::from_secs(3), move || {
+            failed.set(true);
+            timeout.quit();
+        });
+        glib::idle_add_local_once(move || {
+            let sig = if name == "INT" {
+                libc::SIGINT
+            } else {
+                libc::SIGTERM
+            };
+            // SAFETY: raise targets only this child with its handler installed.
+            unsafe { libc::raise(sig) };
+        });
+        app.run();
+        assert!(!expired.get());
+        return;
+    }
+    for name in ["INT", "TERM"] {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "smoke::shutdown_on_unix_signals"])
+            .env(CHILD, name)
+            .status()
+            .unwrap();
+        assert!(result.success(), "{name}: {result}");
+    }
+}
+
 static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static COMMANDS: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 pub fn reply(input: &Value) -> Result<Value, String> {

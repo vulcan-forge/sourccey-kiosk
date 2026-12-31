@@ -22,8 +22,10 @@ const FRESH: Duration = Duration::from_millis(500);
 
 // Keep a recent first frame for a new stream. Demand comes from actual
 // readers (including QA), independently of control mode and transport.
-const IDLE_PERIOD: Duration = Duration::from_millis(100);
+const WARM_PERIOD: Duration = Duration::from_millis(100);
+const IDLE_PERIOD: Duration = Duration::from_millis(200);
 const READER_GRACE: Duration = Duration::from_secs(1);
+const WARM_FOR: Duration = Duration::from_secs(4);
 
 pub type Frame = (&'static str, Arc<Vec<u8>>);
 #[derive(Default)]
@@ -50,10 +52,16 @@ impl Slot {
         // never advance the timestamp or sequence of the retained bytes.
         if self.reader_until.is_none_or(|until| stamp >= until) {
             self.retired = None;
+            // Keep rapid reconnects warm. Fixed-rate cameras still need
+            // every USB buffer drained, even with no viewer attached.
+            let period = match self.reader_until {
+                Some(until) if stamp.duration_since(until) < WARM_FOR => WARM_PERIOD,
+                _ => IDLE_PERIOD,
+            };
             if self
                 .last
                 .as_ref()
-                .is_some_and(|(at, _)| stamp.saturating_duration_since(*at) < IDLE_PERIOD)
+                .is_some_and(|(at, _)| stamp.saturating_duration_since(*at) < period)
             {
                 return;
             }
@@ -454,23 +462,48 @@ mod tests {
         for n in 0..300 {
             slot.capture(at(n), &[n as u8]);
         }
-        assert_eq!(slot.sequence, 100);
+        assert_eq!(slot.sequence, 50);
         let held = slot.request(at(300)).unwrap();
-        assert_eq!(&**held, &[297_u16 as u8]);
+        assert_eq!(&**held, &[294_u16 as u8]);
         for n in 300..600 {
             slot.capture(at(n), &[n as u8]);
             assert_eq!(&**slot.request(at(n)).unwrap(), &[n as u8]);
         }
-        assert_eq!(slot.sequence, 400);
-        assert_eq!(&**held, &[297_u16 as u8]);
+        assert_eq!(slot.sequence, 350);
+        assert_eq!(&**held, &[294_u16 as u8]);
         for n in 600..660 {
             slot.capture(at(n), &[n as u8]);
         }
-        assert_eq!(slot.sequence, 439);
+        assert_eq!(slot.sequence, 389);
         assert!(slot.request(at(675)).is_none());
         slot.capture(at(676), &[4]);
         slot.capture(at(677), &[5]);
         assert_eq!(&**slot.fresh(at(677)).unwrap(), &[5]);
+    }
+    #[test]
+    fn reconnects_stay_warm_then_idle_without_faking_a_new_frame() {
+        let mut slot = Slot::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(slot.request(start).is_none());
+        slot.capture(at(990), &[1]);
+        slot.capture(at(1090), &[2]);
+        slot.capture(at(4890), &[3]);
+        slot.capture(at(4990), &[4]);
+        slot.capture(at(5090), &[5]);
+        assert_eq!(slot.sequence, 4);
+        assert_eq!(slot.last.as_ref().unwrap().0, at(4990));
+        let first = slot.request(at(5189)).unwrap();
+        assert_eq!(first.as_slice(), &[4]);
+        slot.capture(at(5190), &[6]);
+        slot.capture(at(5223), &[7]);
+        assert_eq!(slot.sequence, 6);
+        assert_eq!(slot.request(at(5224)).unwrap().as_slice(), &[7]);
+        assert_eq!(first.as_slice(), &[4]);
+        slot.failed(io::ErrorKind::NotConnected.into());
+        assert!(slot.request(at(5225)).is_none());
+        slot.capture(at(5226), &[8]);
+        assert_eq!(slot.fresh(at(5227)).unwrap().as_slice(), &[8]);
     }
     #[test]
     fn idle_health_matches_wire_and_does_not_request_frames() {

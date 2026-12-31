@@ -1,6 +1,6 @@
 //! The default UI observes the existing host. Only --kiosk may own controls.
 use gtk::{gdk, glib, prelude::*};
-use std::{cell::RefCell, sync::mpsc, time::Duration};
+use std::{cell::RefCell, sync::mpsc};
 mod bridge;
 mod chat;
 mod connect;
@@ -53,14 +53,36 @@ fn refresh() {
 fn sample() {
     let (request, worker) = mpsc::channel();
     REQUEST.with_borrow_mut(|r| *r = Some(request));
-    let (tx, rx) = mpsc::sync_channel(1);
+    let tx = snapshots(&glib::MainContext::default(), readings::apply);
     std::thread::spawn(move || readings::watch(worker, tx));
-    glib::timeout_add_local(Duration::from_millis(125), move || {
-        if let Ok(snapshot) = rx.try_recv() {
-            readings::apply(snapshot)
+}
+
+// Only the reader thread can block. Keep a single pending reading and
+// wake GTK when data arrives, even if the display is currently asleep.
+fn snapshots<T: 'static>(
+    context: &glib::MainContext,
+    apply: impl Fn(T) + 'static,
+) -> async_channel::Sender<T> {
+    let (tx, rx) = async_channel::bounded(1);
+    context.spawn_local(async move {
+        while let Ok(snapshot) = rx.recv().await {
+            apply(snapshot);
         }
-        glib::ControlFlow::Continue
     });
+    tx
+}
+
+fn shutdown_signals(app: &glib::MainLoop) {
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let quit = app.clone();
+        // GLib dispatches on the UI thread, where the final session-bound
+        // stop can be sent before the main loop exits.
+        glib_unix::unix_signal_add_local(signal, move || {
+            robot::shutdown();
+            quit.quit();
+            glib::ControlFlow::Continue
+        });
+    }
 }
 fn controls(win: &gtk::Window, app: &glib::MainLoop) {
     let quit = app.clone();
@@ -118,27 +140,7 @@ fn controls(win: &gtk::Window, app: &glib::MainLoop) {
     });
     win.add_controller(keys);
     if bridge::enabled() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static EXIT: AtomicBool = AtomicBool::new(false);
-        extern "C" fn stop(_: libc::c_int) {
-            EXIT.store(true, Ordering::Relaxed)
-        }
-        for signal in [libc::SIGINT, libc::SIGTERM] {
-            // SAFETY: the handler has static lifetime and only sets a lock-free
-            // flag. All GTK calls and final stop requests stay on the main loop.
-            unsafe {
-                libc::signal(signal, stop as *const () as libc::sighandler_t);
-            }
-        }
-        let quit = app.clone();
-        glib::timeout_add_local(Duration::from_millis(100), move || {
-            if EXIT.load(Ordering::Relaxed) {
-                robot::shutdown();
-                quit.quit();
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        });
+        shutdown_signals(app);
     }
 }
 

@@ -91,20 +91,49 @@ fn storage() -> Option<Value> {
     Some(data)
 }
 
-fn readings(root: &Path, before: &str, after: &str) -> Value {
-    let usage = |name: &str| {
+fn cpu_ids(stat: &str) -> Vec<u32> {
+    stat.lines()
+        .filter_map(|line| {
+            line.split_whitespace()
+                .next()?
+                .strip_prefix("cpu")?
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
+// On the Pi's tick-accounting kernel, periodic USB work can line up with
+// scheduler ticks. Busy ticks then spike even at steady hardware cycle
+// counts. NO_HZ idle time tracks elapsed idle intervals independently.
+fn utilization(before: (u64, u64), after: (u64, u64), budget: f64) -> Option<f64> {
+    let busy = after.0.checked_sub(before.0)?;
+    let idle = after.1.checked_sub(before.1)?;
+    // Idle and I/O wait can each round up by one exported clock tick.
+    if !budget.is_finite()
+        || budget <= 0.0
+        || (busy == 0 && idle == 0)
+        || idle as f64 > budget + 2.0
+    {
+        return None;
+    }
+    Some((1000.0 * (1.0 - idle as f64 / budget).max(0.0)).round() / 10.0)
+}
+
+fn readings(root: &Path, before: &str, after: &str, ticks_per_cpu: f64) -> Value {
+    let usage = |name: &str, count: usize| {
         let find = |s: &str| s.lines().find(|l| l.starts_with(name)).and_then(ticks);
-        let (b0, i0) = find(before)?;
-        let (b1, i1) = find(after)?;
-        let busy = b1.checked_sub(b0)?;
-        let total = busy.checked_add(i1.checked_sub(i0)?)?;
-        (total > 0).then(|| (1000.0 * busy as f64 / total as f64).round() / 10.0)
+        utilization(find(before)?, find(after)?, ticks_per_cpu * count as f64)
     };
-    let cores: Vec<_> = after
-        .lines()
-        .filter_map(|line| line.split_whitespace().next()?.strip_prefix("cpu"))
-        .filter_map(|s| s.parse::<u32>().ok())
-        .map(|id| json!({"id":id, "percent":usage(&format!("cpu{id} "))}))
+    let ids = cpu_ids(after);
+    let total = if ids == cpu_ids(before) {
+        usage("cpu ", ids.len())
+    } else {
+        None // CPU hotplug changes the available capacity mid-sample.
+    };
+    let cores: Vec<_> = ids
+        .iter()
+        .map(|id| json!({"id":id, "percent":usage(&format!("cpu{id} "),1)}))
         .collect();
     let mem = fs::read_to_string(root.join("proc/meminfo")).unwrap_or_default();
     let freq = root.join("sys/devices/system/cpu/cpufreq/policy0");
@@ -129,7 +158,7 @@ fn readings(root: &Path, before: &str, after: &str) -> Value {
     json!({
         "schema_version":1,
         "thermal":cooling,
-        "cpu":{"percent":usage("cpu "), "cores":cores, "frequency_mhz":mhz("scaling_cur_freq"),
+        "cpu":{"percent":total, "cores":cores, "frequency_mhz":mhz("scaling_cur_freq"),
             "max_mhz":mhz("scaling_max_freq"), "load_average":load},
         "ram":memory(&mem,"MemTotal:","MemAvailable:"),
         "swap":memory(&mem,"SwapTotal:","SwapFree:")
@@ -145,7 +174,14 @@ pub fn snapshot() -> Value {
     std::thread::sleep(Duration::from_millis(250));
     let after = stat();
     let elapsed = start.elapsed();
-    let mut data = readings(Path::new("/"), &before, &after);
+    // /proc/stat uses USER_HZ, distinct from the kernel's CONFIG_HZ.
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let mut data = readings(
+        Path::new("/"),
+        &before,
+        &after,
+        elapsed.as_secs_f64() * hz as f64,
+    );
     data["sample_ms"] = json!(elapsed.as_millis());
     data["timestamp_ms"] = json!(SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -158,6 +194,20 @@ pub fn snapshot() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distinguishes_timer_alignment_from_real_load() {
+        // Same idle time during a 500 ms four-core sample, with and without
+        // the timer landing in softirq work. Then load one additional core.
+        for busy in [0, 1, 41] {
+            assert_eq!(utilization((0, 0), (busy, 193), 200.0), Some(3.5));
+        }
+        assert_eq!(utilization((0, 0), (51, 143), 200.0), Some(28.5));
+        assert_eq!(utilization((0, 0), (50, 0), 50.0), Some(100.0));
+        assert_eq!(utilization((0, 0), (0, 26), 25.1), Some(0.0));
+        assert_eq!(utilization((0, 0), (1, 40), 25.0), None);
+        assert_eq!(utilization((0, 0), (1, 0), -1.0), None);
+    }
+
     #[test]
     fn samples_cpu_memory_and_limits_without_assuming_hardware() {
         let root = std::env::temp_dir().join(format!("device-stats-{}", std::process::id()));
@@ -172,14 +222,17 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path,value).unwrap();
         }
-        let before = "cpu  1 0 1 10 0 0 0 0 0\ncpu0 1 0 1 10 0 0 0 0";
-        let after = "cpu  2 0 2 15 1 0 0 0 1\ncpu0 1 0 1 12 0 0 0 0\ncpu2 1 1 1 1 1 1 1 1\nintr 4";
-        let data = readings(&root, before, after);
+        let before = "cpu  1 0 1 10 0 0 0 0 0\ncpu0 1 0 1 10 0 0 0 0\ncpu2 0 0 0 0 0 0 0 0";
+        let after = "cpu  2 0 2 15 1 0 0 0 1\ncpu0 1 0 1 14 0 0 0 0\ncpu2 1 0 1 1 1 0 0 0\nintr 4";
+        let data = readings(&root, before, after, 4.0);
         assert_eq!(data["cpu"]["percent"], 25.0);
         assert_eq!(
             data["cpu"]["cores"],
-            json!([{"id":0,"percent":0.0},{"id":2,"percent":null}])
+            json!([{"id":0,"percent":0.0},{"id":2,"percent":50.0}])
         );
+        let hotplug = readings(&root, before.split("\ncpu2").next().unwrap(), after, 4.0);
+        assert!(hotplug["cpu"]["percent"].is_null());
+        assert!(hotplug["cpu"]["cores"][1]["percent"].is_null());
         assert_eq!(data["ram"]["used_bytes"], 5000 * 1024);
         assert_eq!(data["swap"]["total_bytes"], 0);
         assert_eq!(data["thermal"]["critical_celsius"], 95.0);
@@ -192,7 +245,7 @@ mod tests {
             ("", after),
             ("cpu  broken", before),
         ] {
-            let invalid = readings(&root, a, b);
+            let invalid = readings(&root, a, b, 4.0);
             assert!(invalid["cpu"]["percent"].is_null());
             assert!(invalid["thermal"]["critical_celsius"].is_null());
             assert!(invalid["ram"].is_null());

@@ -17,6 +17,35 @@ The GTK display timeout is independent of browser storage
 and lives in `$XDG_CONFIG_HOME/sourccey-kiosk/idle-seconds` (default
 `~/.config/sourccey-kiosk/idle-seconds`).
 
+## Dedicated GTK4 session
+
+On a compatible dedicated kiosk, the optional [native user-service
+profile](91-native-ui.conf) selects GTK4 with the Cairo renderer, retaining
+the packaged launcher as fallback for older packages. Install it as the
+kiosk user only after checking for existing overrides with
+`systemctl --user cat sourccey-kiosk.service`. Save any existing profile
+before replacing it.
+
+```sh
+install -Dm600 prototypes/gtk4/91-native-ui.conf \
+  "$HOME/.config/systemd/user/sourccey-kiosk.service.d/91-native-ui.conf"
+systemctl --user daemon-reload
+```
+
+The next kiosk launch picks up the profile. The GTK4 branch sets
+`GDK_DEBUG=no-portals` for this process only. This assumes a dedicated
+session with local assets and direct access to kiosk services. Omit the
+flag for sandboxed sessions or features that need desktop portals, such as
+a desktop file picker. D-Bus activation remains available to other clients.
+Do not disable PipeWire, WirePlumber or the document and permission services.
+
+On the test Pi with GTK 4.18.6, a private bus recorded one desktop portal
+request at startup with the default settings and zero with this flag.
+All 22 offline screens matched with transient scrollbar animations disabled.
+In a separate idle trial, stopping only the unused desktop portal and GTK
+backend reduced total process PSS by 17.9 MiB over two ten-second samples.
+The savings depend on other clients leaving those services idle.
+
 ## Modes
 
 - Default preview reads passive telemetry and calibration status. It rejects
@@ -98,6 +127,39 @@ Launch a preview on a development desktop using the same renderer variables.
 
 ## Pi 5 measurements after the migration
 
+### CPU sampling on the physical Pi 5
+
+The earlier CPU percentages below used the ratio of busy ticks to total
+ticks. Treat short samples on this board with caution. The kernel uses
+tick accounting for busy time and tracks idle time independently. See
+[Linux CPU load accounting](https://docs.kernel.org/admin-guide/cpu-load.html).
+
+During a 63-second check on a 4 GB Pi 5 running RC 21, the CPU frequency
+sampled at 1.6 GHz throughout. In half-second windows with reported CPU
+below 2%, hardware cycles averaged 3.47% of four-core capacity. In windows
+reporting at least 5%, cycles averaged 3.50%. The high readings coincided
+with extra system and softirq ticks. These counters do not identify a
+specific USB device as the cause.
+
+GTK4, Tauri, the host CLI and MCP share the sampler in
+`robot/telemetry/device.rs`. It now subtracts idle and I/O wait time from
+elapsed monotonic time across online CPUs. The 250 ms window and output
+schema are unchanged. The deployed RC 21 binaries still use the earlier
+calculation.
+
+| Observation mode, 227 adjacent 250 ms samples | Mean | Range |
+| --- | ---: | ---: |
+| Busy tick ratio measured alongside the probe | 1.39% | 0–20.49% |
+| Rust probe using elapsed time and idle counters | 3.20% | 2.1–4.1% |
+
+A separate 2.45-second low-priority single-thread load reached 28.1%
+across the board and 100% on one core. The next complete idle sample read
+3.1%. This changes measurement accuracy. It does not establish a reduction
+in CPU work or measure touch latency. Cameras stayed connected, motor
+actions stayed disabled and audio capture and playback stayed off.
+
+### Earlier GTK4 measurements
+
 One pass on the same 4 GB Pi 5, with the installed service left running.
 The baseline and the two steady GTK views were sampled for ten seconds each.
 
@@ -119,6 +181,34 @@ A separate offline test visited Robot, Calibration, General, Battery Data,
 Audio, Network, QA, both sensor shortcuts, System, Setup, Logs, Developer,
 Chat and Home five times in the same process. End-of-cycle PSS was 35.59,
 40.98, 41.03, 41.06 and 41.07 MiB. This short run omits live device work.
+
+## GTK main loop on the Pi 5
+
+The dashboard worker sends each snapshot through a bounded channel with
+room for one waiting reading. GTK handles delivery on the main loop when
+the channel wakes it. The reader keeps its original cadence and still
+checks host status while the screen sleeps. SIGINT and SIGTERM dispatch
+the existing stop and exit path on that same loop.
+
+Two runs on a private Wayland display on the 4 GB Pi 5 compared the
+previous timers and the new code in opposite orders. Both used the same
+CPU sampler, the Cairo renderer and passive telemetry with RC 21 still
+running. Each preview warmed up for two seconds on Home, then spent 18
+seconds on Home and eight measured seconds on Device after one second
+to settle. Values below are means of the two runs.
+
+| Main thread | Home before | Home after | Device before | Device after |
+| --- | ---: | ---: | ---: | ---: |
+| Voluntary context switches/s | 10.39 | 3.06 | 11.50 | 4.44 |
+| CPU time in ms/s | 1.40 | 1.08 | 4.49 | 4.47 |
+
+Context switches come from the main thread's procfs status and CPU time
+from schedstat. Process PSS differed by less than 0.1 MiB. The previews
+exercise snapshot delivery. Only the controlling kiosk installed the old
+100 ms shutdown timer, so its removal is outside these measurements.
+All 22 offline 1024 × 600 renders matched byte for byte. Separate tests
+verify that either shutdown signal exits the main loop in an isolated
+child. Physical touch latency and whole-board power remain unmeasured.
 
 ## Shared dashboard readings
 
