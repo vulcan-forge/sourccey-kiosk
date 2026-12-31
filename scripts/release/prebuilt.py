@@ -3,16 +3,21 @@
 import json
 import os
 import subprocess
+import time
+
+
+def matches(run, sha, tag):
+    return (
+        run["head_sha"] == sha and run["head_branch"] == "main"
+        and run["event"] == "workflow_dispatch"
+        and run["display_title"] == f"Native checks {tag}"
+        and run["path"] == ".github/workflows/manual-tests.yml"
+    )
 
 
 def candidate(runs, sha, tag, artifacts):
     for run in runs:
-        if not (
-            run["head_sha"] == sha and run["head_branch"] == "main"
-            and run["event"] == "workflow_dispatch" and run["conclusion"] == "success"
-            and run["display_title"] == f"Native checks {tag}"
-            and run["path"] == ".github/workflows/manual-tests.yml"
-        ):
+        if not matches(run, sha, tag) or run["conclusion"] != "success":
             continue
         suffix = f"-{tag}-{run['run_attempt']}"
         names = {a["name"] for a in artifacts(run["id"]) if not a["expired"]}
@@ -28,11 +33,34 @@ def api(path):
     ))
 
 
+def resolve(sha, tag, required, request=api, pause=time.sleep):
+    # A marked commit can start its release concurrently with manual checks.
+    # Never let a late, cancelled or incomplete candidate bypass the test gate.
+    path = ("workflows/manual-tests.yml/runs?branch=main&event=workflow_dispatch"
+            f"&head_sha={sha}&per_page=20")
+    for attempt in range(120 if required else 1):
+        runs = [r for r in request(path)["workflow_runs"] if matches(r, sha, tag)]
+        if required and runs and runs[0]["conclusion"] not in (None, "success"):
+            raise RuntimeError(f"Candidate {runs[0]['id']} did not pass")
+        pair = candidate(
+            runs[:1] if required else runs, sha, tag,
+            lambda run: request(f"runs/{run}/artifacts")["artifacts"],
+        )
+        if pair or not required:
+            return pair
+        if attempt == 0:
+            print(f"Waiting for successful manual checks for {tag} on {sha}", flush=True)
+        pause(1 if attempt < 60 else 6)
+    raise TimeoutError("No complete tested pair for the required candidate")
+
+
 def main():
     sha, tag = os.environ["GITHUB_SHA"], os.environ["GITHUB_REF_NAME"]
-    runs = api("workflows/manual-tests.yml/runs?branch=main&event=workflow_dispatch"
-               f"&status=success&head_sha={sha}&per_page=10")["workflow_runs"]
-    result = candidate(runs, sha, tag, lambda run: api(f"runs/{run}/artifacts")["artifacts"])
+    required = subprocess.check_output(
+        ["git", "show", "-s", "--format=%(trailers:key=Kiosk-Candidate,valueonly)", sha],
+        text=True,
+    ).splitlines()
+    result = resolve(sha, tag, tag in required)
     if result:
         run, suffix = result
         print(f"Using tested {tag} binaries from main workflow run {run}")

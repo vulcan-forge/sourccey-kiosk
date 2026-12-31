@@ -137,14 +137,14 @@ jobs:
           run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           # Both runners start together. The signer's final step uploads only
           # after signature and package verification. A retry reuses that bundle.
-          for attempt in {1..120}; do
+          for attempt in {1..170}; do
             count=$(gh api "$run/artifacts?name=signed-arm64-release" --jq '.artifacts | map(select(.name == "signed-arm64-release" and .expired == false)) | length')
             if [[ $count == 1 ]]; then exit 0; fi
             if (( attempt % 5 == 0 )); then
               failed=$(gh api "$run/jobs" --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")] | length')
               if (( failed )); then echo "Upstream release job failed"; exit 1; fi
             fi
-            if (( attempt < 15 )); then sleep 1; else sleep 8; fi
+            if (( attempt < 65 )); then sleep 1; else sleep 8; fi
           done
           echo "Timed out waiting for signed release"
           exit 1

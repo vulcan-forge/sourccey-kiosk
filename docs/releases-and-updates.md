@@ -24,11 +24,44 @@ workflow on main at the same SHA and version. Artifacts expire after seven
 days. Missing, expired or mismatched pairs trigger a normal native build.
 Measure preparation separately when comparing tag-to-publication times.
 
+### Overlap an RC push with the manual checks
+
+For a timed RC, put a Git trailer on the reviewed commit before pushing.
+It must name the exact tag. In this example the commit message ends with
+a blank line followed by `Kiosk-Candidate: v0.0.2-rc.27`. Use a new version
+for each release. Run from a clean, up-to-date main branch with GitHub CLI
+authenticated. The push creates both refs, then the explicit dispatch starts
+the manual suite. Check the trailer before pushing.
+
+```sh
+tag=v0.0.2-rc.27
+test "$(git show -s --format='%(trailers:key=Kiosk-Candidate,valueonly)' HEAD)" = "$tag" &&
+  git tag -a "$tag" -m "Sourccey Kiosk $tag" HEAD &&
+  git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag" &&
+  gh workflow run manual-tests.yml --ref main -f candidate="$tag"
+```
+
+The tag reserves a version immediately. The release runner waits for the
+manual suite on that exact main SHA and tag. A failed or cancelled suite,
+timeout or missing pair blocks signing. There is no fallback build for a
+marked commit. Retry a transient dispatch failure on the same SHA, or
+choose a new tag for changed source. Never move a tag. Without a matching
+trailer, the usual prepared-pair or source-build behavior still applies.
+
+### Build caches
+
 The manual suite warms a Docker image built from
 `scripts/release/arm64.Dockerfile` and separate Cargo caches. Run it on main
 with both inputs blank to warm just the environment. Image keys follow the
 Dockerfile. Update the recipe to refresh the base OS or compiler. A cold
-runner builds the same image locally. Only the build steps use this image.
+runner builds the same image locally. Warm runners mount its unpacked
+/usr and /opt trees read-only to avoid reimporting the large compiler
+layers. The robot job keeps the build directory and its source timestamps
+together under a key covering the robot tree, compiler and build scripts.
+It compares the restored tree with the checkout before running Cargo. A
+miss rebuilds the host with cached dependencies. Formatting, Clippy,
+native probes, test binaries and screen checks still run for each candidate.
+Only the build steps use this image.
 The signing and publishing runners start together. For prepared candidates,
 the runner validating the tag also downloads the pair, packages and signs it.
 If the pair is missing, clean ARM64 jobs compile both binaries and pass them
