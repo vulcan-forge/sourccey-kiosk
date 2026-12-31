@@ -116,6 +116,15 @@ together under a key covering the robot tree, compiler and build scripts.
 It compares the restored tree with the checkout before running Cargo. A
 miss rebuilds the host with cached dependencies. Formatting, Clippy,
 native probes, test binaries and screen checks still run for each candidate.
+
+The versioned GTK executable passes its compiled package version to the
+UI library at startup. A new RC always rebuilds the launcher and probes
+its version. Cargo can reuse the library and its test binaries only for
+an exact tree match covering the kiosk, Cargo configuration, runtime pins
+and the shared device telemetry module. On a dependency-only cache hit,
+the native build cleans the UI package first. All tests run again. The
+22 render checks exercise the newly linked executable on a separate display.
+
 On a warm GTK runner, a second small cache holds the base archive
 without the compiler or libraries. Docker starts from this archive
 before restoring the large tool and Cargo caches. Its initial process
@@ -128,6 +137,14 @@ the runner validating the tag also downloads the pair, packages and signs it.
 For tags without a matching candidate trailer, a missing pair triggers clean
 ARM64 builds of both binaries and a separate signing job. Application code
 never executes on the signer.
+
+For a marked RC on its first attempt, the publisher checks the successful
+candidate independently before preparing a private GitHub draft while the
+isolated signer packages the binaries. A failure may leave an empty draft.
+A retry reuses it. No assets are attached until the signed bundle passes
+verification. Spaces checks all existing immutable files before writing
+anything. Package, signature, key and checksum uploads and readbacks can
+run in parallel. The manifest is written and checked last.
 
 The publisher waits for this workflow run's signed artifact, verifies its
 signature, source commit, runtime and assets, then stages the GitHub draft
