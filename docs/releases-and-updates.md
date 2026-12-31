@@ -64,8 +64,9 @@ native probes, test binaries and screen checks still run for each candidate.
 Only the build steps use this image.
 The signing and publishing runners start together. For prepared candidates,
 the runner validating the tag also downloads the pair, packages and signs it.
-If the pair is missing, clean ARM64 jobs compile both binaries and pass them
-to a separate signing job. Application code never executes on the signer.
+For tags without a matching candidate trailer, a missing pair triggers clean
+ARM64 builds of both binaries and a separate signing job. Application code
+never executes on the signer.
 
 The publisher waits for this workflow run's signed artifact, verifies its
 signature, source commit, runtime and assets, then stages the GitHub draft
@@ -227,13 +228,14 @@ GTK4 tests and offline render checks. It has no signing or publishing step.
 Runs launched on `main` also seed the ARM64 compiler cache there, including
 optimized dependencies that future tags can restore. Tag-scoped caches cannot
 be shared with sibling tags. Run this workflow on demand when dependencies
-change and the main cache needs warming. Both native environments install zstd
-for fast cache compression.
-Release optimization settings remain the same.
+change and the main cache needs warming. Release optimization settings
+remain the same.
 
-The manual suite is independent of release publication: a failing or missing
-test run does not block a new tag. Run it against a candidate when test
-coverage for that exact commit is needed before a Pi trial or customer rollout.
+A matching `Kiosk-Candidate` trailer requires a successful manual run on
+the same main commit and version before signing. Without that trailer,
+a tag can still build from source if the manual tests fail or never run.
+See [the timed RC procedure](#overlap-an-rc-push-with-the-manual-checks)
+to require those checks for a Pi trial.
 
 During development, coding agents run the local checks below and use manual
 ARM64 CI when needed. Commit and push the revision before dispatching it:
