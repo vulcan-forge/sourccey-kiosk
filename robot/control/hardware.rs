@@ -17,6 +17,7 @@ pub struct Hardware {
     lift: Option<(LiftSensor, LiftCalibration)>,
     chip: Option<i32>,
     state: [Option<f32>; 16],
+    travel_faults: super::TravelFaults,
     velocity: [f64; 3],
     target: Option<f64>,
 }
@@ -87,6 +88,7 @@ impl Hardware {
             lift,
             chip,
             state: [None; 16],
+            travel_faults: [None; 12],
             velocity: [0.; 3],
             target: None,
         }
@@ -121,6 +123,9 @@ impl Board for Hardware {
             b && self.state[12].is_some(),
             b,
         ]
+    }
+    fn travel_faults(&self) -> super::TravelFaults {
+        self.travel_faults
     }
     fn state(&self) -> [Option<f32>; 16] {
         self.state
@@ -206,6 +211,8 @@ impl Board for Hardware {
         result
     }
     fn refresh(&mut self) -> io::Result<()> {
+        // Only this refresh's validated passive replies can establish presence.
+        self.travel_faults.fill(None);
         if let Some((sensor, cal)) = &mut self.lift {
             self.state[12] = sensor.read(cal).ok().map(|x| x as f32);
         }
@@ -225,12 +232,12 @@ impl Board for Hardware {
             let Some(b) = bus else { continue };
             let slots = &mut self.state[i * 6..i * 6 + 6];
             if self.base.is_none() {
-                let pose = b
-                    .arm
-                    .raw()
-                    .map(|raw| b.cal.observation(raw))
-                    .unwrap_or([None; 6]);
-                slots.copy_from_slice(&pose);
+                if let Ok(raw) = b.arm.raw() {
+                    slots.copy_from_slice(&b.cal.observation(raw));
+                    self.travel_faults[i * 6..i * 6 + 6].copy_from_slice(&b.cal.travel_faults(raw));
+                } else {
+                    slots.fill(None);
+                }
                 continue;
             }
             match b.arm.feedback(&b.cal) {

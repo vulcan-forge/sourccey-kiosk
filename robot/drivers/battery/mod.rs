@@ -22,10 +22,14 @@ pub(crate) fn read(bus: &impl Bus) -> io::Result<Value> {
     // Read-only CHEM_ID subcommand, little endian.
     bus.write(ADDR, &[0, 8, 0])?;
     let chem_id = word(0)?;
-    let raw = match (word(0x68), word(0x6a)) {
-        (Ok(a), Ok(b)) if b > 0 && b < u16::MAX && a <= b => Some(100. * a as f64 / b as f64),
-        _ => None,
-    };
+    // Retain both unsmoothed words for diagnostics even if the ratio is
+    // inconsistent. A charge conflict does not imply a disconnected gauge.
+    let raw_left = word(0x68).ok();
+    let raw_full = word(0x6a).ok();
+    let raw = raw_left
+        .zip(raw_full)
+        .filter(|(a, b)| *b > 0 && *b < u16::MAX && a <= b)
+        .map(|(a, b)| 100. * a as f64 / b as f64);
     let conflict =
         full == 0 || left > full || soc > 100 || !raw.is_some_and(|r| (r - soc as f64).abs() < 15.);
     let mut data = json!({
@@ -36,6 +40,7 @@ pub(crate) fn read(bus: &impl Bus) -> io::Result<Value> {
         "max_capacity_ah": full as f64/1000.,
         "max_error": max_error.min(100),
         "chem_id":chem_id, "unfiltered_state_of_charge":raw.map(|r|(r*100.).round()/100.),
+        "unfiltered_remaining_mah":raw_left, "unfiltered_full_charge_mah":raw_full,
         "charge_conflict":conflict,
     });
     if conflict {
@@ -89,6 +94,8 @@ mod tests {
             let d = read(&Gauge(raw, 23000)).unwrap();
             assert_eq!(d["state_of_charge"], -1);
             assert_eq!(d["charge_conflict"], true);
+            assert_eq!(d["unfiltered_remaining_mah"], raw);
+            assert_eq!(d["unfiltered_full_charge_mah"], 1000);
             assert_eq!(d["filtered_state_of_charge"], 65);
         }
         assert!(read(&Gauge(650, 0)).is_err());

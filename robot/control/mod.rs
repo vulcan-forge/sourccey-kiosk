@@ -8,7 +8,12 @@ use crate::{
 use serde_json::{json, Value};
 use std::{io, sync::Arc};
 
+pub type TravelFaults = [Option<crate::calibration::TravelFault>; 12];
+
 pub trait Board {
+    fn travel_faults(&self) -> TravelFaults {
+        [None; 12]
+    }
     fn arm(&mut self) -> io::Result<()>;
     fn ready(&self) -> [bool; 4];
     fn apply(&mut self, action: &Action, parts: [bool; 4]) -> io::Result<()>;
@@ -78,6 +83,9 @@ impl<B: Board> Controller<B> {
     }
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+    pub fn travel_faults(&self) -> TravelFaults {
+        self.board.travel_faults()
     }
     pub fn state(&self) -> [Option<f32>; 16] {
         self.board.state()

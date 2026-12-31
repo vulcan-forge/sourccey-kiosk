@@ -33,6 +33,14 @@ impl Side {
     }
 }
 
+/// A valid bus reply outside calibrated travel. Diagnostic only, never a pose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TravelFault {
+    pub ticks: u16,
+    pub min: u16,
+    pub max: u16,
+}
+
 fn invalid() -> Error {
     Error::new(
         ErrorKind::InvalidData,
@@ -96,6 +104,20 @@ impl ArmCalibration {
     /// into the calibrated range or use these optional values to arm a bus.
     pub(crate) fn observation(&self, raw: [u16; 6]) -> [Option<f32>; 6] {
         std::array::from_fn(|i| self.position(i, raw[i]).ok().map(|v| v as f32))
+    }
+
+    pub(crate) fn travel_faults(&self, raw: [u16; 6]) -> [Option<TravelFault>; 6] {
+        std::array::from_fn(|i| {
+            let m = self.motors[i];
+            let ticks = raw[i];
+            (ticks <= 4095 && !(m.range_min..=m.range_max).contains(&ticks)).then_some(
+                TravelFault {
+                    ticks,
+                    min: m.range_min,
+                    max: m.range_max,
+                },
+            )
+        })
     }
 
     pub fn position(&self, index: usize, raw: u16) -> io::Result<f64> {
@@ -204,6 +226,28 @@ mod tests {
         assert!(c.ticks(1, f64::NAN).is_err());
         assert!(c.position(5, 0).is_err());
         assert!(c.position(6, 77).is_err());
+    }
+    #[test]
+    fn shoulder_response_is_not_permission_to_move() {
+        for (side, tick) in [(Side::Left, 3109), (Side::Right, 99)] {
+            let cal = ArmCalibration::parse(&fixture(side), side).unwrap();
+            let mut raw = [1600; 6];
+            raw[1] = tick;
+            assert_eq!(
+                cal.travel_faults(raw)[1],
+                Some(TravelFault {
+                    ticks: tick,
+                    min: 100,
+                    max: 3100
+                })
+            );
+            assert!(cal.position(1, tick).is_err());
+            assert_eq!(cal.observation(raw)[1], None);
+            for tick in [100, 3100, u16::MAX] {
+                raw[1] = tick;
+                assert!(cal.travel_faults(raw)[1].is_none());
+            }
+        }
     }
     #[test]
     fn passive_pose_omits_only_out_of_range_joints_and_recovers() {

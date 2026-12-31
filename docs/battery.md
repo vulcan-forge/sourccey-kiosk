@@ -135,10 +135,51 @@ blocks. A sealed device keeps its protection. Unreadable blocks, inconsistent
 capacities, factory profiles and partial learning produce warnings. Use
 `--skip-battery` for other packs.
 
-There is no firmware or data flash image in this installation. The previous
-`reflash` command is disabled, including dry runs. Setup, runtime repair and
-UI updates never program the gauge. An unconfigured pack requires separate
-bench commissioning with a validated board-specific profile before use. See
-[TI's reference manual, sections 2.1 and 2.2.36](https://www.ti.com/lit/ug/sluuco5a/sluuco5a.pdf)
-for control queries and block access. Re-run `diagnose` after servicing the
-pack and verify the measurements before starting the host.
+The Debian package, initial setup, kiosk and updater never program the
+gauge. The separate tools under `debug/` are for people working from a source
+checkout. They have no service or boot entry point.
+
+## Inspect the running robot
+
+Run `python3 debug/hardware.py` as the kiosk user. Use `--json` for raw host
+data. A servo can report valid encoder ticks outside calibrated travel. The
+host reports that connection with an `outside_travel` diagnostic and omits
+the unsafe pose. The UI shows an amber indicator. Check physical alignment
+and calibration before enabling motion. Never extend travel limits to clear
+a warning.
+
+A fresh gauge can report conflicting capacities. The hardware panel still
+shows the connection and the navbar shows voltage in place of an uncertain
+percentage. The battery panel labels the reported value as uncertain.
+The original filtered values and unsmoothed capacity words remain available
+for diagnosis. See TI's [TrueRC and TrueFCC definitions](https://www.ti.com/lit/ug/sluuco5a/sluuco5a.pdf#page=22).
+
+## Manual BQ34Z100 bench tools
+
+`debug/bq/` contains the Python 4S setup routine, FlashStream interpreter,
+and two pinned GoldenMate profiles from the Vulcan Robotics Python robot
+repository at `5495e79b22a6a70d5ff827bd5b62e8de2286a84b`. The original
+command entry points are replaced by a guarded CLI. The data and firmware
+digests match the Python kiosk before commit `467e6bc`. Keep LF line endings.
+
+These checks parse the two images offline without opening the I2C bus.
+
+```sh
+python3 debug/bq34z100.py flash --profile df --dry-run
+python3 debug/bq34z100.py flash --profile bq --dry-run
+```
+
+Use `status` while the host is running. For `diagnose`, `backup` or
+`configure`, first follow the stopped-host instructions above. The original
+setup and programming routines use smbus2. The configuration preview reads
+the gauge and prints proposed changes. Flashing and starter configuration
+are separate operations. Never run starter configuration over a learned pack.
+
+Programming requires a matching factory gauge, verified pack and board,
+independent stable bench power, an operator at a terminal, an explicit
+`--apply` and typed confirmation. Only a validated factory fixture should
+use these operations. The command checks identity and status again before
+programming, and refuses sealed, unknown, partially learned or learned
+profiles. The data profile is `df`. The `bq` profile includes firmware.
+Do not interrupt writes. Keep the host stopped if verification fails.
+A diagnostic backup cannot undo a firmware flash.

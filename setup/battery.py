@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Inspect or qualify the GoldenMate 12.8 V 10 Ah 4S LiFePO4 gauge on an installed Pi."""
 
+from contextlib import contextmanager
 import argparse
 import json
 import os
@@ -54,6 +55,23 @@ def run_lock():
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.touch(mode=0o600, exist_ok=True)
     return motion_lock(path)
+
+
+@contextmanager
+def exclusive_gauge():
+    config = UNIT.read_text()
+    user = re.search(r"^User=(\S+)$", config, re.M)
+    if not user:
+        raise ValueError("Cannot determine the installed robot account.")
+    if os.geteuid() == 0 or pwd.getpwuid(os.geteuid()).pw_name != user[1]:
+        raise ValueError(f"Run this command as {user[1]} without sudo.")
+    if not LOCK.is_file():
+        raise ValueError(
+            "Robot hardware lock unavailable. Check the installed runtime."
+        )
+    with motion_lock(LOCK):
+        require_stopped()
+        yield
 
 
 def main(argv=None):
@@ -117,18 +135,7 @@ def main(argv=None):
         with run_lock():
             return learning.survey(host_status, learning.ROOT)
 
-    config = UNIT.read_text()
-    user = re.search(r"^User=(\S+)$", config, re.M)
-    if not user:
-        raise ValueError("Cannot determine the installed robot account.")
-    if os.geteuid() == 0 or pwd.getpwuid(os.geteuid()).pw_name != user[1]:
-        raise ValueError(f"Run this command as {user[1]} without sudo.")
-    if not LOCK.is_file():
-        raise ValueError(
-            "Robot hardware lock unavailable. Check the installed runtime."
-        )
-    with motion_lock(LOCK):
-        require_stopped()
+    with exclusive_gauge():
         if args.action == "diagnose":
             battery.diagnose()
         elif args.action == "backup":

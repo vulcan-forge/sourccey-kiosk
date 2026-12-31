@@ -56,6 +56,7 @@ fn mono() -> u64 {
 const LOCK: &str = "/run/sourccey-motion.lock";
 struct Snapshot {
     state: [Option<f32>; 16],
+    travel_faults: sourccey_host::control::TravelFaults,
     status: ControlSnapshot,
     at: u64,
 }
@@ -208,6 +209,7 @@ fn publish(
         sourccey_host::telemetry::update_motors(
             data.get_mut("motors").expect("publisher motor map"),
             &snapshot.state,
+            &snapshot.travel_faults,
             now - snapshot.at,
         );
         if sending {
@@ -495,6 +497,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
             if tx
                 .try_send(Snapshot {
                     state: c.state(),
+                    travel_faults: c.travel_faults(),
                     status: c.snapshot(),
                     at: now,
                 })

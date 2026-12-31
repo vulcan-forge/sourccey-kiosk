@@ -2,3 +2,5 @@
 deploy/** text eol=lf
 scripts/*.py text eol=lf
 scripts/release/*.py text eol=lf
+debug/**/*.py text eol=lf
+debug/bq/*.fs text eol=lf

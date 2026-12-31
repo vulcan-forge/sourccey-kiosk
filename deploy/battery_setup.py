@@ -115,6 +115,9 @@ def report(data):
             "Check gauge calibration. Capacity conflicts with the rated 10 Ah pack. "
             "Do not rely on the reported percentage."
         )
+    if data.get("charge_conflict") is True:
+        print("Gauge estimates conflict. Charge percentage and charging state unavailable.")
+        return
     voltage = data.get("voltage")
     if (
         not isinstance(voltage, (float, int))

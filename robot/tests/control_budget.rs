@@ -86,12 +86,17 @@ fn control_hot_path_does_not_allocate() {
         motors
     };
     let mut motors = json!({});
-    update_motors(&mut motors, &state, 3);
+    update_motors(&mut motors, &state, &[None; 12], 3);
     assert_eq!(motors, build());
     assert!(measure("Build motor map", build) > 0);
     assert_eq!(
         measure("Refresh motor map", || {
-            update_motors(black_box(&mut motors), black_box(&state), black_box(3));
+            update_motors(
+                black_box(&mut motors),
+                black_box(&state),
+                &[None; 12],
+                black_box(3),
+            );
         }),
         0
     );

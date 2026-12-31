@@ -255,6 +255,7 @@ fn touchscreen() {
     assert_eq!(shell::route(), "robot");
     assert!(!robot::is_held());
     navigate("home");
+    crate::readings::check_hardware_widgets();
     for name in ["device", "battery", "network-dialog", "hw-microphone"] {
         action(name);
         settle();

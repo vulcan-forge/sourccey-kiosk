@@ -189,9 +189,9 @@ fn device(v: &Value) {
     update("load", &load);
 }
 
-// As in the web kiosk, disregard stale, invalid or implausible gauge data.
-// A conflict never becomes an assertion that charging is in progress.
-fn valid_pack(b: &Value) -> bool {
+// Device presence, usable electrical measurements and a reliable charge
+// estimate are separate. Never infer a percentage from pack voltage.
+fn connected_pack(b: &Value) -> bool {
     b["healthy"] != false
         && b["enabled"] != false
         && (b["error"].is_null() || b["error"] == false || b["error"] == "")
@@ -200,6 +200,9 @@ fn valid_pack(b: &Value) -> bool {
         && b["voltage"]
             .as_f64()
             .is_some_and(|n| (6.0..=18.).contains(&n))
+}
+fn valid_pack(b: &Value) -> bool {
+    connected_pack(b)
         && (b["chem_id"].is_null() || b["chem_id"] == 0x4203)
         && (b["max_error"].is_null()
             || b["max_error"]
@@ -209,10 +212,22 @@ fn valid_pack(b: &Value) -> bool {
 fn percent(b: &Value) -> Option<u8> {
     b["state_of_charge"]
         .as_f64()
-        .filter(|n| valid_pack(b) && (0.0..=100.).contains(n))
+        .filter(|n| valid_pack(b) && b["charge_conflict"] != true && (0.0..=100.).contains(n))
         .map(|n| n.round() as u8)
 }
+fn battery_level(b: &Value, approximate: bool) -> String {
+    if let Some(v) = percent(b) {
+        let prefix = if approximate { "\u{2248}" } else { "" };
+        format!("{prefix}{v}%")
+    } else if connected_pack(b) {
+        format!("{:.1} V", b["voltage"].as_f64().unwrap())
+    } else {
+        NA.into()
+    }
+}
+
 fn battery(b: &Value) {
+    let connected = connected_pack(b);
     let valid = valid_pack(b);
     let value = percent(b);
     let current = b["current_a"].as_f64().filter(|_| valid);
@@ -223,13 +238,10 @@ fn battery(b: &Value) {
     let approximate = valid
         && (full.is_some_and(|v| v <= 0. || v > 12.)
             || left.is_some_and(|v| v < 0. || v > full.unwrap_or(12.)));
-    let prefix = if approximate { "≈" } else { "" };
-    let level = value
-        .map(|v| format!("{prefix}{v}%"))
-        .unwrap_or_else(|| NA.into());
+    let level = battery_level(b, approximate);
     let estimate = left
         .zip(full)
-        .filter(|_| valid && !approximate)
+        .filter(|_| valid && !approximate && !conflict)
         .map(|(l, f)| format!("{l:.2} / {f:.2} Ah"));
     let err = b["max_error"]
         .as_f64()
@@ -258,21 +270,28 @@ fn battery(b: &Value) {
         update(id, data.as_deref().unwrap_or(""));
     }
     let state = match current {
-        _ if conflict => "Check gauge",
+        _ if connected && (conflict || !valid) => "Connected",
         Some(_) if charging => "Charging",
         Some(n) if n < 0. => "Discharging",
         Some(_) => "Idle",
         _ => "Unknown",
     };
     update("battery_status", state);
-    visible(get("voltage").unwrap(), valid);
+    visible(get("voltage").unwrap(), connected);
     visible(get("current").unwrap(), current.is_some());
-    let note = if !valid && b.is_object() {
-        "Gauge readings are unreliable. Check the pack voltage and gauge setup."
-    } else if !valid {
+    let reported;
+    let note = if !connected {
         "Waiting for fresh battery readings."
+    } else if !valid {
+        "Gauge connected. Check chemistry and gauge accuracy."
     } else if conflict {
-        "Gauge readings conflict. Charging status is unknown."
+        if let Some(soc) = b["filtered_state_of_charge"].as_u64().filter(|n| *n <= 100) {
+            reported =
+                format!("Gauge reports {soc}%. Capacity readings disagree. Charge is uncertain.");
+            &reported
+        } else {
+            "Gauge readings conflict. Charge is uncertain."
+        }
     } else if value.is_none() {
         "No valid charge percentage from the gauge."
     } else {
@@ -296,7 +315,7 @@ fn battery(b: &Value) {
     );
     update(
         "voltage",
-        &format_or(b["voltage"].as_f64().filter(|_| valid), |v| {
+        &format_or(b["voltage"].as_f64().filter(|_| connected), |v| {
             format!("{v:.2} V")
         }),
     );
@@ -311,9 +330,18 @@ fn battery(b: &Value) {
         Some(76..) => "#34d399",
         _ => "#f3ecdf",
     };
-    thread_local! {static PREV:std::cell::Cell<Option<(Option<u8>,bool,bool)>>=const{std::cell::Cell::new(None)};}
-    let key = Some((value, charging, approximate));
-    if PREV.with(|p| p.replace(key)) == key {
+    // Voltage can change while the estimated percentage remains unavailable.
+    thread_local! {static PREV:std::cell::RefCell<Option<(String,bool)>>=const{std::cell::RefCell::new(None)};}
+    if PREV.with_borrow_mut(|prev| {
+        if prev
+            .as_ref()
+            .is_some_and(|(s, c)| s == &level && *c == charging)
+        {
+            return true;
+        }
+        *prev = Some((level.clone(), charging));
+        false
+    }) {
         return;
     }
     update("battery", &level);
@@ -390,7 +418,9 @@ fn connections(s: &Value, info: &Value, audio: &Value, idle: bool) {
         };
         let motor = &s["motors"][name];
         let state = match name {
-            "battery" => s["battery"].is_object().then(|| valid_pack(&s["battery"])),
+            "battery" => s["battery"]
+                .is_object()
+                .then(|| connected_pack(&s["battery"])),
             "speaker" | "microphone" => {
                 let detected =
                     info["devices"][if name == "speaker" { "audio" } else { name }].as_bool();
@@ -425,6 +455,17 @@ fn connections(s: &Value, info: &Value, audio: &Value, idle: bool) {
             None => "Not checked",
         };
         let mut detail = format!("Connection    {label}");
+        let travel = &motor["outside_travel"];
+        let outside = state == Some(true) && travel.is_object();
+        if outside {
+            if let (Some(ticks), Some(min), Some(max)) = (
+                travel["ticks"].as_u64(),
+                travel["min"].as_u64(),
+                travel["max"].as_u64(),
+            ) {
+                detail.push_str(&format!("\n\nEncoder    {ticks} ticks\nCalibrated range    {min} to {max}\n\nPosition outside calibration. Check alignment before enabling motion."));
+            }
+        }
         if icon == "camera" {
             let detection = match usb {
                 Some(true) => "Detected",
@@ -494,7 +535,7 @@ fn connections(s: &Value, info: &Value, audio: &Value, idle: bool) {
         DETAILS.with_borrow_mut(|map| map.insert(name.into(), detail));
         if let Some(dot) = get(&format!("hw-{name}")) {
             let color = match state {
-                Some(true) if disabled => "#facc15",
+                Some(true) if disabled || outside => "#facc15",
                 Some(true) => "#6ee7b7",
                 Some(false) => "#f87171",
                 None => "#748093",
@@ -588,6 +629,36 @@ fn toast(state: &Value) {
 }
 
 #[cfg(test)]
+pub fn check_hardware_widgets() {
+    use serde_json::json;
+    let mut sample = json!({
+        "motors":{"left_shoulder_lift":{"connected":true,"age_s":0.02,
+            "outside_travel":{"ticks":3809,"min":53,"max":3800}}},
+        "battery":{"age_s":1,"voltage":13.9,"charge_conflict":true,
+            "state_of_charge":-1,"filtered_state_of_charge":100,"chem_id":0x4203}
+    });
+    connections(&sample, &Value::Null, &Value::Null, false);
+    DETAILS.with_borrow(|items| {
+        assert!(items["left_shoulder_lift"].contains("3809 ticks"));
+        assert!(items["battery"].contains("Connected"));
+    });
+    for (v, text) in [(13.9, "13.9 V"), (13.7, "13.7 V")] {
+        sample["battery"]["voltage"] = json!(v);
+        battery(&sample["battery"]);
+        assert_eq!(
+            get("home-battery-level")
+                .unwrap()
+                .as_type::<gtk::Label>()
+                .text(),
+            text
+        );
+    }
+    sample["motors"]["left_shoulder_lift"]["age_s"] = json!(11);
+    connections(&sample, &Value::Null, &Value::Null, false);
+    DETAILS.with_borrow(|items| assert!(!items["left_shoulder_lift"].contains("3809")));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -595,6 +666,20 @@ mod tests {
     fn unknown_capacity_has_no_fraction() {
         assert_eq!(capacity(&Value::Null), None);
         assert_eq!(ratio((0., 0.)), None)
+    }
+    #[test]
+    fn connected_gauge_keeps_voltage_when_charge_is_unreliable() {
+        let mut b = json!({"age_s":1,"healthy":true,"voltage":13.902,"state_of_charge":-1,
+            "filtered_state_of_charge":100,"charge_conflict":true,"chem_id":0x4203,"max_error":3});
+        assert!(connected_pack(&b));
+        assert_eq!(battery_level(&b, false), "13.9 V");
+        b["state_of_charge"] = json!(100);
+        assert_eq!(percent(&b), None);
+        b["voltage"] = json!(13.7);
+        assert_eq!(battery_level(&b, true), "13.7 V");
+        b["age_s"] = json!(15);
+        assert!(!connected_pack(&b));
+        assert_eq!(battery_level(&b, true), NA);
     }
     #[test]
     fn invalid_or_stale_gauge_never_displays_a_percent() {
