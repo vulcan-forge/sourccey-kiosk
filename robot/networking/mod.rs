@@ -3,6 +3,9 @@
 //! complete groups because proto3 decoders infer zero for omitted scalar fields.
 use serde_json::{json, Value};
 pub mod connector;
+pub mod preview;
+mod preview_jpeg;
+mod preview_policy;
 
 pub const PROTOCOL_VERSION: u8 = 3;
 pub const DISCOVERY_PORT: u16 = 42111;

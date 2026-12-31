@@ -165,3 +165,83 @@ ctx.term()
         );
     }
 }
+
+/// Use the real Studio negotiator and socket client on a random loopback port.
+/// No action socket, physical device, or motion grant is involved.
+#[test]
+#[ignore = "requires Studio bridge and libzmq"]
+fn studio_preview_rates() {
+    use sourccey_host::networking::preview::Preview;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("tcp://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let connector = Connector::new("test-01", "test-boot").unwrap();
+    let mut preview = Preview::new(&address, connector.profile()).unwrap();
+    let mut child = Command::new(std::env::var_os("STUDIO_PYTHON").unwrap())
+        .args([
+            "-B",
+            "-c",
+            r#"
+import json, sys, zmq
+from connector import negotiate
+from preview_demand import PreviewDemand, CAMERAS
+telemetry = {"capabilities":{"connector":json.loads(sys.argv[2]),"preview_v1":True},
+             "control":{"actions_enabled":False,"studio_parts":[]}}
+session = dict(observation={"telemetry":telemetry},device_id="test-01",ip="127.0.0.1",
+               command_port=5555,observation_port=5556,needs_sample=False,observation_ready=True)
+negotiate(session,telemetry)
+with zmq.Context() as context:
+    class Loopback(zmq.Socket):
+        def connect(self, endpoint):
+            assert endpoint == "tcp://127.0.0.1:5558"
+            super().connect(sys.argv[1])
+    class Redirect:
+        def socket(self, kind):
+            return Loopback(context, kind)
+    client = PreviewDemand(Redirect())
+    try:
+        for name in CAMERAS:
+            client.note(name,12 if name=="wrist_right" else 3,0)
+        client.service(session,0)
+        assert client.socket.poll(2000,zmq.POLLOUT)
+        client.service(session,.1)
+        assert sys.stdin.readline().strip()=="done"
+    finally:
+        client.close()
+"#,
+            &address,
+            &connector.profile().to_string(),
+        ])
+        .current_dir(std::env::var_os("STUDIO_BRIDGE").unwrap())
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let mut active = false;
+    while start.elapsed() < Duration::from_secs(5) {
+        if preview.poll(100, true) {
+            active = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    use std::io::Write;
+    let _ = writeln!(child.stdin.take().unwrap(), "done");
+    assert!(child.wait().unwrap().success());
+    assert!(active);
+    let frames = vec![
+        ("wrist_right", vec![1].into()),
+        ("front_left", vec![2].into()),
+    ];
+    let mut data = serde_json::json!({"cameras":{"wrist_right":{"healthy":true},"front_left":{"healthy":true}}});
+    let mut counts = [0, 0];
+    for tick in 0..30 {
+        for (name, _) in preview.select(100 + tick * 1000 / 30, &frames, &mut data) {
+            counts[usize::from(name == "front_left")] += 1;
+        }
+        assert_eq!(data["video"]["front_left"]["healthy"], true);
+    }
+    assert!((11..=12).contains(&counts[0]));
+    assert_eq!(counts[1], 5);
+    assert!(!preview.poll(2100, true));
+}

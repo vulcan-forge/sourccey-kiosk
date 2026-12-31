@@ -47,7 +47,7 @@ impl Slot {
     fn capture(&mut self, stamp: Instant, jpeg: &[u8]) {
         // Still drain and validate every UVC buffer. A skipped copy must
         // never advance the timestamp or sequence of the retained bytes.
-        if !self.reader_until.is_some_and(|until| stamp < until)
+        if self.reader_until.is_none_or(|until| stamp >= until)
             && self
                 .last
                 .as_ref()

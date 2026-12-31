@@ -10,7 +10,7 @@ use sourccey_host::{
     },
     drivers::{audio::Audio, cameras::Cameras},
     lan::Socket,
-    networking::{connector::Connector, encode_with_lidar, MAX_COMMAND_BYTES},
+    networking::{connector::Connector, encode_with_lidar, preview::Preview, MAX_COMMAND_BYTES},
     safety::Source,
     telemetry::Sensors,
 };
@@ -119,6 +119,11 @@ fn publish(
     } else {
         Some(Socket::observations("tcp://*:5556")?)
     };
+    // This optional socket is dedicated to read-only connector preview rates.
+    // A bind failure leaves the standard observation stream available.
+    let mut preview = socket
+        .as_ref()
+        .and_then(|_| Preview::new("tcp://*:5558", &profile).ok());
     let mut packet = Vec::new();
     let lan_control = socket.is_some() && flag("SOURCCEY_NATIVE_LAN_CONTROL");
     let mut next_sample = 0;
@@ -154,6 +159,7 @@ fn publish(
         if now.saturating_sub(snapshot.at) > 100 {
             continue;
         }
+        let paced = preview.as_mut().is_some_and(|p| p.poll(now, lan_ready)) && lan_ready;
         let sending = lan_ready || cloud_ready;
         if sending {
             idle_since = None;
@@ -235,7 +241,9 @@ fn publish(
         let borrowed = &borrowed[..frames.len().min(borrowed.len())];
         // An observation-only LAN must never inherit another transport's grant.
         let redact = lan_ready && !lan_control && data["control"]["actions_enabled"] == true;
-        if (!redact || cloud_ready)
+        // When the cloud also needs a packet, serialize originals before
+        // applying LAN-only fields. Keep the normal single-reader path direct.
+        if cloud_ready
             && encode_with_lidar(
                 &mut packet,
                 &snapshot.state,
@@ -246,33 +254,55 @@ fn publish(
             )
             .is_ok()
         {
-            if let Some(s) = socket.as_ref().filter(|_| lan_ready && !redact) {
-                s.send(&packet)?;
-            }
             #[cfg(feature = "relay")]
             if let (Some(r), Some(g)) = (&relay, cloud_generation) {
                 r.publish(&mut packet, &data, g);
             }
         }
-        if redact {
-            data["control"]["actions_enabled"] = json!(false);
-            data["capabilities"]["motion_commands"] = json!(false);
-            if encode_with_lidar(
+        if let Some(s) = socket.as_ref().filter(|_| lan_ready) {
+            if redact {
+                data["control"]["actions_enabled"] = json!(false);
+                data["capabilities"]["motion_commands"] = json!(false);
+            }
+            if preview.as_ref().is_some_and(Preview::available) {
+                data["capabilities"]["preview_v1"] = json!(true);
+            }
+            let selected = preview
+                .as_mut()
+                .filter(|_| paced)
+                .map(|p| p.select(now, &frames, &mut data));
+            let mut partial = [("", &[][..]); 5];
+            let lan_frames = if let Some(items) = &selected {
+                for (slot, (name, bytes)) in partial.iter_mut().zip(items) {
+                    *slot = (*name, bytes.as_slice());
+                }
+                &partial[..items.len()]
+            } else {
+                borrowed
+            };
+            let sent = encode_with_lidar(
                 &mut packet,
                 &snapshot.state,
-                borrowed,
+                lan_frames,
                 &data,
-                false,
+                paced,
                 lidar.as_deref(),
             )
             .is_ok()
-            {
-                if let Some(s) = &socket {
-                    s.send(&packet)?;
-                }
+                && s.send(&packet)?;
+            if let Some(p) = preview.as_mut().filter(|_| paced) {
+                p.record(now, packet.len(), sent);
+                data.as_object_mut().unwrap().remove("video");
+                data.as_object_mut().unwrap().remove("preview_level");
             }
-            data["control"]["actions_enabled"] = json!(true);
-            data["capabilities"]["motion_commands"] = json!(true);
+            data["capabilities"]
+                .as_object_mut()
+                .unwrap()
+                .remove("preview_v1");
+            if redact {
+                data["control"]["actions_enabled"] = json!(true);
+                data["capabilities"]["motion_commands"] = json!(true);
+            }
         }
     }
     Ok(())

@@ -104,12 +104,15 @@ pub struct Socket {
 }
 impl Socket {
     pub fn commands(address: &str) -> io::Result<Self> {
-        Self::bind(address, true)
+        Self::bind(address, true, MAX_COMMAND_BYTES)
     }
     pub fn observations(address: &str) -> io::Result<Self> {
-        Self::bind(address, false)
+        Self::bind(address, false, 0)
     }
-    fn bind(address: &str, input: bool) -> io::Result<Self> {
+    pub fn preview(address: &str) -> io::Result<Self> {
+        Self::bind(address, true, 416)
+    }
+    fn bind(address: &str, input: bool, max_bytes: usize) -> io::Result<Self> {
         let url = CString::new(address)?;
         let api = Api::load()?;
         unsafe {
@@ -134,7 +137,7 @@ impl Socket {
                     return Err(s.api.error());
                 }
             }
-            let size = MAX_COMMAND_BYTES as i64;
+            let size = max_bytes as i64;
             if input && (s.api.set)(s.socket, 22, ptr::from_ref(&size).cast(), 8) != 0 {
                 return Err(s.api.error());
             }

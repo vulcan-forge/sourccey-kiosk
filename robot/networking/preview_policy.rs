@@ -1,0 +1,256 @@
+//! Short-lived LAN preview demand. Full JPEGs remain available for snapshots
+//! and for consumers that never negotiate supplemental previews.
+pub const NAMES: [&str; 5] = [
+    "front_left",
+    "front_bottom",
+    "front_right",
+    "wrist_left",
+    "wrist_right",
+];
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Slot {
+    Skip,
+    Full,
+    Extra,
+}
+
+#[derive(Default, Clone)]
+pub struct Policy {
+    renewed: Option<u64>,
+    target: [u8; 5],
+    tick: Option<u64>,
+    full: [u64; 5],
+    extra: [u64; 5],
+    level: u8,
+    clear_windows: u8,
+    window: u64,
+    sent_bytes: u64,
+    attempts: u32,
+    misses: u32,
+}
+
+fn parse(binding: &str, bytes: &[u8]) -> Option<[u8; 5]> {
+    if bytes.len() > 416 || !bytes.is_ascii() || binding.is_empty() {
+        return None;
+    }
+    // The connector owns and validates its device, boot and revision.
+    let fields = std::str::from_utf8(bytes)
+        .ok()?
+        .strip_prefix(binding)?
+        .strip_prefix(" preview ")?;
+    let mut target = [0; 5];
+    if fields != "-" {
+        for pair in fields.split(',') {
+            let (name, fps) = pair.split_once(':')?;
+            let index = NAMES.iter().position(|&n| n == name)?;
+            if target[index] != 0
+                || fps.starts_with('0')
+                || !fps.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let rate = fps.parse::<u8>().ok()?;
+            if !(1..=15).contains(&rate) {
+                return None;
+            }
+            target[index] = rate;
+        }
+    }
+    Some(target)
+}
+
+impl Policy {
+    pub fn request(&mut self, now: u64, binding: &str, bytes: &[u8]) -> bool {
+        let Some(target) = parse(binding, bytes) else {
+            return false;
+        };
+        if !self.active(now) {
+            *self = Self {
+                window: now,
+                ..Self::default()
+            };
+        }
+        for (i, rate) in target.iter().enumerate() {
+            if *rate != self.target[i] {
+                self.extra[i] = 0;
+            }
+        }
+        self.target = target;
+        self.renewed = Some(now);
+        true
+    }
+
+    pub fn active(&self, now: u64) -> bool {
+        self.renewed
+            .and_then(|at| now.checked_sub(at))
+            .is_some_and(|age| age < 2000)
+    }
+
+    pub fn level(&self) -> u8 {
+        self.level
+    }
+
+    pub fn record(&mut self, now: u64, bytes: usize, sent: bool) {
+        if !self.active(now) {
+            return;
+        }
+        self.attempts = self.attempts.saturating_add(1);
+        if sent {
+            self.sent_bytes = self.sent_bytes.saturating_add(bytes as u64);
+        } else {
+            self.misses = self.misses.saturating_add(1);
+        }
+        let elapsed = now.saturating_sub(self.window);
+        if elapsed < 1000 {
+            return;
+        }
+        // 1,000 bytes/ms = 8 Mbit/s. Ignore isolated would-block events.
+        // Return one level at a time after three clean windows below 6 Mbit/s.
+        let blocked = self.misses >= 3 && self.misses.saturating_mul(10) >= self.attempts;
+        if blocked || self.sent_bytes > elapsed.saturating_mul(1000) {
+            self.level = (self.level + 1).min(2);
+            self.clear_windows = 0;
+        } else if self.level > 0
+            && self.misses == 0
+            && self.sent_bytes < elapsed.saturating_mul(750)
+        {
+            self.clear_windows += 1;
+            if self.clear_windows == 3 {
+                self.level -= 1;
+                self.clear_windows = 0;
+            }
+        } else {
+            self.clear_windows = 0;
+        }
+        self.window = now;
+        self.sent_bytes = 0;
+        self.misses = 0;
+        self.attempts = 0;
+    }
+
+    pub fn select(&mut self, now: u64) -> [Slot; 5] {
+        if !self.active(now) {
+            *self = Self::default();
+            return [Slot::Full; 5];
+        }
+        // Accumulate thousandths of a frame so both 15 and 30 Hz publishers
+        // can hit non-divisor rates. A stalled publisher discards old debt.
+        let elapsed = match self.tick.replace(now).and_then(|t| now.checked_sub(t)) {
+            Some(0) => return [Slot::Skip; 5],
+            Some(dt) if dt <= 125 => dt,
+            _ => {
+                self.full = [1000, 800, 600, 400, 200];
+                self.extra = [0; 5];
+                0
+            }
+        };
+        let (baseline, ceiling) = match self.level {
+            0 => (5, 15),
+            1 => (4, 12),
+            _ => (4, 8),
+        };
+        std::array::from_fn(|i| {
+            let extra = self.target[i].min(ceiling).saturating_sub(baseline);
+            self.full[i] += elapsed * u64::from(baseline);
+            self.extra[i] = (self.extra[i] + elapsed * u64::from(extra)).min(1999);
+            if self.full[i] >= 1000 {
+                self.full[i] -= 1000;
+                Slot::Full
+            } else if self.extra[i] >= 1000 {
+                self.extra[i] -= 1000;
+                Slot::Extra
+            } else {
+                Slot::Skip
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const ID: &str = "dev:boot:v1";
+    const LIVE: &[u8] = b"dev:boot:v1 preview front_left:15,wrist_left:3";
+
+    #[test]
+    fn strict_atomic_requests_and_expiry() {
+        let mut p = Policy::default();
+        assert!(p.request(123, ID, LIVE));
+        for invalid in [
+            "",
+            "front_left:0",
+            "front_left:16",
+            "front_left:01",
+            "front_left:+1",
+            "front_left:3,front_left:1",
+            "front_left:2,",
+            "unknown:1",
+            "wrist_right:1\n",
+            "wrist_right:1,front_bottom:5,front_right:4,other:3",
+            "- ",
+            "é:2",
+        ] {
+            assert!(!p.request(2000, ID, format!("{ID} preview {invalid}").as_bytes()));
+        }
+        assert!(!p.request(2000, "dev:other:v1", LIVE));
+        assert!(!p.request(2000, ID, &[b' '; 417]));
+        assert_eq!(p.target, [15, 0, 0, 3, 0]);
+        assert!(p.active(2122));
+        assert!(!p.active(2123));
+        assert_eq!(p.select(2123), [Slot::Full; 5]);
+        assert!(p.request(2200, ID, b"dev:boot:v1 preview -"));
+        assert_eq!(p.target, [0; 5]);
+    }
+
+    #[test]
+    fn stagger_and_rate_limits_across_publish_cadences() {
+        for hz in [15, 30] {
+            for (level, base, limit) in [(0, 5, 15), (1, 4, 12), (2, 4, 8)] {
+                let mut p = Policy::default();
+                let mut full = [0; 5];
+                let mut extra = [0; 5];
+                for tick in 0..10 * hz {
+                    let now = tick * 1000 / hz;
+                    if tick % hz == 0 {
+                        assert!(p.request(now, ID, LIVE));
+                        p.level = level;
+                    }
+                    let frame = p.select(now);
+                    assert!(frame.iter().filter(|&&s| s == Slot::Full).count() <= 2);
+                    for (i, slot) in frame.iter().enumerate() {
+                        full[i] += u64::from(*slot == Slot::Full);
+                        extra[i] += u64::from(*slot == Slot::Extra);
+                    }
+                }
+                assert!(full.iter().all(|&n| n.abs_diff(10 * base) <= 1));
+                assert!((full[0] + extra[0]).abs_diff(10 * limit) <= 1);
+                assert_eq!(extra[1..], [0; 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn renewal_preserves_pressure_and_stalls_clear_frame_debt() {
+        let mut p = Policy::default();
+        for second in 0..8 {
+            let start = second * 1000;
+            assert!(p.request(start, ID, LIVE));
+            for tick in 1..=20 {
+                p.record(
+                    start + 50 * tick,
+                    if second == 0 { 60_000 } else { 10_000 },
+                    second != 1 || tick > 3,
+                );
+            }
+            assert_eq!(p.level(), [1, 2, 2, 2, 1, 1, 1, 0][second as usize]);
+        }
+        p.select(8000);
+        assert_eq!(
+            p.select(8600),
+            [Slot::Full, Slot::Skip, Slot::Skip, Slot::Skip, Slot::Skip]
+        );
+        assert_eq!(p.select(8600), [Slot::Skip; 5]);
+        assert_eq!(p.select(8601), [Slot::Skip; 5]);
+    }
+}

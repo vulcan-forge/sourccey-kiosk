@@ -183,6 +183,38 @@ restart. Measure actual stop latency and inspect the fixture before enabling
 any network control. Remote audio, mixer control and some hosted actions are
 still incomplete. See the repository's `docs/robot-runtime.md` for migration.
 
+## Universal Robot Connector camera previews
+
+When LAN observations are enabled, the native Kiosk host attempts to bind a
+separate ZeroMQ PULL socket on TCP 5558. A bind failure preserves the full
+observation stream. Only a successful bind advertises
+`telemetry.capabilities.preview_v1` on the LAN. Use a trusted LAN with
+one Studio viewer. The profile identifies the device and boot but does not
+authenticate clients. The LAN observation stream is shared.
+
+Studio sends a single ASCII frame once a second over a dedicated PUSH socket.
+For example, a session with the binding `dev:boot:revision` can send
+`dev:boot:revision preview front_left:12,wrist_left:3` or
+`dev:boot:revision preview -` for idle. Allowed rates are 1 to 15 FPS per
+built-in camera. Wrong bindings, duplicate names, malformed and oversized
+requests are ignored. After two seconds without renewal, full observations
+resume. Preview demand never grants control or extends a motion lease.
+
+During a preview, each LAN observation still carries available motor state
+and camera health. The host interleaves camera JPEGs, staggering 5 full
+images per second per camera. Above 8 Mbit/s or after repeated blocked sends,
+that target drops to 4. Supplemental previews are capped at 12 total FPS per
+camera with 240 x 180 JPEG quality 32, then 8 with 160 x 120 quality 24.
+Three clean one-second windows below 6 Mbit/s restore one level. These are
+targets, not hard bandwidth limits. A separate worker accepts one batch at a
+time. If a smaller frame is unavailable or late the publisher uses the current
+original. The cloud relay, QA, device capture, and full-size images are
+unchanged. A reduced image carries `video[name].preview` and its own age.
+
+Run `cargo test --locked five_feed_wire_budget -- --nocapture` for simulated
+wire sizes and `cargo test --locked --release --lib benchmark_preview -- --ignored --nocapture`
+for codec timing. See below for the Studio loopback test environment.
+
 ## Build and verify
 
 Run in this directory on a development machine. For the release artifact
