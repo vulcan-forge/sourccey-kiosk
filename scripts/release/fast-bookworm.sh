@@ -6,15 +6,17 @@ image="$RUNNER_TEMP/bookworm"
 root="$RUNNER_TEMP/gtk-root"
 wrapper=/usr/bin/bwrap
 if [[ $1 == probe ]]; then
-    if [[ ! -x $wrapper ]]; then
+    if [[ ! -x $wrapper && ! -x "$RUNNER_TEMP/gtk-tools/usr/bin/bwrap" ]]; then
+        echo "Fetching the runner distribution bubblewrap package"
         # Read the distribution package from the runner's configured apt index.
         # No system installation or elevated permissions are needed.
         (
             cd "$RUNNER_TEMP"
-            timeout 4 apt-get -o Acquire::Retries=0 download bubblewrap
+            timeout 18 apt-get -o Acquire::Retries=0 download bubblewrap
             dpkg-deb -x bubblewrap_*_arm64.deb gtk-tools
         )
     fi
+    echo "Checking offline Bookworm support"
     mkdir -p "$root"/{usr,opt,dev,proc,tmp,run,src,cargo} "$RUNNER_TEMP/cargo"
     tar --no-same-owner -xf "$image/base.tar" -C "$root"
 fi

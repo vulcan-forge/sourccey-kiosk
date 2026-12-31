@@ -120,6 +120,12 @@ jobs:
           mkdir -p .github/actions/native
           cp .pipeline/.github/actions/native/action.yml .github/actions/native/
           cp .pipeline/scripts/release/{arm64.Dockerfile,native-build.sh,fast-bookworm.sh} scripts/release/
+      - name: Restore the optional Ubuntu namespace tool
+        if: matrix.crate == 'kiosk' && github.ref == 'refs/heads/main' && (inputs.candidate != '' || needs.source.outputs.sha == github.sha)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gtk-tools
+          key: ubuntu-24.04-arm-bubblewrap-v1
       - uses: ./.github/actions/native
         with:
           crate: ${{ matrix.crate }}
