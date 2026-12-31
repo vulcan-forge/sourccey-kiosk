@@ -117,6 +117,51 @@ class DeviceTests(ReleaseFixture):
         device.check()
         self.assertEqual(len([url for url in calls if url.endswith(".deb")]), 1)
 
+    def test_background_poll_reuses_only_a_valid_signature_for_identical_bytes(self):
+        device = self.device()
+        folder = self.root / "release"
+        self.bundle(folder)
+        calls = self.feed(device, folder)
+        device.check()
+        calls.clear()
+        with patch.object(device, "status", wraps=device.status) as status:
+            self.assertEqual(device.check(background=True), "0.1.1")
+            self.assertEqual(status.call_count, 1)
+            self.assertEqual(status.call_args.args[0], "ready")
+        self.assertEqual([url.split("/")[-1] for url in calls], ["latest.json"])
+        cache = device.state / "stable-signature.json"
+        entry = json.loads(cache.read_text())
+        entry["signature"] = "ab" * 64
+        cache.write_text(json.dumps(entry))
+        calls.clear()
+        self.assertEqual(device.check(), "0.1.1")
+        self.assertEqual([url.split("/")[-1] for url in calls], ["latest.json", "update.sig"])
+        (folder / "update.json").write_bytes((folder / "update.json").read_bytes() + b" ")
+        with self.assertRaisesRegex(updater.UpdateError, "signature"):
+            device.check()
+        self.assertTrue((device.state / "ready/update.json").exists())
+
+    def test_failed_stage_rename_restores_last_verified_download(self):
+        device = self.device()
+        folder = self.root / "release"
+        self.bundle(folder)
+        self.feed(device, folder)
+        device.check()
+        self.bundle(folder, "0.1.2")
+        rename = Path.rename
+
+        def fail_download(path, destination):
+            if path.name.startswith("download-"):
+                raise OSError("stage failed")
+            return rename(path, destination)
+
+        with patch.object(Path, "rename", fail_download), self.assertRaises(OSError):
+            device.check()
+        ready = device.state / "ready"
+        manifest = updater.read_manifest(ready, device.key)
+        self.assertEqual(manifest["version"], "0.1.1")
+        updater.verify_package(ready, manifest)
+
     def test_old_release_cannot_downgrade_or_even_download_a_package(self):
         device = self.device()
         self.version = "0.3.0"

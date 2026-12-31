@@ -422,7 +422,26 @@ class Updater:
                 raise BusyError("Another update operation is running.") from exc
             yield
 
-    def check(self, tag=None, *, base=None, allow_older=False, bundle=None):
+    def stable_manifest(self, folder, fetch, signature_url):
+        # Always fetch latest.json. On an unchanged feed reuse only the detached
+        # signature, authenticating the fresh bytes with the pinned key again.
+        cache = self.state / "stable-signature.json"
+        digest = hashlib.sha256((folder / "update.json").read_bytes()).hexdigest()
+        signature = folder / "update.sig"
+        try:
+            entry = json.loads(cache.read_bytes())
+            if isinstance(entry, dict) and entry.get("sha256") == digest:
+                signature.write_bytes(bytes.fromhex(entry["signature"]))
+                return read_manifest(folder, self.key)
+        except (OSError, KeyError, ValueError, TypeError, UpdateError):
+            pass
+        signature.unlink(missing_ok=True)
+        fetch(signature_url, signature, 64)
+        manifest = read_manifest(folder, self.key)
+        atomic_json(cache, {"sha256": digest, "signature": signature.read_bytes().hex()}, 0o600)
+        return manifest
+
+    def check(self, tag=None, *, base=None, allow_older=False, bundle=None, background=False):
         with self.lock():
             self.platform_check()
             if (self.state / "transaction.json").exists():
@@ -446,7 +465,12 @@ class Updater:
                         raise UpdateError("Bundle file exceeds the size limit.")
                     shutil.copyfile(source, path)
 
-            self.status("checking", "Checking for updates.")
+            if background and stable:
+                # Leave a ready update visible while polling. Explicit checks
+                # still provide immediate progress feedback.
+                self.progress = Progress(self.public / "status.json")
+            else:
+                self.status("checking", "Checking for updates.")
             with tempfile.TemporaryDirectory(
                 prefix="download-", dir=self.state
             ) as temporary:
@@ -463,8 +487,11 @@ class Updater:
                 signature_url = ""
                 if bundle is None:
                     signature_url = resolved_signature_url(folder, tag, base)
-                fetch(signature_url, folder / "update.sig", 64)
-                manifest = read_manifest(folder, self.key, stable=stable)
+                if stable:
+                    manifest = self.stable_manifest(folder, fetch, signature_url)
+                else:
+                    fetch(signature_url, folder / "update.sig", 64)
+                    manifest = read_manifest(folder, self.key, stable=False)
                 if tag and manifest["version"] != tag[1:]:
                     raise UpdateError("Signed version differs from the requested tag.")
                 # Only a verified stable manifest can replace the last result.
@@ -536,7 +563,12 @@ class Updater:
                     shutil.rmtree(old)
                 if ready.exists():
                     ready.rename(old)
-                shutil.copytree(folder, ready)
+                try:
+                    folder.rename(ready)
+                except OSError:
+                    if old.exists():
+                        old.rename(ready)
+                    raise
                 if old.exists():
                     shutil.rmtree(old)
                 self.status("ready", "An update is ready to install.", version=version)
@@ -611,8 +643,8 @@ class Updater:
         self.session(["daemon-reload"])
         self.session(["restart", "sourccey-kiosk.service"])
         marker = Path(f"/run/user/{self.user().pw_uid}/sourccey-kiosk/ready.json")
-        deadline = time.monotonic() + 45
-        while time.monotonic() < deadline:
+        start_wait = time.monotonic()
+        while time.monotonic() - start_wait < 45:
             try:
                 health = json.loads(marker.read_text())
                 pid = int(
@@ -634,7 +666,7 @@ class Updater:
                     return
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
-            time.sleep(1)
+            time.sleep(0.2 if time.monotonic() - start_wait < 3 else 1)
         raise UpdateError(
             "The new kiosk did not report a loaded page within 45 seconds."
         )
@@ -980,7 +1012,10 @@ def main() -> int:
                     allow_older=args.operation == "rollback", expected_version=version
                 )
         elif args.operation == "check":
-            updater.check(args.tag, base=args.release_base_url, bundle=args.bundle)
+            updater.check(
+                args.tag, base=args.release_base_url, bundle=args.bundle,
+                background=os.environ.get("TRIGGER_UNIT") == "sourccey-kiosk-check.timer",
+            )
         elif args.operation == "rollback":
             updater.maintenance()
             updater.apply(rollback=True)

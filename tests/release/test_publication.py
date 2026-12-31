@@ -456,7 +456,7 @@ class Publication(ReleaseFixture):
         )
 
     def test_signed_bundle_records_source_and_runtime_pins(self):
-        version = json.loads((ROOT / "package.json").read_text())["version"]
+        version = release.current_version()
         folder = self.public_bundle(version)
         manifest = updater.read_manifest(folder, self.key, stable=False)
         output = self.root / "signed"

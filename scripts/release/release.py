@@ -23,8 +23,7 @@ import updater  # noqa: E402
 
 
 def verify_payload(package: Path, root: Path = ROOT) -> None:
-    config = json.loads((root / "src-tauri/tauri.conf.json").read_text())
-    expected = config["bundle"]["linux"]["deb"]["files"]
+    expected = json.loads((root / "deploy/package-files.json").read_text())
     data = subprocess.run(
         ["dpkg-deb", "--fsys-tarfile", str(package)],
         check=True,
@@ -37,7 +36,7 @@ def verify_payload(package: Path, root: Path = ROOT) -> None:
             raise ValueError("Package is missing the kiosk executable.")
         for destination, source in expected.items():
             member = members.get(destination.lstrip("/"))
-            original = root / "src-tauri" / source
+            original = root / source
             if (
                 not member
                 or not member.isfile()
@@ -59,24 +58,20 @@ def validate(tag: str, root: Path = ROOT) -> str:
         raise ValueError("Release tags must start with v.")
     version = tag[1:]
     updater.version_tuple(version, stable=False)
-    versions = [
-        json.loads((root / "package.json").read_text())["version"],
-        json.loads((root / "src-tauri/tauri.conf.json").read_text())["version"],
-        tomllib.loads((root / "src-tauri/Cargo.toml").read_text())["package"][
-            "version"
-        ],
-    ]
-    lock = tomllib.loads((root / "src-tauri/Cargo.lock").read_text())
+    versions = [current_version(root)]
+    lock = tomllib.loads((root / "kiosk/Cargo.lock").read_text())
     versions.extend(
         package["version"]
         for package in lock["package"]
-        if package["name"] == updater.PACKAGE
+        if package["name"] == "sourccey-gtk4"
     )
-    if len(versions) != 4 or any(item != version for item in versions):
-        raise ValueError(
-            "Tag, package.json, Tauri config, Cargo.toml, and Cargo.lock must have the same version."
-        )
+    if versions != [version, version]:
+        raise ValueError("Tag, kiosk/Cargo.toml and Cargo.lock must have the same version.")
     return version
+
+
+def current_version(root=ROOT):
+    return tomllib.loads((root / "kiosk/Cargo.toml").read_text())["package"]["version"]
 
 
 def asset_names(manifest):

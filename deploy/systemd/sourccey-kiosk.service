@@ -2,7 +2,8 @@
 Description=Sourccey Kiosk touchscreen interface
 
 [Service]
-ExecStart=/usr/bin/sourccey-kiosk
+Environment=GSK_RENDERER=cairo GDK_DISABLE=gl,vulkan GTK_THEME=Adwaita GDK_DEBUG=no-portals
+ExecStart=/usr/bin/sourccey-kiosk --kiosk
 ExecStopPost=/usr/bin/sourccey-kiosk --restore-screen
 Restart=on-failure
 RestartSec=2

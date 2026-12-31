@@ -24,17 +24,18 @@ class ReleaseFixture(unittest.TestCase):
         native = self.root / "sourccey-host"
         native.write_bytes(b"inert host fixture")
         native.chmod(0o755)
-        config = ROOT / "src-tauri/tauri.conf.json"
+        config = ROOT / "deploy/package-files.json"
         read_text = Path.read_text
 
         def fixture_config(path, *args, **kwargs):
             raw = read_text(path, *args, **kwargs)
             if path == config:
                 conf = json.loads(raw)
-                files = conf["bundle"]["linux"]["deb"]["files"]
+                files = conf
                 host = "/usr/lib/sourccey-kiosk/provision/robot/sourccey-host"
-                self.assertEqual(files[host], "../robot/target/release/sourccey-host")
+                self.assertEqual(files[host], "robot/target/release/sourccey-host")
                 files[host] = str(native)
+                files["/usr/lib/sourccey-kiosk/sourccey-gtk4"] = str(native)
                 return json.dumps(conf)
             return raw
 
@@ -95,28 +96,12 @@ class ReleaseFixture(unittest.TestCase):
                 f"Package: {package_name}\nVersion: {version}\nArchitecture: {architecture}\n"
                 "Maintainer: Test <test@example.invalid>\nDescription: Inert package fixture\n"
             )
-            config = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text())
-            for destination, original in config["bundle"]["linux"]["deb"][
-                "files"
-            ].items():
+            config = json.loads((ROOT / "deploy/package-files.json").read_text())
+            for destination, original in config.items():
                 target = source / destination.lstrip("/")
                 target.parent.mkdir(parents=True, exist_ok=True)
-                # The native host, like the kiosk binary below, is generated
-                # only by ARM64 builds. Keep package tests inert on clean clones.
-                if original == "../robot/target/release/sourccey-host":
-                    target.write_text("inert native host fixture, never executed\n")
-                    target.chmod(0o755)
-                    continue
-                shutil.copyfile(ROOT / "src-tauri" / original, target)
-                target.chmod(
-                    0o755
-                    if (ROOT / "src-tauri" / original).stat().st_mode & 0o111
-                    else 0o644
-                )
-            binary = source / "usr/bin/sourccey-kiosk"
-            binary.parent.mkdir(parents=True, exist_ok=True)
-            binary.write_text("inert fixture; never executed\n")
-            binary.chmod(0o755)
+                shutil.copyfile(ROOT / original, target)
+                target.chmod(0o755 if (ROOT / original).stat().st_mode & 0o111 else 0o644)
             name = f"sourccey-kiosk_{version}_arm64.deb"
             package = folder / name
             updater.run(

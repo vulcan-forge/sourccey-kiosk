@@ -1,0 +1,4 @@
+# These files run directly on Linux, including from a Windows git archive.
+deploy/** text eol=lf
+scripts/*.py text eol=lf
+scripts/release/*.py text eol=lf

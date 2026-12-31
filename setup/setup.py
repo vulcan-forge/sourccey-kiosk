@@ -70,7 +70,7 @@ def build(folder, progress=None):
 
     if os.geteuid() == 0:
         raise ValueError("Run the source build as your regular account.")
-    for command in ("bun", "cargo", "rustc", "sudo"):
+    for command in ("cargo", "rustc", "sudo"):
         if not shutil.which(command):
             raise ValueError(
                 f"Source builds require {command} on PATH. Use --tag to install a prebuilt release."
@@ -83,7 +83,7 @@ def build(folder, progress=None):
         raise ValueError(
             "This Pi trusts a different signing key. Build on a development image or explicitly migrate trust first."
         )
-    tag = "v" + json.loads((ROOT / "package.json").read_text())["version"]
+    tag = "v" + release.current_version()
     release.validate(tag)
     if progress:
         progress.set(
@@ -100,32 +100,32 @@ def build(folder, progress=None):
             "-y",
             "build-essential",
             "pkg-config",
-            "libwebkit2gtk-4.1-dev",
-            "libssl-dev",
-            "librsvg2-dev",
-            "patchelf",
+            "libgtk-4-dev",
+            "libzmq5",
+            "zstd",
         ],
         check=True,
     )
-    subprocess.run(["bun", "install", "--frozen-lockfile"], check=True, cwd=ROOT)
     if progress:
         progress.set(
             "building",
             "Building the kiosk app from source. Compiler output remains in the terminal.",
         )
-    subprocess.run(["bun", "run", "tauri:build:kiosk"], check=True, cwd=ROOT)
-    packages = list(
-        (ROOT / "src-tauri/target/release/bundle/deb").glob(f"*_{tag[1:]}_arm64.deb")
-    )
-    if len(packages) != 1:
-        raise ValueError("Expected one matching ARM64 Debian package")
+    import native_package
+
+    for crate, flags in (("kiosk", []), ("robot", ["--features", "relay"])):
+        subprocess.run(
+            ["cargo", "build", "--release", "--locked", *flags],
+            cwd=ROOT / crate, check=True,
+        )
+    package = native_package.build(ROOT / "dist/deb")
     keys = ROOT / ".local/development"
     if not keys.exists():
         release.keygen(keys)
     key = keys / "update-public.pem"
     if progress:
         progress.set("verifying", "Verifying and signing the built kiosk package.")
-    release.bundle(tag, packages[0], folder, keys / "update-private.pem", key)
+    release.bundle(tag, package, folder, keys / "update-private.pem", key)
     return key
 
 

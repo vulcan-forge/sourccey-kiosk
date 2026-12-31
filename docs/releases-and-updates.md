@@ -7,24 +7,23 @@ stopped. Verify the new service and UI together before deploying a release.
 ## Tag-only builds
 
 Only pushes of `v*` tags run `.github/workflows/release.yml`. Branch pushes and
-pull requests do not start release builds. Run `bun run check` locally. A tag must be a
-valid `vMAJOR.MINOR.PATCH` version, optionally with a prerelease suffix, and must
-supply the application version. CI stamps package.json, Tauri config, Cargo.toml
-and the app entry in Cargo.lock from that tag before validating and building.
+pull requests do not start release builds. Tags must use
+`vMAJOR.MINOR.PATCH` with an optional prerelease suffix. CI stamps
+`kiosk/Cargo.toml` and its lockfile from that tag. Check the reviewed revision
+with [the native suite](../kiosk/README.md) before release.
 
-The workflow validates signing configuration and versions, runs lint, TypeScript,
-updater/release tests and startup budgets, and compiles on a native `ubuntu-24.04-arm` runner
-inside `node:24-bookworm`. That gives us Debian 12's library baseline rather than
-the newer Ubuntu host libraries. Rust 1.100.0 and dependency lockfiles are used;
-compiler caches are retained. No ARM emulation is needed.
+The workflow validates signing configuration and versions. Separate native
+ARM64 jobs compile the host and GTK4 UI in parallel on Debian 12 with Rust
+1.100.0. Both use locked dependencies, Rust caches, formatting and Clippy.
+The runner probes the host and checks the UI version without opening hardware.
+A separate packaging job downloads both outputs, sets executable modes and
+runs `scripts/release/native_package.py`. It creates a zstd-compressed Debian
+archive directly with the target version. The signer checks file contents,
+permissions and ownership against `deploy/package-files.json`.
 
-The release workflow also builds the optional GTK4 UI on ARM64 Debian 13
-using the same tag and source. It adds the executable to the package file
-map before bundling and signing, so payload verification checks the file
-bytes, ownership and permissions. Existing Bookworm installations keep
-using the Tauri frontend. The GTK4 option requires a compatible Trixie
-system and a separately configured session. See the
-[GTK4 deployment notes](../prototypes/gtk4/README.md).
+The native package requires GTK 4.8 or newer and librsvg2-common. Provision
+these dependencies before attempting an offline upgrade from a legacy image.
+The first native-only upgrade retains the previous signed archive for rollback.
 
 The package identity, architecture, version, size, and checksum are verified.
 App versions retain SemVer; Debian prerelease metadata uses `~`, for example
@@ -44,7 +43,7 @@ x86-64 workstation build cannot establish ARM64 or Pi compatibility.
 On a trusted administrator computer with OpenSSL 3:
 
 ```sh
-bun run release:keygen
+python3 scripts/release/release.py keygen
 ```
 
 The command creates a new keypair in ignored `.local/release-signing/` and
@@ -73,9 +72,9 @@ explicit trust migration.
 
 ## Make a release
 
-After reviewing and pushing `main`, run `bun run release:preflight` with GitHub
+After reviewing and pushing `main`, run `python3 scripts/release/configure.py` with GitHub
 CLI repository access. Do not regenerate complete existing credentials. Tag the
-reviewed commit and push the tag; CI stamps the four application version files
+reviewed commit and push the tag; CI stamps the two application version files
 from it. No local version bump or local application build is required.
 
 Start the first Pi trial with an explicit prerelease:
@@ -101,8 +100,11 @@ a new version when its published bytes would change.
 
 ```mermaid
 flowchart LR
-  Tag[Push v* tag] --> Validate[Validate source and build static frontend]
-  Validate --> ARM[Reuse static export; compile and package native ARM64]
+  Tag[Push v* tag] --> Validate[Validate source and tag]
+  Validate --> UI[Compile ARM64 UI]
+  Validate --> Host[Compile ARM64 host]
+  UI --> ARM[Package both executables]
+  Host --> ARM
   ARM --> Sign[Sign manifest and seal five public assets]
   Sign --> Stage[Upload immutable DigitalOcean tag folder; verify readback]
   Stage --> Mirror[Publish or verify identical GitHub release]
@@ -112,11 +114,6 @@ flowchart LR
   Latest --> Label[Align GitHub latest label]
 ```
 
-The ARM job uses the frontend export already built and validated by the
-validation job. It compiles Tauri natively on ARM64 with the Debian 12 library
-baseline, Rust/Bun lockfiles and compiler caches. Rust formatting and Clippy
-remain release checks. Browser tests and native runtime tests run separately
-on demand; a tag does not run them or wait for them.
 Private signing material exists only in temporary files during signing and is
 removed afterward.
 
@@ -158,28 +155,11 @@ Older versions are retained. The desktop updater and its own latest files remain
 outside this prefix. `layout.json` is descriptive metadata, not a trusted update
 manifest. It is refreshed automatically from `deploy/release-storage.json`.
 
-## Manual browser and native tests
+## Manual tests
 
-`.github/workflows/manual-tests.yml` runs only through
-**Actions → Manual kiosk tests → Run workflow**, or an explicit CLI invocation.
-There is no schedule. The optional `revision` field selects a commit, branch
-or tag; both jobs test the same resolved commit. Ordinary branch pushes and pull
-requests trigger neither workflow.
-When a version tag is selected, its application version is stamped exactly as
-in the release workflow before either test job runs.
-
-The browser job runs the full local checks and Playwright suite. The ARM64 job
-runs formatting, Clippy, native display/recovery tests, and an optimized compile.
-It uses the same Debian 12 baseline as release builds. Browser failure traces and
-screenshots are retained for seven days. The manual workflow has read-only
-repository permissions and does not sign, publish or install anything.
-
-To test the published first candidate manually:
-
-```sh
-gh workflow run manual-tests.yml --ref main --field revision=v0.0.1-rc.4 \
-  --repo vulcan-forge/sourccey-kiosk
-```
+Dispatch `.github/workflows/manual-tests.yml` for the reviewed native revision.
+The read-only workflow runs the updater and release tests, ARM64 host tests,
+GTK4 tests and offline render checks. It has no signing or publishing step.
 
 Runs launched on `main` also seed the ARM64 compiler cache there, including
 optimized dependencies that future tags can restore. Tag-scoped caches cannot
@@ -196,8 +176,8 @@ During development, coding agents run the local checks below and use manual
 ARM64 CI when needed. Commit and push the revision before dispatching it:
 
 ```sh
-bun run check
-bun run test:browser
+python3 -m unittest discover -s tests/updater
+python3 -m unittest discover -s tests/release
 gh workflow run manual-tests.yml --ref main --field revision="$(git rev-parse HEAD)" \
   --repo vulcan-forge/sourccey-kiosk
 ```
@@ -282,9 +262,15 @@ discovery on a test kiosk running an older version.
 ## Update behavior
 
 - The kiosk opens from bundled assets independently of the updater.
-- Checks run 2–4 minutes after boot, then roughly 15–17 minutes after the last
-  check finishes. Offline failures do not block the screen. A user can also
-  request a check from **Software updates**.
+- The timer schedules a check 15 seconds after boot and 60 seconds after
+  each completed check, plus up to five seconds of jitter and one second
+  of timer accuracy. Network and service startup add time. **Software updates**
+  can request a check immediately. Offline failures leave the UI running.
+- Unchanged stable feeds require a single HTTPS request. The updater verifies
+  the fresh manifest against the pinned key using a cached signature when the
+  manifest digest matches. Missing or corrupt cache entries trigger a fresh
+  signature fetch. A successful download is renamed into place on the same
+  filesystem. The updater checks the staged package again before installation.
 - A check verifies a bounded signed manifest over HTTPS, rejects non-newer
   versions, downloads a bounded package, and verifies its hash and Debian
   metadata. A verified cached package is reused. Checking never installs.
@@ -367,8 +353,7 @@ packages; it is not transactional OS-image updating.
 ## Test before customer rollout
 
 Local tests use real OpenSSL signatures and inert Debian packages, with
-privileged installation/session operations mocked. Browser tests exercise the
-update panel against a mocked native bridge. No packages are installed on the
+privileged installation/session operations mocked. GTK4 tests cover the native update panel. No packages are installed on the
 developer computer by these tests.
 
 On a disposable Pi, test a prerelease for provisioning, offline boot, timer
@@ -377,7 +362,6 @@ rollback, and interrupted-install recovery. Validate the actual display session,
 OS image, and storage before publishing the customer stable tag.
 
 References: [GitHub ARM64 runners](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job),
-[Tauri Debian packaging](https://v2.tauri.app/distribute/debian/),
 [OpenSSL signing](https://docs.openssl.org/3.0/man1/openssl-pkeyutl/).
 
 ## Versioned storage and selected restores
@@ -406,9 +390,9 @@ cannot create a release trusted by robots without the signing key.
 
 ## One-time setup and routine tag releases
 
-Run `bun run release:preflight` after authenticating the GitHub CLI with
+Run `python3 scripts/release/configure.py` after authenticating the GitHub CLI with
 repository Actions Secrets and Variables permissions. With authorization to
-create the publishing credentials, `bun run release:configure` creates missing
+create the publishing credentials, `python3 scripts/release/configure.py --configure` creates missing
 signing and bucket-scoped Spaces credentials, stores private values as
 encrypted repository secrets, and preserves existing complete configuration.
 The signing keypair remains under ignored `.local/release-signing` for backup.

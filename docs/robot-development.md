@@ -4,10 +4,9 @@ Keep the signed kiosk release installed. From a compatible checkout on the
 robot, as the kiosk login account:
 
 ```sh
-bun install --frozen-lockfile
-bun run robot:dev:start
-bun run robot:dev:status
-bun run robot:dev:stop
+python3 scripts/robot_dev.py start
+python3 scripts/robot_dev.py status
+python3 scripts/robot_dev.py stop
 ```
 
 These commands manage the touchscreen UI only. They never start, restart,
@@ -24,11 +23,11 @@ exclusive per-user UI lock, separate from the hardware lock. Starting actions
 from either version still goes through the installed supervisor and its single
 observation host; it cannot create a second motor/camera loop.
 
-The installed UI stays visible while Tauri compiles. Dev mode temporarily masks
+The installed UI stays visible while Cargo compiles. Dev mode temporarily masks
 its user service so an update or automatic restart cannot open a second UI.
 Once the compiled app has rechecked the installed protocol/runtime, it stops
-only the tagged UI and takes the display. Source/frontend edits hot reload;
-Rust changes require stop/start. Raw Tauri dev commands on an installed robot
+only the tagged UI and takes the display. Edits require a stop and restart.
+Unmanaged debug launches in kiosk mode on an installed robot
 are rejected with directions to this managed workflow.
 
 Stopping dev mode, compilation failure, or dev-service/process failure restores
@@ -49,14 +48,14 @@ journalctl --user -u sourccey-kiosk-dev.service --no-pager
 
 ## Prerequisites and SSH
 
-Use the same login account as the graphical robot session, with Node 24, the
-checkout's exact Bun version and Rust 1.100.0. Put tools on PATH or in the ignored
+Use the same login account as the graphical robot session, with GTK 4.8+ development
+headers and Rust 1.100.0. Put tools on PATH or in the ignored
 `.local/dev-tools/bin/` directory; the launcher prepends that directory. It uses
 one Cargo job and lower process priority. The first native compile can take
 minutes and still shares CPU, RAM and storage with the host. Measure control
 latency under build load before relying on this during demanding robot work.
 The launcher fails before takeover if the host protocol or Sourccey revision
-differs, another preview uses port 1420, or the installed UI was already masked.
+differs or the installed UI was already masked.
 It never changes runtime pins to make a mismatch disappear.
 
 For an SSH shell, select the existing display and its authorization file first
@@ -66,13 +65,10 @@ For an SSH shell, select the existing display and its authorization file first
 export DISPLAY=:0
 export XAUTHORITY="$HOME/.Xauthority"
 export PATH="$PWD/.local/dev-tools/bin:$HOME/.cargo/bin:$PATH"
-bun run robot:dev:start
+python3 scripts/robot_dev.py start
 ```
 
-The aliases call the same standalone Python entry point. If Bun is not on the
-SSH shell's PATH, `python3 scripts/robot_dev.py start` (or `stop` / `status`)
-still locates the tools in `.local/dev-tools/bin` and the standard user Rust
-installation.
+For Wayland, pass the graphical session's WAYLAND_DISPLAY and XDG_RUNTIME_DIR.
 
 Rebooting returns to the installed release. The runtime service mask and dev
 unit are temporary. If systemd cannot restore the installed UI, inspect the

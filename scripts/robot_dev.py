@@ -87,10 +87,6 @@ def preflight():
     masked = systemctl("is-enabled", INSTALLED, check=False).stdout.strip()
     if masked in ("masked", "masked-runtime"):
         raise DevError("The installed UI is already masked. Resolve that before starting dev mode.")
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.3)
-        if probe.connect_ex(("127.0.0.1", 1420)) == 0:
-            raise DevError("Port 1420 is already in use. Stop the unmanaged dev preview before starting managed dev mode.")
 
 
 def save(path, value):
@@ -137,7 +133,8 @@ def environment():
     env["PATH"] = str(tools) + ":" + str(Path.home() / ".cargo/bin") + ":" + env.get("PATH", "")
     env.update(
         SOURCCEY_KIOSK_DEV="1", RUSTUP_TOOLCHAIN="1.100.0", CARGO_BUILD_JOBS="1",
-        CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0", NEXT_TELEMETRY_DISABLED="1",
+        CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0", GSK_RENDERER="cairo",
+        GDK_DISABLE="gl,vulkan", GTK_THEME="Adwaita", GDK_DEBUG="no-portals",
     )
     return env
 
@@ -162,12 +159,12 @@ def worker():
         # The compiled native dev app stops it just before acquiring the UI lock.
         systemctl("mask", "--runtime", INSTALLED)
         env = environment()
-        bun = shutil.which("bun", path=env["PATH"])
-        if not bun:
-            raise DevError("Bun is unavailable. Install the repository's pinned development tools.")
+        cargo = shutil.which("cargo", path=env["PATH"])
+        if not cargo:
+            raise DevError("Cargo is unavailable. Install the repository's pinned development tools.")
         print("Building the dev UI. The installed robot host is reused without action requests.", flush=True)
         return subprocess.call(
-            [bun, "run", "tauri", "dev", "--no-watch", "--config", "src-tauri/tauri.kiosk.conf.json"],
+            [cargo, "run", "--locked", "--manifest-path", "kiosk/Cargo.toml", "--", "--kiosk"],
             cwd=ROOT, env=env,
         )
 
@@ -178,7 +175,7 @@ def restore():
         return
     if lease.get("invocation_id") != os.environ.get("INVOCATION_ID"):
         raise DevError("Refusing cleanup of a different development session.")
-    binary = Path(lease["checkout"]) / "src-tauri/target/debug/sourccey-kiosk"
+    binary = Path(lease["checkout"]) / "kiosk/target/debug/sourccey-gtk4"
     if binary.is_file():
         subprocess.run([str(binary), "--restore-screen"], env=environment(), check=False, timeout=10)
     if lease.get("owns_mask"):
@@ -202,18 +199,11 @@ def start():
         return
     preflight()
     env = environment()
-    bun = shutil.which("bun", path=env["PATH"])
-    node = shutil.which("node", path=env["PATH"])
     cargo = shutil.which("cargo", path=env["PATH"])
-    if not all((bun, node, cargo)):
-        raise DevError("Install Bun, Node 24 and Rust 1.100.0, or place tools in .local/dev-tools/bin.")
-    wanted = json.loads((ROOT / "package.json").read_text())["packageManager"].split("@")[1]
-    if subprocess.check_output([bun, "--version"], text=True).strip() != wanted:
-        raise DevError(f"This checkout requires Bun {wanted}.")
-    if int(subprocess.check_output([node, "--version"], text=True).strip().lstrip("v").split(".")[0]) < 22:
-        raise DevError("Node 22 or newer is required; use Node 24 for robot development.")
+    if not cargo:
+        raise DevError("Install Rust 1.100.0 and GTK4 development headers.")
     subprocess.run([cargo, "--version"], env=env, check=True, capture_output=True)
-    if not env.get("DISPLAY"):
+    if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
         raise DevError("No display selected. Run in the robot session or export DISPLAY and XAUTHORITY for SSH.")
     log = ROOT / ".local/dev/ui.log"
     log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -226,12 +216,12 @@ def start():
         "--property=StandardOutput=append:" + str(log), "--property=StandardError=inherit",
         "--property=ExecStopPost=" + quoted_command([sys.executable, Path(__file__).resolve(), "_restore"]),
     ]
-    for key in ("PATH", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+    for key in ("PATH", "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
         if key in env:
             command.append("--setenv=" + key + "=" + env[key])
     command.extend([sys.executable, str(Path(__file__).resolve()), "_run"])
     subprocess.run(command, check=True)
-    print(f"Development started. Log: {log}\nUse bun run robot:dev:status; stop with bun run robot:dev:stop.")
+    print(f"Development started. Log: {log}\nUse python3 scripts/robot_dev.py status; stop with python3 scripts/robot_dev.py stop.")
 
 
 def main(argv=None):

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Preserve the installed command and forward maintenance flags unchanged.
+if [ "$#" -eq 0 ]; then set -- --kiosk; fi
+exec /usr/lib/sourccey-kiosk/sourccey-gtk4 "$@"

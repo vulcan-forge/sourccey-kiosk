@@ -45,90 +45,74 @@ jobs:
           echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
           echo "Testing commit: $revision" >> "$GITHUB_STEP_SUMMARY"
 
-  browser:
+  release-tests:
     needs: source
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           ref: ${{ needs.source.outputs.sha }}
-      - name: Stamp a selected release tag exactly as the release workflow does
-        if: needs.source.outputs.tag != ''
-        env:
-          RELEASE_TAG: ${{ needs.source.outputs.tag }}
-        run: python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.5"
-      - run: bun install --frozen-lockfile
-      - run: bun run check
-      - run: bunx playwright install --with-deps chromium
-      - run: bun run test:browser
-      - name: Keep browser failure diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: browser-failure-diagnostics
-          path: test-results/
-          if-no-files-found: ignore
-          retention-days: 7
+      - run: python3 -m unittest discover -s tests/updater
+      - run: python3 -m unittest discover -s tests/release
 
   native:
     needs: source
+    strategy:
+      matrix:
+        include:
+          - crate: kiosk
+            binary: sourccey-gtk4
+            dependencies: libgtk-4-dev xvfb xauth dbus-x11
+          - crate: robot
+            binary: sourccey-host
+            dependencies: libzmq5
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    container: node:24-bookworm
+    container: debian:bookworm
     steps:
-      - name: Install native build and cache compression dependencies
+      - name: Prepare native toolchain
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git python3 openssl build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev patchelf zstd libzmq5
+          apt-get install -y --no-install-recommends ca-certificates curl git python3 build-essential pkg-config zstd openssl ${{ matrix.dependencies }}
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           ref: ${{ needs.source.outputs.sha }}
-      - name: Stamp a selected release tag exactly as the release workflow does
+      - name: Stamp application versions from the pushed tag
         if: needs.source.outputs.tag != ''
         env:
           RELEASE_TAG: ${{ needs.source.outputs.tag }}
-        run: python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.5"
+        run: |
+          python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
+          python3 scripts/release/release.py validate "$RELEASE_TAG"
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.100.0"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
-          shared-key: bookworm-arm64-release
-      - run: bun install --frozen-lockfile
-      - name: Build the local static frontend used by the native app
-        run: |
-          bun run build
-          bun run check:performance
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-      - name: Verify native robot service without opening hardware
-        working-directory: robot
+          workspaces: ${{ matrix.crate }}
+          shared-key: bookworm-arm64-${{ matrix.crate }}
+          cache-workspace-crates: true
+      - name: Check and compile once
+        working-directory: ${{ matrix.crate }}
         run: |
           cargo fmt --check
-          cargo clippy --locked --all-features --all-targets -- -D warnings
-          cargo test --locked --all-features
-          cargo run --locked --release --all-features -- --self-test
-          python3 -m unittest discover -s tests -p 'test_*.py'
-      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - name: Test native display brightness and recovery without a GUI
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
-      - name: Check optimized native compilation and warm release dependencies
-        # Manual runs on main seed a cache that future tags can restore. No
-        # package, signature, release, or update feed is published by this job.
-        run: >-
-          bun run tauri build --no-bundle --config src-tauri/tauri.kiosk.conf.json
-          --config '{"build":{"beforeBuildCommand":"bun run check:performance"}}'
-          -- --locked
+          cargo clippy --release --locked --all-features --all-targets -- -D warnings
+          cargo build --release --locked --all-features
+      - name: Check display and all offline kiosk views
+        if: matrix.crate == 'kiosk'
+        working-directory: kiosk
+        env:
+          GSK_RENDERER: cairo
+          GTK_A11Y: none
+        run: |
+          xvfb-run -a cargo test --locked --release -- --include-ignored --test-threads=1
+          xvfb-run -a python3 screens.py target/release/sourccey-gtk4
+      - name: Verify native service without hardware
+        if: matrix.crate == 'robot'
+        working-directory: robot
+        run: |
+          cargo test --release --locked --all-features
+          target/release/sourccey-host --self-test
+          python3 -m unittest discover -s tests

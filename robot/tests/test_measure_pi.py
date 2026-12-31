@@ -66,7 +66,7 @@ class Measure(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 measure(1, root=Path(directory))
 
-    def test_without_memory_controller_samples_webkit_shares(self):
+    def test_without_memory_controller_distinguishes_gtk_and_legacy_renderers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "cgroup.controllers").write_text("cpu io")
@@ -82,7 +82,7 @@ class Measure(unittest.TestCase):
             (sub / "cgroup.procs").write_text("13\n14\n")
             for pid, name in enumerate(
                 [
-                    "sourccey-kiosk",
+                    "sourccey-gtk4",
                     "WebKitNetworkPr",
                     "WebKitWebProces",
                     "WebKitWebProces",
@@ -114,7 +114,7 @@ class Measure(unittest.TestCase):
             self.assertEqual(unit["mean_pss_mib"], 3.5)
             self.assertEqual(
                 unit["mean_pss_by_role_mib"],
-                {"app": 1, "webkit_web": 1.5, "webkit_network": 1},
+                {"gtk4": 1, "webkit_web": 1.5, "webkit_network": 1},
             )
 
             # An unreadable process must not look like a memory saving.

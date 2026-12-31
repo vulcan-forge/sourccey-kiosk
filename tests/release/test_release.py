@@ -17,7 +17,7 @@ spec.loader.exec_module(release)
 
 class ReleaseTests(ReleaseFixture):
     def test_current_repository_version_is_consistent(self):
-        version = json.loads((ROOT / "package.json").read_text())["version"]
+        version = release.current_version()
         self.assertEqual(release.validate("v" + version), version)
 
     def test_mismatched_tag_is_rejected(self):
@@ -26,7 +26,7 @@ class ReleaseTests(ReleaseFixture):
 
     def test_signed_bundle_round_trip_with_a_real_debian_package(self):
         fixture = self.root / "fixture"
-        version = json.loads((ROOT / "package.json").read_text())["version"]
+        version = release.current_version()
         manifest = self.bundle(fixture, version)
         output = self.root / "published"
         release.bundle(
@@ -41,7 +41,7 @@ class ReleaseTests(ReleaseFixture):
 
     def test_mismatched_public_key_stops_publication(self):
         fixture = self.root / "fixture"
-        version = json.loads((ROOT / "package.json").read_text())["version"]
+        version = release.current_version()
         manifest = self.bundle(fixture, version)
         other_private = self.root / "other.pem"
         other_public = self.root / "other.pub"
@@ -101,7 +101,7 @@ class ReleaseTests(ReleaseFixture):
 
     def test_package_payload_is_checked_against_the_release_checkout(self):
         fixture = self.root / "fixture"
-        version = json.loads((ROOT / "package.json").read_text())["version"]
+        version = release.current_version()
         manifest = self.bundle(fixture, version)
         package = fixture / manifest["package"]["file"]
         release.verify_payload(package)

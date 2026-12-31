@@ -6,7 +6,7 @@ The visual reference is the desktop kiosk at
 removed its kiosk routes. The dedicated app reuses its existing logo/icon assets,
 slate 800/850 colors, red–orange–yellow wordmark and navigation gradient,
 Home/Robot/Settings structure, status cards and modal style. It keeps system fonts
-and a static Next export; there is no web server or desktop provider tree at boot.
+and embeds assets directly into the GTK4 executable.
 
 | Desktop kiosk flow                       | Dedicated kiosk                                                                          |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------- |
@@ -49,8 +49,8 @@ The robot runtime preserves the desktop mapper and X/Y slew for diagonals too.
 No missing battery/network/camera reading is replaced with fabricated live data.
 
 Password changes retain the current-password check and 12-character minimum.
-Saved network secrets are revealed only on explicit request and never saved in
-browser storage. Custom HTTP origins require an explicit Local / Custom pairing
+Saved network secrets are revealed only on explicit request and kept out of
+persistent UI storage. Custom HTTP origins require an explicit Local / Custom pairing
 and a private numeric LAN address or loopback. Hosted origins use HTTPS/WSS;
 redirects cannot forward device credentials.
 
@@ -66,10 +66,8 @@ the next observation-host start. Old desktop source, configuration and calibrati
 are not removed by a UI redesign. Hardware commissioning and any machine-specific
 legacy settings migration still need the Pi scout.
 
-Run `bun run check`, `bun run test:browser`, native fmt/clippy and the shared
-runtime regressions. Startup asset budgets remain 200 KiB gzip JavaScript,
-12 KiB gzip CSS and 32 KiB raw initial HTML. Browser timings do not establish
-physical Pi boot timings.
+Run the [native checks](../kiosk/README.md), then measure touch response
+and physical boot on a Pi with the production display.
 
 After the selected inactivity delay (three minutes by default), a top-layer
 **Touch to wake** cover dims writable Linux display backlights to approximately

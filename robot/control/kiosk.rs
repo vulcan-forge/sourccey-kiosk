@@ -1390,7 +1390,7 @@ mod linux {
         }
 
         #[test]
-        fn accepts_tauri_unix_framing_and_rejects_oversized_or_incomplete_requests() {
+        fn accepts_kiosk_unix_framing_and_rejects_oversized_or_incomplete_requests() {
             for (data, expected) in [
                 (b"{\"op\":\"status\"}\n".to_vec(), true),
                 (b"{\"op\":\"remote\"}".to_vec(), false),

@@ -19,7 +19,7 @@ def counters(path):
 
 
 def discover(root):
-    # The kiosk runs in the user's service tree. Include its WebKit children
+    # The kiosk runs in the user's service tree. Include all descendants
     # through the enclosing cgroup instead of adding shared pages once per PID.
     groups = {}
     for unit in UNITS:
@@ -50,7 +50,10 @@ def read_pss(folder, proc):
     for pid in pids:
         process = proc / pid
         name = (process / "comm").read_text().strip()
-        if name.startswith("WebKitWeb"):
+        # Keep older release categories for comparisons during rollout.
+        if name == "sourccey-gtk4":
+            role = "gtk4"
+        elif name.startswith("WebKitWeb"):
             role = "webkit_web"
         elif name.startswith("WebKitNetwork"):
             role = "webkit_network"

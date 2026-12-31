@@ -110,9 +110,9 @@ class ManagedDevelopment(unittest.TestCase):
     def test_failed_build_restores_installed_ui_without_touching_the_host(self):
         tools = self.root / ".local/dev-tools/bin"
         tools.mkdir(parents=True)
-        bun = tools / "bun"
-        bun.write_text("#!/bin/sh\nexit 42\n")
-        bun.chmod(0o755)
+        cargo = tools / "cargo"
+        cargo.write_text("#!/bin/sh\nexit 42\n")
+        cargo.chmod(0o755)
         with (
             patch.object(robot_dev, "preflight"),
             patch.object(robot_dev, "systemctl", side_effect=lambda *args, **kw: self.calls.append(args)),

@@ -33,7 +33,7 @@ devices. It does not flash the gauge. Reboot after boot configuration changes.
 
 ## Development build on a test Pi
 
-Install Node 24, Bun 1.4.5 and Rust/Cargo 1.100 with rustup on the **ARM64**
+Install Rust/Cargo 1.100 with rustup on the **ARM64**
 test Pi. Ensure they are on the login user's PATH. From a trusted checkout of the native branch, run
 
 ```sh
@@ -44,7 +44,7 @@ python3 setup/setup.py --build
 The kiosk build compiles the locked Rust service with relay support before
 bundling the touchscreen. The host has no Python environment to provision.
 
-This builds the fullscreen package with locked Bun and Rust dependencies,
+This builds the fullscreen package with locked Rust dependencies,
 retains caches and uses a local development signing key under
 `.local/development`. Keep that checkout for subsequent builds. The release
 timer is disabled on development installs. Use a fresh image for the production
@@ -190,7 +190,7 @@ The entry point is `setup/setup.py`. Run it from the repository root or use its
 absolute path from any directory. With no selector, a tagged checkout installs
 that exact release. Between tags it selects the nearest first-parent release.
 A missing explicit `--tag` fails without falling back to compilation.
-Source builds check for Bun, Cargo/Rust and sudo before changing OS packages.
+Source builds check for Cargo/Rust and sudo before changing OS packages.
 
 After the first install, stop the active robot session, then use these commands.
 Update and restore operations retain the robot environment, calibration, boot

@@ -2,7 +2,7 @@
 
 The systemd unit launches `/opt/sourccey-host/sourccey-host --standalone` as
 the kiosk login. Rust owns sensors, drive, maintenance, control leases and
-Studio protocol 3. The Tauri application sends commands and reads calibration
+Studio protocol 3. The GTK4 application sends commands and reads calibration
 through the private Unix socket. No robot Python interpreter starts with
 the host. Provisioning, software updates, OS settings, pairing and optional
 terminal tools still use system Python.
