@@ -91,6 +91,7 @@ pub fn install(win: &gtk::Window, container: &gtk::Overlay) {
     add(cover, title);
     let level = label("—", "resting");
     bind(level, "battery");
+    register(level, "idle-battery-level");
     add(cover, level);
     visible(cover, false);
     container.add_overlay(&cover.widget());

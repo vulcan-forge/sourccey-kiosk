@@ -323,13 +323,7 @@ fn battery(b: &Value) {
         "current",
         &format_or(current, |v| format!("{:.3} A", v.abs())),
     );
-    let color = match value {
-        None => "#a6afbd",
-        Some(0..=9) => "#f87171",
-        Some(10..=25) => "#facc15",
-        Some(76..) => "#34d399",
-        _ => "#f3ecdf",
-    };
+    let color = home::battery_color(value);
     // Voltage can change while the estimated percentage remains unavailable.
     thread_local! {static PREV:std::cell::RefCell<Option<(String,bool)>>=const{std::cell::RefCell::new(None)};}
     if PREV.with_borrow_mut(|prev| {
@@ -350,17 +344,21 @@ fn battery(b: &Value) {
         "home-battery-level",
         "home-tile-battery-level",
         "panel-battery-level",
+        "idle-battery-level",
     ] {
-        markup(
-            get(key).unwrap(),
-            &format!("<span foreground='{color}'>{level}</span>"),
-        )
+        if let Some(widget) = get(key) {
+            markup(
+                widget,
+                &format!("<span foreground='{color}'>{level}</span>"),
+            );
+        }
     }
-    let svg = home::battery_svg(value, charging, color);
+    let svg = home::battery_svg(value, charging);
     for (id, w, h) in [
         ("battery-icon", 24, 20),
         ("tile-battery-icon", 24, 20),
         ("panel-battery-icon", 42, 34),
+        ("hardware-battery-icon", 16, 14),
     ] {
         change_image(get(id).unwrap(), svg.as_bytes(), w, h)
     }
@@ -652,6 +650,18 @@ pub fn check_hardware_widgets() {
                 .text(),
             text
         );
+    }
+    for level in [100, 60, 20, 10, 0] {
+        battery(&json!({"age_s":1, "voltage":13.1, "state_of_charge":level}));
+        for id in [
+            "home-battery-level",
+            "home-tile-battery-level",
+            "panel-battery-level",
+        ] {
+            let label = get(id).unwrap().as_type::<gtk::Label>();
+            assert_eq!(label.text().as_str(), format!("{level}%"));
+            assert!(label.label().contains(home::battery_color(Some(level))));
+        }
     }
     sample["motors"]["left_shoulder_lift"]["age_s"] = json!(11);
     connections(&sample, &Value::Null, &Value::Null, false);

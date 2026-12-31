@@ -12,27 +12,41 @@ fn reading(key: &str, fallback: &str, class: &str) -> W {
     text
 }
 
-// Same outline, gauge and charging indicator as components/battery.tsx.
-pub fn battery_svg(percent: Option<u8>, charging: bool, color: &str) -> String {
-    let mut parts = String::new();
-    if let Some(value @ 0..=100) = percent {
-        let width = 18. * f64::from(value) / 100.;
-        parts.push_str(&format!(
-            r#"<rect x="3.5" y="5.5" width="{width}" height="9" rx="1"/>"#
-        ));
+pub fn battery_color(percent: Option<u8>) -> &'static str {
+    match percent {
+        Some(61..=100) => "#34d399",
+        Some(21..=60) => "#ffffff",
+        Some(11..=20) => "#facc15",
+        Some(0..=10) => "#f87171",
+        _ => MUTED,
     }
+}
+
+pub fn battery_svg(percent: Option<u8>, charging: bool) -> String {
+    let color = battery_color(percent);
+    let mut parts = match percent {
+        Some(value @ 1..=100) => {
+            // Clip a full-width cell so the right edge moves linearly, even near zero.
+            let width = 18. * f64::from(value) / 100.;
+            format!(r#"<rect x="3.5" y="5.5" width="{width}" height="9" clip-path="url(#cell)"/>"#)
+        }
+        Some(0) => String::new(),
+        _ => r#"<path d="M9 10h7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#
+            .into(),
+    };
     if charging {
         parts.push_str(r##"<path d="M14 1 7 11h5l-1 8 7-11h-5Z" fill="white" stroke="#0f172a" stroke-width="1.3" stroke-linejoin="round"/>"##);
     }
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="20" viewBox="0 0 28 20" fill="{color}">
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="20" viewBox="0 0 28 20" color="{color}" fill="{color}">
+        <defs><clipPath id="cell"><rect x="3.5" y="5.5" width="18" height="9" rx="1"/></clipPath></defs>
         <rect x="1" y="3" width="23" height="14" rx="3" fill="none" stroke="{color}" stroke-width="1.8"/>
         <rect x="25.5" y="7" width="2" height="6" rx="1"/>{parts}</svg>"#
     )
 }
 
 fn battery(key: &str) -> W {
-    let widget = image(battery_svg(None, false, MUTED).as_bytes(), 24, 20);
+    let widget = image(battery_svg(None, false).as_bytes(), 24, 20);
     register(widget, key);
     widget
 }
@@ -279,7 +293,13 @@ fn hardware_grid() -> W {
         for &(key, name, symbol) in group {
             let entry = row(8, "home-entry");
             size(entry, -1, 44);
-            add(entry, icon(symbol, 16, MUTED));
+            if key == "battery" {
+                let cell = image(battery_svg(None, false).as_bytes(), 16, 14);
+                register(cell, "hardware-battery-icon");
+                add(entry, cell);
+            } else {
+                add(entry, icon(symbol, 16, MUTED));
+            }
             let text = label(name, "home-part");
             xalign(text, 0.);
             expand(text, true, false);
@@ -372,4 +392,39 @@ pub fn build() -> W {
     add(body, viewport);
     add(root, body);
     root
+}
+
+#[cfg(test)]
+mod battery_tests {
+    use super::*;
+
+    #[test]
+    fn colors_follow_displayed_percentage() {
+        for (range, color) in [
+            (0..=10, "#f87171"),
+            (11..=20, "#facc15"),
+            (21..=60, "#ffffff"),
+            (61..=100, "#34d399"),
+        ] {
+            for level in range {
+                assert_eq!(battery_color(Some(level)), color);
+            }
+        }
+        assert_eq!(battery_color(None), MUTED);
+        assert_eq!(battery_color(Some(101)), MUTED);
+    }
+
+    #[test]
+    fn charge_drains_to_empty_and_unknown_is_distinct() {
+        for (percent, width) in [(1, "0.18"), (10, "1.8"), (50, "9"), (100, "18")] {
+            let svg = battery_svg(Some(percent), false);
+            assert!(svg.contains(&format!(r#"width="{width}" height="9" clip-path="#)));
+        }
+        for level in [Some(0), None, Some(101)] {
+            assert!(!battery_svg(level, false).contains("clip-path="));
+        }
+        assert!(battery_svg(None, false).contains("M9 10h7"));
+        assert!(!battery_svg(Some(0), false).contains("M9 10h7"));
+        assert!(battery_svg(Some(15), true).contains("stroke-linejoin"));
+    }
 }

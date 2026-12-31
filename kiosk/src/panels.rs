@@ -6,7 +6,6 @@ pub const CSS: &str = include_str!("panels.css");
 
 const TEXT: &str = "#f3ecdf";
 const ORANGE: &str = "#fb923c";
-const MUTED: &str = "#a6afbd";
 
 pub fn build(panel: &str) -> W {
     let (title, body, width) = match panel {
@@ -132,11 +131,7 @@ fn device() -> W {
 fn battery() -> W {
     let content = col(10, "status-body");
     let overview = row(12, "");
-    let glyph = image(
-        crate::home::battery_svg(None, false, MUTED).as_bytes(),
-        42,
-        34,
-    );
+    let glyph = image(crate::home::battery_svg(None, false).as_bytes(), 42, 34);
     register(glyph, "panel-battery-icon");
     add(overview, glyph);
     let charge = reading("battery", "charge-value");
