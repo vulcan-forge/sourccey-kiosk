@@ -59,60 +59,33 @@ jobs:
   native:
     needs: source
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - crate: kiosk
-            binary: sourccey-gtk4
-            dependencies: libgtk-4-dev librsvg2-common xvfb xauth dbus-x11
-          - crate: robot
-            binary: sourccey-host
-            dependencies: libzmq5
+        crate: [kiosk, robot]
     runs-on: ubuntu-24.04-arm
-    container: debian:bookworm
     steps:
-      - name: Prepare native toolchain
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git python3 build-essential pkg-config zstd openssl ${{ matrix.dependencies }}
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           ref: ${{ needs.source.outputs.sha }}
-      - name: Stamp application versions from the pushed tag
-        if: needs.source.outputs.tag != ''
-        env:
-          RELEASE_TAG: ${{ needs.source.outputs.tag }}
-        run: |
-          python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
-          python3 scripts/release/release.py validate "$RELEASE_TAG"
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Use the workflow's build tools for older revisions
+        if: needs.source.outputs.sha != github.sha
+        uses: actions/checkout@v6
         with:
-          toolchain: "1.100.0"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .pipeline
+          sparse-checkout: |
+            .github/actions/native
+            scripts/release
+      - if: needs.source.outputs.sha != github.sha
+        run: |
+          mkdir -p .github/actions/native
+          cp .pipeline/.github/actions/native/action.yml .github/actions/native/
+          cp .pipeline/scripts/release/{arm64.Dockerfile,native-build.sh} scripts/release/
+      - uses: ./.github/actions/native
         with:
-          workspaces: ${{ matrix.crate }}
-          shared-key: bookworm-arm64-${{ matrix.crate }}
-          cache-workspace-crates: true
-      - name: Check and compile once
-        working-directory: ${{ matrix.crate }}
-        run: |
-          cargo fmt --check
-          cargo clippy --release --locked --all-features --all-targets -- -D warnings
-          cargo build --release --locked --all-features
-      - name: Check display and all offline kiosk views
-        if: matrix.crate == 'kiosk'
-        working-directory: kiosk
-        env:
-          GSK_RENDERER: cairo
-          GTK_A11Y: none
-        run: |
-          xvfb-run -a cargo test --locked --release -- --include-ignored --test-threads=1
-          xvfb-run -a python3 screens.py target/release/sourccey-gtk4
-      - name: Verify native service without hardware
-        if: matrix.crate == 'robot'
-        working-directory: robot
-        run: |
-          cargo test --release --locked --all-features
-          target/release/sourccey-host --self-test
-          python3 -m unittest discover -s tests
+          crate: ${{ matrix.crate }}
+          mode: test
+          tag: ${{ needs.source.outputs.tag }}
+          warm: ${{ needs.source.outputs.sha == github.sha }}

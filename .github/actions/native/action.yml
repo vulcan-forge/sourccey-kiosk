@@ -1,0 +1,79 @@
+name: Native ARM64 build
+description: Restore the Bookworm toolchain and compile one crate in isolation
+inputs:
+  crate:
+    required: true
+    description: kiosk or robot
+  mode:
+    required: true
+    description: test or release
+  warm:
+    required: false
+    description: Save from a trusted main checkout only
+    default: 'false'
+  tag:
+    required: false
+    description: Optional version tag
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Restore prebuilt Bookworm and Rust
+      uses: actions/cache/restore@v4
+      id: image
+      with:
+        path: ${{ runner.temp }}/bookworm.tar
+        key: bookworm-arm64-v1-${{ hashFiles('scripts/release/arm64.Dockerfile') }}
+    - name: Restore locked dependencies
+      uses: actions/cache/restore@v4
+      id: cargo
+      with:
+        path: |
+          ${{ runner.temp }}/cargo/registry
+          ${{ inputs.crate }}/target/release
+        key: cargo-arm64-v1-${{ inputs.crate }}-${{ hashFiles('scripts/release/arm64.Dockerfile', 'scripts/release/native-build.sh', 'kiosk/Cargo.lock', 'robot/Cargo.lock') }}
+    - name: Load or build the native image
+      shell: bash
+      env:
+        HIT: ${{ steps.image.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        if [[ $HIT == true ]]; then
+          docker load -i "$RUNNER_TEMP/bookworm.tar"
+        else
+          docker build -t kiosk-builder:bookworm - < scripts/release/arm64.Dockerfile
+        fi
+    - name: Save reusable toolchain on main
+      id: export
+      if: github.ref == 'refs/heads/main' && steps.image.outputs.cache-hit != 'true' && inputs.crate == 'kiosk' && inputs.warm == 'true'
+      shell: bash
+      run: docker save -o "$RUNNER_TEMP/bookworm.tar" kiosk-builder:bookworm
+    - uses: actions/cache/save@v4
+      if: steps.export.outcome == 'success'
+      with:
+        path: ${{ runner.temp }}/bookworm.tar
+        key: ${{ steps.image.outputs.cache-primary-key }}
+    - name: Compile and probe native output
+      shell: bash
+      env:
+        RELEASE_TAG: ${{ inputs.tag }}
+        CRATE: ${{ inputs.crate }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        set -euo pipefail
+        if [[ -n $RELEASE_TAG ]]; then
+          python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
+          python3 scripts/release/release.py validate "$RELEASE_TAG"
+        fi
+        mkdir -p "$RUNNER_TEMP/cargo"
+        docker run --rm --user "$(id -u):$(id -g)" \
+          -e HOME=/tmp -e CARGO_HOME=/cargo -e RELEASE_TAG \
+          -v "$RUNNER_TEMP/cargo:/cargo" -v "$GITHUB_WORKSPACE:/src" -w /src \
+          kiosk-builder:bookworm bash scripts/release/native-build.sh "$CRATE" "$MODE"
+    - uses: actions/cache/save@v4
+      if: github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true' && inputs.warm == 'true'
+      with:
+        path: |
+          ${{ runner.temp }}/cargo/registry
+          ${{ inputs.crate }}/target/release
+        key: ${{ steps.cargo.outputs.cache-primary-key }}
