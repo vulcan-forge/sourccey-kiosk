@@ -3,6 +3,7 @@
 //! complete groups because proto3 decoders infer zero for omitted scalar fields.
 use serde_json::{json, Value};
 pub mod connector;
+pub mod control_channel;
 pub mod native_camera;
 pub mod preview;
 mod preview_jpeg;

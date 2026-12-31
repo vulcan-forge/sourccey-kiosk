@@ -227,3 +227,50 @@ fn blocked_writes_cannot_hold_observations_or_keep_a_viewer() {
     assert!(submitted > 5);
     assert!(!host.active());
 }
+
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "set SOURCCEY_H264_ENCODER=test_libx264 and install FFmpeg for the loopback fixture"]
+fn camera_avc_fixture() {
+    let host = server();
+    let mut socket = connect(&host);
+    writeln!(socket, "{BINDING} preview - 1").unwrap();
+    assert_eq!(header(&mut socket)["h264"], true);
+    writeln!(socket, "{BINDING} preview front_left:15 avc=0 2").unwrap();
+    assert_eq!(header(&mut socket)["nonce"], 2);
+    let source = std::sync::Arc::new(jpeg(100));
+    let at = Instant::now();
+    let (mut originals, mut keys, mut deltas, mut previous) = (0, 0, 0, 0);
+    while at.elapsed() < Duration::from_millis(1100) {
+        host.publish(&[(("front_left", source.clone()), Instant::now())]);
+        thread::sleep(Duration::from_millis(34));
+    }
+    writeln!(socket, "{BINDING} preview - 3").unwrap();
+    loop {
+        let data = header(&mut socket);
+        if data["nonce"] == 3 {
+            break;
+        }
+        for frame in data["frames"].as_array().unwrap() {
+            let mut bytes = vec![0; frame["bytes"].as_u64().unwrap() as usize];
+            socket.read_exact(&mut bytes).unwrap();
+            if let Some(reference) = frame["previousMs"].as_u64() {
+                assert_eq!(frame["preview"], true);
+                assert!(bytes.starts_with(&[0, 0, 0, 1]));
+                if reference == 0 {
+                    keys += 1;
+                } else {
+                    assert_eq!(reference, previous);
+                    deltas += 1;
+                }
+                previous = frame["capturedMs"].as_u64().unwrap();
+            } else {
+                assert_eq!(frame["preview"], false);
+                assert_eq!(&bytes, source.as_ref());
+                originals += 1;
+            }
+        }
+    }
+    eprintln!("{keys} IDRs, {deltas} deltas, {originals} full JPEGs");
+    assert!(keys > 0 && deltas > 0 && originals >= 3);
+}

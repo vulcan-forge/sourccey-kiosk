@@ -1,6 +1,7 @@
 //! Optional, single-viewer LAN camera transport. No actuator or camera driver
 //! handles cross into this worker. A slow socket can hold one batch in flight
 //! while the publisher continually replaces the one most recent observation.
+mod h264;
 use super::preview::Preview;
 use crate::drivers::cameras::Frame;
 use serde::Serialize;
@@ -151,38 +152,57 @@ struct Header<'a> {
     nonce: u64,
     received_ms: u64,
     sent_ms: u64,
+    h264: bool,
     frames: Vec<Image>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Image {
     name: &'static str,
     bytes: usize,
     captured_ms: u64,
     preview: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_ms: Option<u64>,
     #[serde(skip)]
     jpeg: Arc<Vec<u8>>,
 }
 
 impl Header<'_> {
-    fn renew(&mut self, line: &[u8], now: u64, policy: &mut Preview) -> Option<u8> {
+    fn renew(
+        &mut self,
+        line: &[u8],
+        now: u64,
+        policy: &mut Preview,
+    ) -> Option<(u8, Option<usize>)> {
         let (request, nonce) = std::str::from_utf8(line).ok()?.rsplit_once(' ')?;
+        let (request, video) = match request.rsplit_once(" avc=") {
+            Some((base, slot)) if self.h264 && slot.len() == 1 => {
+                (base, Some(slot.parse::<usize>().ok()?))
+            }
+            Some(_) => return None,
+            None => (request, None),
+        };
         let id = nonce.parse::<u64>().ok()?;
         if id == 0
             || !nonce.bytes().all(|b| b.is_ascii_digit())
             || (self.received_ms != 0 && id <= self.nonce)
             || !policy.request(now, request.as_bytes())
+            || !policy.set_video(video)
         {
             return None;
         }
         self.nonce = id;
         self.received_ms = now;
         self.frames.clear();
-        Some(if request.ends_with(" preview -") {
-            IDLE
-        } else {
-            LIVE
-        })
+        Some((
+            if request.ends_with(" preview -") {
+                IDLE
+            } else {
+                LIVE
+            },
+            video,
+        ))
     }
 
     fn select(
@@ -191,6 +211,7 @@ impl Header<'_> {
         clock: &Clock,
         batch: &Batch,
         start: Instant,
+        mut encoder: Option<&mut h264::Encoder>,
     ) -> u64 {
         let now = clock.now();
         self.frames.clear();
@@ -199,23 +220,33 @@ impl Header<'_> {
             (*at >= start && age < 500 && (4..=1_048_576).contains(&frame.1.len()))
                 .then_some((frame, age))
         });
-        preview.choose(now, live, |(name, jpeg), age, small| {
-            self.frames.push(Image {
+        preview.choose(now, true, live, |(name, jpeg), age, small, video| {
+            let image = Image {
                 name,
                 bytes: jpeg.len(),
                 captured_ms: now - age,
                 preview: small,
+                previous_ms: None,
                 jpeg,
-            });
+            };
+            // Extra slots only. Preserve original JPEGs for snapshots.
+            if !video || !encoder.as_mut().is_some_and(|e| e.submit(&image)) {
+                self.frames.push(image);
+            }
         });
         now
     }
 
-    async fn send(&mut self, socket: &TcpStream, clock: &Clock) -> io::Result<usize> {
+    async fn send(
+        &mut self,
+        socket: &TcpStream,
+        clock: &Clock,
+        header: &mut Vec<u8>,
+    ) -> io::Result<usize> {
         self.sent_ms = clock.now();
-        let mut header = Vec::with_capacity(1024);
+        header.clear();
         header.extend_from_slice(&[0; 4]);
-        serde_json::to_writer(&mut header, &self)?;
+        serde_json::to_writer(&mut *header, &self)?;
         let size = header.len() - 4;
         if size > 4096 {
             return Err(io::ErrorKind::InvalidData.into());
@@ -223,7 +254,7 @@ impl Header<'_> {
         header[..4].copy_from_slice(&(size as u32).to_be_bytes());
         // A short write advances the slices, never copies the camera bytes.
         let mut slices = [IoSlice::new(&[]); 6];
-        slices[0] = IoSlice::new(&header);
+        slices[0] = IoSlice::new(header);
         for (slot, meta) in slices[1..].iter_mut().zip(&self.frames) {
             *slot = IoSlice::new(&meta.jpeg);
         }
@@ -257,13 +288,20 @@ async fn serve(
 ) -> io::Result<()> {
     socket.set_nodelay(true)?;
     let mut preview = Preview::for_stream(binding.to_owned());
+    let backend = h264::configured();
+    let mut encoder: Option<h264::Encoder> = None;
+    let mut selected = None;
+    let mut cooldown = Instant::now();
+    let mut failed = false;
     let mut header = Header {
+        h264: backend.is_some(),
         binding,
         nonce: 0,
         received_ms: 0,
         sent_ms: 0,
         frames: Vec::with_capacity(5),
     };
+    let mut metadata = Vec::with_capacity(1024);
     let mut batch = Vec::with_capacity(5);
     let mut line = [0; 448];
     let mut used = 0;
@@ -280,10 +318,22 @@ async fn serve(
                 while let Some(end) = line[..used].iter().position(|b| *b == b'\n') {
                     let received = Instant::now();
                     if received >= expires { return Ok(()) }
-                    let Some(mode) = header.renew(&line[..end], clock.ms(received), &mut preview)
+                    let Some((mode, slot)) = header.renew(&line[..end], clock.ms(received), &mut preview)
                         else { return Ok(()) };
                     expires = received + LEASE;
-                    header.send(&socket,clock).await?;
+                    header.send(&socket,clock,&mut metadata).await?;
+                    if selected != slot {
+                        encoder = None;
+                        selected = slot;
+                    }
+                    if slot.is_some() && !failed && encoder.is_none() && received >= cooldown {
+                        cooldown = received + Duration::from_secs(3);
+                        encoder = backend.and_then(h264::Encoder::start);
+                        failed = encoder.is_none();
+                    }
+                    if encoder.is_none() {
+                        preview.set_video(None);
+                    }
                     if mode == IDLE {
                         live_since = None;
                         preview = Preview::for_stream(binding.to_owned());
@@ -298,15 +348,31 @@ async fn serve(
                 }
                 if used == line.len() { return Ok(()) }
             },
+            image = async { encoder.as_mut().unwrap().next().await }, if encoder.is_some() => {
+                let Some(image) = image else {
+                    // A failed or late sidecar never breaks the JPEG stream.
+                    failed = true;
+                    encoder = None;
+                    preview.set_video(None);
+                    continue;
+                };
+                let now = clock.now();
+                if now.saturating_sub(image.captured_ms) >= 500 { continue; }
+                header.frames.clear();
+                header.frames.push(image);
+                let bytes = header.send(&socket,clock,&mut metadata).await?;
+                preview.record(now, bytes, clock.now().saturating_sub(now) < 33);
+                header.frames.clear();
+            }
             changed = batches.changed() => {
                 if changed.is_err() { return Ok(()) }
                 let Some(start) = live_since else { continue };
                 // Never hold a watch guard during encoding or socket I/O.
                 batch.clone_from(&batches.borrow_and_update());
-                let now = header.select(&mut preview, clock, &batch, start);
+                let now = header.select(&mut preview, clock, &batch, start, encoder.as_mut());
                 batch.clear();
                 if header.frames.is_empty() { continue }
-                let bytes = header.send(&socket,clock).await?;
+                let bytes = header.send(&socket,clock,&mut metadata).await?;
                 preview.record(now, bytes, clock.now().saturating_sub(now) < 33);
                 header.frames.clear();
             }

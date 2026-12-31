@@ -78,6 +78,10 @@ impl Preview {
         }
     }
 
+    pub(super) fn set_video(&mut self, index: Option<usize>) -> bool {
+        self.policy.set_video(index)
+    }
+
     pub(super) fn request(&mut self, now: u64, request: &[u8]) -> bool {
         self.policy.request(now, &self.binding, request)
     }
@@ -125,6 +129,7 @@ impl Preview {
         }
         self.choose(
             now,
+            false,
             frames.iter().map(|frame| {
                 let age = (data["cameras"][frame.0]["age_s"]
                     .as_f64()
@@ -132,7 +137,7 @@ impl Preview {
                     * 1000.) as u64;
                 (frame, age)
             }),
-            |frame, age, reduced| {
+            |frame, age, reduced, _| {
                 let name = frame.0;
                 video[name] = json!({"healthy":true,"age_ms":age});
                 if reduced {
@@ -151,10 +156,16 @@ impl Preview {
     pub(super) fn choose<'a>(
         &mut self,
         now: u64,
+        native: bool,
         frames: impl Iterator<Item = (&'a Frame, u64)>,
-        mut emit: impl FnMut(Frame, u64, bool),
+        mut emit: impl FnMut(Frame, u64, bool, bool),
     ) {
-        let slots = self.policy.select(now);
+        let select = if native {
+            Policy::select_native
+        } else {
+            Policy::select
+        };
+        let slots = select(&mut self.policy, now);
         let level = self.policy.level();
         let dt = self
             .previous
@@ -164,7 +175,10 @@ impl Preview {
         if level > 0 {
             // Predict just one publication ahead. On a miss the current
             // original is already encoded and can be sent immediately.
-            next = self.policy.clone().select(now + dt);
+            next = select(&mut self.policy.clone(), now + dt);
+            if let Some(index) = self.policy.video {
+                next[index] = Slot::Skip;
+            }
             if self.encoder.is_none() && next.contains(&Slot::Extra) {
                 self.encoder = Encoder::start();
             }
@@ -187,17 +201,21 @@ impl Preview {
             if slots[i] == Slot::Skip {
                 continue;
             }
+            if slots[i] == Slot::Extra && self.policy.video == Some(i) {
+                emit(frame.clone(), age, false, true);
+                continue;
+            }
             if slots[i] == Slot::Extra {
                 if let Some((small, old_age)) = result.as_ref().and_then(|b| {
                     b.frames
                         .iter()
                         .find(|((n, _), a)| n == name && a.saturating_add(dt) < 500)
                 }) {
-                    emit(small.clone(), old_age + dt, true);
+                    emit(small.clone(), old_age + dt, true, false);
                     continue;
                 }
             }
-            emit(frame.clone(), age, false);
+            emit(frame.clone(), age, false, false);
         }
         if let Some(worker) = self.encoder.as_ref().filter(|_| !pending.is_empty()) {
             let _ = worker.work.try_send(Batch {

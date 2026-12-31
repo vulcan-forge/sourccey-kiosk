@@ -19,6 +19,7 @@ pub enum Slot {
 pub struct Policy {
     renewed: Option<u64>,
     target: [u8; 5],
+    pub(super) video: Option<usize>,
     tick: Option<u64>,
     full: [u64; 5],
     extra: [u64; 5],
@@ -81,6 +82,14 @@ impl Policy {
         true
     }
 
+    pub(super) fn set_video(&mut self, index: Option<usize>) -> bool {
+        if index.is_some_and(|i| self.target.get(i).is_none_or(|rate| *rate < 8)) {
+            return false;
+        }
+        self.video = index;
+        true
+    }
+
     pub fn active(&self, now: u64) -> bool {
         self.renewed
             .and_then(|at| now.checked_sub(at))
@@ -130,6 +139,14 @@ impl Policy {
     }
 
     pub fn select(&mut self, now: u64) -> [Slot; 5] {
+        self.schedule(now, false)
+    }
+
+    pub fn select_native(&mut self, now: u64) -> [Slot; 5] {
+        self.schedule(now, true)
+    }
+
+    fn schedule(&mut self, now: u64, native: bool) -> [Slot; 5] {
         if !self.active(now) {
             *self = Self::default();
             return [Slot::Full; 5];
@@ -151,6 +168,20 @@ impl Policy {
             _ => (4, 8),
         };
         std::array::from_fn(|i| {
+            // Only native readers can request a fresh original on demand.
+            // Preserve the interleaved stream's baseline for other consumers.
+            if native && self.target[i] == 0 {
+                self.full[i] = 1000;
+                self.extra[i] = 0;
+                return Slot::Skip;
+            }
+            let baseline = if native && self.video == Some(i) {
+                3
+            } else if native {
+                self.target[i].clamp(3, baseline)
+            } else {
+                baseline
+            };
             let extra = self.target[i].min(ceiling).saturating_sub(baseline);
             self.full[i] += elapsed * u64::from(baseline);
             self.extra[i] = (self.extra[i] + elapsed * u64::from(extra)).min(1999);
@@ -172,6 +203,77 @@ mod tests {
     use super::*;
     const ID: &str = "dev:boot:v1";
     const LIVE: &[u8] = b"dev:boot:v1 preview front_left:15,wrist_left:3";
+
+    #[test]
+    fn native_quiet_feeds_keep_originals_and_hidden_feeds_wake_on_demand() {
+        for hz in [15, 30] {
+            let mut policy = Policy::default();
+            let mut totals = [0; 5];
+            let mut originals = [0; 5];
+            for tick in 0..hz * 10 {
+                let now = tick * 1000 / hz;
+                if tick % hz == 0 {
+                    assert!(policy.request(
+                        now,
+                        ID,
+                        b"dev:boot:v1 preview front_left:12,wrist_left:2"
+                    ));
+                }
+                for (i, slot) in policy.select_native(now).iter().enumerate() {
+                    totals[i] += usize::from(*slot != Slot::Skip);
+                    originals[i] += usize::from(*slot == Slot::Full);
+                }
+            }
+            assert!((118..=121).contains(&totals[0]));
+            assert!((49..=51).contains(&originals[0]));
+            assert!((29..=31).contains(&totals[3]));
+            assert_eq!(totals[3], originals[3]);
+            for i in [1, 2, 4] {
+                assert_eq!(totals[i], 0);
+            }
+            assert!(policy.request(10000, ID, b"dev:boot:v1 preview front_bottom:5"));
+            assert_eq!(
+                policy.select_native(10000),
+                [Slot::Skip, Slot::Full, Slot::Skip, Slot::Skip, Slot::Skip]
+            );
+        }
+    }
+
+    #[test]
+    fn quiet_grid_reduces_native_traffic_without_throttling_protocol_three() {
+        let request = b"dev:boot:v1 preview front_left:2,front_bottom:2,front_right:2,wrist_left:2,wrist_right:2";
+        for hz in [15, 30] {
+            let mut native = Policy::default();
+            let mut legacy = Policy::default();
+            let mut native_images = 0;
+            let mut legacy_images = 0;
+            for tick in 0..10 * hz {
+                let now = tick * 1000 / hz;
+                if tick % hz == 0 {
+                    assert!(native.request(now, ID, request));
+                    assert!(legacy.request(now, ID, request));
+                }
+                let count =
+                    |slots: [Slot; 5]| slots.into_iter().filter(|s| *s == Slot::Full).count();
+                native_images += count(native.select_native(now));
+                legacy_images += count(legacy.select(now));
+            }
+            eprintln!("{hz} Hz, 10s quiet grid: {native_images} native vs {legacy_images} interleaved originals");
+            assert!((148..=152).contains(&native_images));
+            assert!((248..=252).contains(&legacy_images));
+        }
+    }
+
+    #[test]
+    fn video_slot_requires_explicit_high_rate_demand() {
+        let mut policy = Policy::default();
+        assert!(policy.request(100, ID, LIVE));
+        assert!(!policy.set_video(Some(3)));
+        assert!(!policy.set_video(Some(1)));
+        assert!(!policy.set_video(Some(5)));
+        assert!(policy.set_video(Some(0)));
+        assert!(policy.set_video(None));
+    }
 
     #[test]
     fn strict_atomic_requests_and_expiry() {

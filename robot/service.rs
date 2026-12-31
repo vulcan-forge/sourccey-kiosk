@@ -10,6 +10,7 @@ use sourccey_host::{
     },
     drivers::{audio::Audio, cameras::Cameras},
     lan::Socket,
+    networking::control_channel::ControlChannel,
     networking::{
         connector::Connector, encode_with_lidar, native_camera::NativeCamera, preview::Preview,
         MAX_COMMAND_BYTES,
@@ -58,6 +59,7 @@ struct Snapshot {
     state: [Option<f32>; 16],
     travel_faults: sourccey_host::control::TravelFaults,
     status: ControlSnapshot,
+    native_control: bool,
     at: u64,
 }
 
@@ -278,6 +280,9 @@ fn publish(
                 data["control"]["actions_enabled"] = json!(false);
                 data["capabilities"]["motion_commands"] = json!(false);
             }
+            if snapshot.native_control {
+                data["capabilities"]["native_control_v1"] = json!(true);
+            }
             if preview.as_ref().is_some_and(Preview::available) {
                 data["capabilities"]["preview_v1"] = json!(true);
             }
@@ -318,6 +323,7 @@ fn publish(
                 data.as_object_mut().unwrap().remove("preview_level");
             }
             let caps = data["capabilities"].as_object_mut().unwrap();
+            caps.remove("native_control_v1");
             caps.remove("preview_v1");
             caps.remove("native_camera_v1");
             data.as_object_mut().unwrap().remove("native_camera_active");
@@ -355,6 +361,15 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let (tx, rx) = sync_channel(1);
     let sample = service.kiosk.publisher();
     let wake = service.kiosk.wake();
+    let control = if allow_lan && cmd.is_some() {
+        let signal = wake.clone();
+        ControlChannel::bind(([0, 0, 0, 0], 5560).into(), &service.connector, move || {
+            signal.notify()
+        })
+        .ok()
+    } else {
+        None
+    };
     let sensors = Arc::new(Sensors::start());
     let cameras = Arc::new(Cameras::start());
     let publishers = (sensors.clone(), cameras.clone());
@@ -460,6 +475,12 @@ pub fn run(args: &[String]) -> io::Result<()> {
         if !was && c.enabled() {
             blocked_until = mono() + 500
         }
+        if let Some(channel) = &control {
+            channel.dispatch(&mut service.connector, |a, peer, time| {
+                (a.stop || (allow_lan && mono() >= blocked_until))
+                    && c.accept(a, Source::Lan(peer), mono(), time)
+            });
+        }
         if let Some(sock) = &mut cmd {
             for _ in 0..4 {
                 let Some((n, peer)) = sock.receive(&mut buf)? else {
@@ -499,6 +520,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
                     state: c.state(),
                     travel_faults: c.travel_faults(),
                     status: c.snapshot(),
+                    native_control: control.as_ref().is_some_and(ControlChannel::available),
                     at: now,
                 })
                 .is_ok()

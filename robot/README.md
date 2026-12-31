@@ -187,6 +187,33 @@ restart. Measure actual stop latency and inspect the fixture before enabling
 any network control. Remote audio, mixer control and some hosted actions are
 still incomplete. See the repository's `docs/robot-runtime.md` for migration.
 
+## Dedicated LAN command channel
+
+With both SOURCCEY_NATIVE_LAN and SOURCCEY_NATIVE_LAN_CONTROL enabled,
+a successful TCP 5560 bind advertises telemetry.capabilities.native_control_v1
+on LAN observations only. Existing protocol 3 clients keep their usual
+5555 connection. An observation-only trial does not open the new listener.
+Keep the ports on a private, isolated LAN. The connector binding identifies
+a particular host boot and provides no client authentication.
+
+On a dedicated TCP connection, Studio first sends the length of the ASCII
+device:boot:revision binding as a big-endian u16, followed by that binding.
+The host replies with byte 1 on a match and closes on a mismatch. Every
+subsequent packet is one u16 length followed by a protocol 3 action (1–4096
+bytes). The existing connector and hardware owner check expiry, replay IDs,
+grants and component ownership. The transport cannot enable motors.
+Eight peers at most can each have one command pending dispatch. A pending
+command expires after 100 ms even if its wire deadline has not passed.
+
+Each 13-byte reply contains a one-byte disposition (1 accepted or 0 rejected),
+the complete packet's reception time in host Unix milliseconds (u64) and
+the interval through dispatch in microseconds (u32), all big-endian.
+Replies are ordered. Acceptance does not confirm physical motion or stop.
+Never retransmit a command after a missing reply.
+
+Run cargo test --locked --test native_control for loopback checks. The
+ignored control_fixture test uses a mock hardware owner for Studio tests.
+
 ## Universal Robot Connector camera previews
 
 ### Native Rust camera stream
@@ -211,6 +238,12 @@ the client is active, LAN telemetry includes `native_camera_active: true` and
 protocol 3 omits JPEGs. The relay keeps original images. The camera socket
 cannot accept control commands. The 5558 rate channel has no effect on 5559.
 
+On the native stream only, an omitted camera stops sending JPEGs on
+renewal. A requested camera targets at least three full-size frames per
+second even when Studio asks for a lower display rate. This leaves fresh
+originals available for snapshots. A new request for a hidden camera
+resumes delivery. Protocol 3 and relay scheduling are unchanged.
+
 Replies start with a big-endian u32 JSON header length (up to 4096), then
 UTF-8 JSON and the concatenated JPEGs in header order. The header contains
 `binding`, `nonce`, `receivedMs`, `sentMs` and `frames`. Up to five frames
@@ -232,6 +265,37 @@ Run `cargo test --locked --test native_camera` for loopback tests. The optional
 prints a random loopback address and accepts the synthetic binding
 `test-01:test-boot:sourccey-v1-p3-mirrored` for a Studio integration run.
 No hardware is opened.
+
+### Optional hardware H.264 previews
+
+The host defaults to JPEG. On a system with a verified hardware encoder
+and FFmpeg on the service PATH, set `SOURCCEY_H264_ENCODER` to one of
+`h264_nvenc`, `h264_vaapi` or `h264_v4l2m2m`. VAAPI uses
+`/dev/dri/renderD128`. The FFmpeg build and device permissions must
+support the chosen backend and low-delay encoding. Do not assume encoder
+availability from the board model or a desktop GPU. Unset the variable
+to disable. No codec process starts during Kiosk startup or idle viewing.
+
+After the host advertises `h264: true` in the native camera header,
+Studio may request one eligible camera at 8 FPS or more by inserting
+`avc=N` before the nonce. N is the camera index from zero through four.
+At least three original JPEG slots per second remain scheduled on this
+feed. Additional slots may use a persistent low-delay Annex B encoder.
+The host decodes the existing 320 × 240 camera JPEG to a reused RGB
+buffer on a separate thread and supplies raw pixels to FFmpeg via stdin.
+The camera source, recording, relay and protocol 3 stay unchanged.
+Measure CPU cost and bandwidth on the target hardware before enabling
+this option for customers.
+
+Only one video job can be outstanding. Busy encoders leave newer frames
+as JPEGs. A failed process or 300 ms stall disables encoding for that
+connection. The sender releases the child process on idle or disconnect.
+An optional software-only test uses a debug build and FFmpeg with libx264.
+From the robot directory run
+
+```sh
+SOURCCEY_H264_ENCODER=test_libx264 cargo test --locked --test native_camera camera_avc_fixture -- --ignored --nocapture
+```
 
 ### Protocol 3 fallback
 
