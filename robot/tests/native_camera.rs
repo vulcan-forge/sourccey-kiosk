@@ -110,6 +110,36 @@ fn header(socket: &mut TcpStream) -> serde_json::Value {
 }
 
 #[test]
+fn adaptive_resize_wakes_without_a_second_capture_and_photos_stay_original() {
+    use zune_jpeg::{zune_core::bytestream::ZCursor, JpegDecoder};
+    let host = server();
+    let mut socket = connect(&host);
+    let original = jpeg(80);
+    for (nonce, photo) in [(1, 0), (2, 1)] {
+        writeln!(
+            socket,
+            "{BINDING} preview front_left:12 adaptive=2 photos={photo} {nonce}"
+        )
+        .unwrap();
+        assert_eq!(header(&mut socket)["nonce"], nonce);
+        wait_for(&host, true, 1);
+        assert!(host.publish(&[(("front_left", original.clone().into()), Instant::now())]));
+        let message = header(&mut socket);
+        let frame = &message["frames"][0];
+        assert_eq!(frame["preview"], photo == 0);
+        let mut body = vec![0; frame["bytes"].as_u64().unwrap() as usize];
+        socket.read_exact(&mut body).unwrap();
+        if photo == 0 {
+            let mut decoder = JpegDecoder::new(ZCursor::new(&body));
+            decoder.decode_headers().unwrap();
+            assert_eq!(decoder.dimensions(), Some((160, 120)));
+        } else {
+            assert_eq!(body, original);
+        }
+    }
+}
+
+#[test]
 fn native_camera_delivers_sample_and_reverts_on_close() {
     let host = server();
     let mut socket = connect(&host);

@@ -2,6 +2,7 @@
 //! handles cross into this worker. A slow socket can hold one batch in flight
 //! while the publisher continually replaces the one most recent observation.
 mod h264;
+mod resize;
 use super::{preview::Preview, preview_policy::NAMES};
 use crate::drivers::cameras::{events::CameraEvents, yuyv::Capture, Cameras, Frame};
 use serde::Serialize;
@@ -568,6 +569,7 @@ async fn serve(
         .and_then(|name| NAMES.iter().position(|&v| v == name));
     let mut encoder: Option<h264::Encoder> = None;
     let mut switch = Switch::new();
+    let mut resizes = resize::Resizes::default();
     let mut header = Header {
         h264: backend.is_some(),
         adaptive: true,
@@ -613,6 +615,7 @@ async fn serve(
                         batches.borrow_and_update();
                         live_since = Some(received);
                     }
+                    resizes.reconcile(&preview);
                     let raw = encoder.as_ref().and_then(|e| e.direct).and(direct_index);
                     active.raw.store(raw.map_or(0,|i|i as u8 + 1),Ordering::Release);
                     if let Some(source)=source {
@@ -633,6 +636,7 @@ async fn serve(
                     let raw=next.direct;
                     retire(encoder.replace(next));
                     preview.set_video(Some(index));
+                    resizes.reconcile(&preview);
                     active.raw.store(raw.map_or(0,|_| index as u8+1),Ordering::Release);
                     if let Some(source)=source {source.subscribe(preview.rates(),raw);}
                 }
@@ -655,6 +659,16 @@ async fn serve(
                 header.frames.push(image);
                 let bytes = header.send(&socket,clock,&mut metadata).await?;
                 for f in &header.frames { if !f.preview {preview.photo_sent(f.name);} }
+                preview.record(now, bytes, clock.now().saturating_sub(now) < 33);
+                header.frames.clear();
+            }
+            resized = resizes.next(&preview), if resizes.busy() => {
+                let Some(image) = resized? else {continue};
+                let now = clock.now();
+                if live_since.is_none() || now.saturating_sub(image.captured_ms) >= 500 { continue; }
+                header.frames.clear();
+                header.frames.push(image);
+                let bytes = header.send(&socket,clock,&mut metadata).await?;
                 preview.record(now, bytes, clock.now().saturating_sub(now) < 33);
                 header.frames.clear();
             }
@@ -683,6 +697,7 @@ async fn serve(
                 let now = header.select(&mut preview, clock, &batch, start, encoder.as_mut());
                 batch.jpeg.clear();
                 batch.raw = None;
+                resizes.submit(&preview, &mut header);
                 if header.frames.is_empty() { continue }
                 let bytes = header.send(&socket,clock,&mut metadata).await?;
                 for f in &header.frames { if !f.preview {preview.photo_sent(f.name);} }

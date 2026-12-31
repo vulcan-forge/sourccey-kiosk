@@ -101,8 +101,26 @@ impl Preview {
                 return false;
             }
         }
+        if mask.is_some() && self.policy.photos.is_none() {
+            // Discard predictions made for a previous interleaved subscription.
+            self.encoder = None;
+            self.resized = Default::default();
+            self.previous = [None; 5];
+        }
         self.policy.photos = mask;
         true
+    }
+
+    // Only negotiated JPEG previews can be deferred for resizing.
+    // Full originals and a busy AVC encoder's fallback stay on the direct path.
+    pub(super) fn resize_level(&self, index: usize) -> Option<u8> {
+        let mask = self.policy.photos?;
+        let level = self.policy.level();
+        (level > 0
+            && self.rates()[index] > 0
+            && self.policy.video != Some(index)
+            && mask & (1 << index) == 0)
+            .then_some(level)
     }
 
     pub(super) fn photo_sent(&mut self, name: &str) {
@@ -207,6 +225,19 @@ impl Preview {
             }
         }
         let slots = self.policy.schedule(now, native, present);
+        if native && self.policy.photos.is_some() {
+            // The async camera sender can wake on resize completion. Submit
+            // only the capture due now, without predicting another USB tick.
+            for (frame, age) in frames {
+                if let Some(i) = NAMES.iter().position(|&name| name == frame.0) {
+                    if slots[i] != Slot::Skip {
+                        let video = slots[i] == Slot::Extra && self.policy.video == Some(i);
+                        emit(frame.clone(), age, false, video);
+                    }
+                }
+            }
+            return;
+        }
         let level = self.policy.level();
         let mut next = [Slot::Skip; 5];
         if level > 0 {

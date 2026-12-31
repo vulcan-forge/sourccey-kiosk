@@ -270,6 +270,14 @@ Each feed spends its own rate budget. When multiple images are ready
 together, the highest requested FPS is sent first, with stable ties.
 A socket write already in progress runs to completion.
 
+For on-demand adaptive JPEGs, the sender schedules only a due capture
+and wakes immediately when the resize completes. Each feed allows one
+resize in progress. A newer scheduled capture can fall back to the
+original when busy. A changed profile, photo request or hidden feed
+invalidates the old result. In a JPEG-only grid, a single feed requesting
+at least 12 FPS can retain 12 FPS at the lowest remote resolution.
+Local socket pressure and lower viewer requests still limit delivery.
+
 The encoder shares capture buffers until its input write finishes.
 Only exclusively owned output buffers can be reused. The default capture path
 and FFmpeg pipes still involve copies. To check allocation reuse without

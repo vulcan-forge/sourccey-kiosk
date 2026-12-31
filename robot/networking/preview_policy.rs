@@ -202,7 +202,20 @@ impl Policy {
             if native && self.photos.is_some() {
                 // One rate budget for the visible stream. An AVC feed no
                 // longer spends three slots per second encoding stills.
-                self.full[i] += elapsed * u64::from(self.target[i].min(ceiling));
+                // Studio already cut the requested rate for control or severe
+                // delays. A remote resolution cut alone need not cut the sole
+                // priority JPEG twice. Local socket pressure always wins.
+                let cap = if self.remote_level == 2
+                    && self.level < 2
+                    && self.video.is_none()
+                    && self.target[i] >= 12
+                    && self.target.iter().filter(|&&rate| rate >= 12).count() == 1
+                {
+                    12
+                } else {
+                    ceiling
+                };
+                self.full[i] += elapsed * u64::from(self.target[i].min(cap));
                 if self.full[i] < 1000 {
                     return Slot::Skip;
                 }
@@ -243,6 +256,31 @@ mod tests {
     use super::*;
     const ID: &str = "dev:boot:v1";
     const LIVE: &[u8] = b"dev:boot:v1 preview front_left:15,wrist_left:3";
+
+    #[test]
+    fn adaptive_priority_is_metered_and_local_pressure_still_wins() {
+        for (targets, local, expected) in [
+            ("front_left:12,wrist_left:2", 0, 120),
+            ("front_left:12,wrist_left:2", 2, 80),
+            ("front_left:12,wrist_left:12", 0, 80),
+            ("front_left:4,wrist_left:2", 0, 40),
+        ] {
+            let mut p = Policy::default();
+            let request = format!("{ID} preview {targets}");
+            let mut count = 0;
+            for tick in 0..300 {
+                let now = tick * 1000 / 30;
+                if tick % 30 == 0 {
+                    assert!(p.request(now, ID, request.as_bytes()));
+                    p.remote_level(2);
+                    p.level = local;
+                    p.photos = Some(0);
+                }
+                count += usize::from(p.select_native(now)[0] == Slot::Extra);
+            }
+            assert_eq!(count, expected);
+        }
+    }
 
     #[test]
     fn photo_mask_does_not_spend_video_or_sibling_slots_without_demand() {
