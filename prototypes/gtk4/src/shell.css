@@ -1,0 +1,59 @@
+.home-root button.wordmark { background: transparent; padding: 0; border: none; }
+.home-root button.home-pair { padding: 0 12px; min-height: 43px; }
+.home-root button.password-warning { color: #fdba74; padding: 12px; }
+.workspace, .dialog-content { padding: 20px; font-size: 14px; }
+.workspace button, .dialog-content button, .keys button {
+  min-height: 42px; padding: 0 14px; border-radius: 9px;
+  font-size: 14px; font-weight: 600; background: #161f2b; color: #f3ecdf;
+  border: 1px solid rgba(255,255,255,0.14);
+}
+.workspace button:hover,.dialog-content button:hover,.keys button:active { background: #263446; }
+.workspace button:disabled,.dialog-content button:disabled { opacity: 0.46; }
+.workspace button.primary,.dialog-content button.primary { background: #fb923c; color: #10151d; }
+.workspace button.danger,.dialog-content button.danger { background: #441f25; color: #fca5a5; }
+.workspace entry, .dialog-content entry, passwordentry, dropdown > button {
+  padding: 0 12px; min-height: 42px; border-radius: 9px; background: #0b1119;
+  border: 1px solid rgba(255,255,255,0.14); color: #f3ecdf;
+}
+entry:focus-within,passwordentry:focus-within { outline: 2px solid #fb923c; }
+popover contents, popover listview, popover modelbutton { background: #161f2b; color: #f3ecdf; }
+popover row { min-height: 40px; padding: 0 12px; }
+popover row:selected { background: #364155; }
+.card { padding: 18px; background: #111923; border: 1px solid rgba(255,255,255,0.10); border-radius: 12px; }
+.heading { font-size: 24px; font-weight: 700; }
+.muted { color: #a6afbd; }
+.categories { padding: 20px 14px; background: #0b1119; border-right: 1px solid #161f2b; }
+.categories button { background: transparent; padding: 0 7px; min-height: 51px; border: 1px solid transparent; border-radius: 13px; color: #a6afbd; }
+.categories button:hover { background: #161f2b; }
+.categories button.back { min-height: 42px; color: #fdba74; font-size: 13px; }
+.categories button.selected { background: rgba(251,146,60,0.07); border-color: rgba(251,146,60,0.16); color: #f3ecdf; }
+.cat-title { font-size: 25px; font-weight: 700; padding: 1px 12px 5px; }
+.cat-caption { padding: 2px 12px 21px; font-size: 12px; color: #748093; }
+.cat-label { font-size: 14px; font-weight: 600; }
+.cat-small { font-size: 10px; color: #748093; }
+.cat-icon { background: rgba(251,146,60,0.09); padding: 8px; border-radius: 10px; }
+.cat-icon.settings { background: rgba(129,140,248,0.09); }
+.cat-icon.network { background: rgba(96,165,250,0.09); }
+.cat-icon.audio { background: rgba(251,113,133,0.09); }
+.cat-icon.system { background: rgba(148,163,184,0.09); }
+.cat-icon.power { background: rgba(52,211,153,0.09); }
+.cat-note { padding-top: 14px; font-size: 11px; color: #748093; }
+.keys { padding: 6px; background: #0b1119; }
+.keys button { min-height: 36px; font-size: 17px; }
+.sleep { background: black; color: #748093; }
+.wake { font-size: 22px; }
+.resting { font-size: 18px; padding: 24px; }
+.update-badge { background: #223044; padding: 12px 16px; margin: 16px; color: #fdba74; border-radius: 12px; }
+.chat-sender { color: #fdba74; font-size: 13px; font-weight: bold; }
+
+
+.categories.compact { padding: 12px 8px; }
+.categories.compact .cat-small { font-size: 9px; }
+.workspace { padding: 24px; }
+.workspace.settings-area { padding: 20px 22px; }
+.home-root button.home-refresh { padding: 10px; }
+.home-root button.home-refresh image { -gtk-icon-size: 20px; }
+.s-audio scale highlight { min-height: 0; min-width: 0; margin: 0; padding: 0; }
+.s-title { letter-spacing: -0.7px; }
+
+.workspace button.chat-account { border-radius: 50%; padding: 0 11px; }

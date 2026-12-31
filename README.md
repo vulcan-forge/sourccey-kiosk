@@ -1,7 +1,10 @@
 # Sourccey Kiosk
 
 The dedicated touchscreen interface for Sourccey robots on Raspberry Pi 5.
-Built with **Tauri 2, Next.js, React, Tailwind CSS, and TypeScript**.
+The installed UI uses **Tauri 2, Next.js, React, Tailwind CSS, and TypeScript**.
+A second [GTK4 and Rust frontend](prototypes/gtk4/README.md) shares the
+robot host and service adapters. It defaults to a read-only preview and
+ships separately from the installed kiosk.
 
 See [Pi memory sizing, power checks and benchmarks](docs/performance.md#memory-target-and-how-to-validate-it) for the 2 GB test plan.
 

@@ -1,0 +1,42 @@
+.robot-page { color: #f3ecdf; }
+.robot-page separator { background: #2b3644; min-height: 1px; }
+.robot-page checkbutton, .rk-consent { min-height: 40px; padding: 0 10px; font-size: 14px; }
+.robot-page check, .rk-consent check { min-height: 19px; min-width: 19px; margin-right: 7px; border-radius: 5px; border: 1px solid #5b6879; background: #101924; }
+.robot-page check:checked, .rk-consent check:checked { background: #fb923c; border-color: #fdba74; color: #160d05; }
+.rk-caption { color: #a4b1c1; font-size: 13px; }
+.rk-bold { font-size: 16px; font-weight: 600; }
+.rk-small { font-size: 13px; }
+.rk-warn { color: #fdba74; font-size: 13px; }
+.rk-check { color: #fbbf24; font-size: 11px; font-weight: 500; }
+.robot-page button.rk-check-link { border-color: rgba(251,191,36,0.33); background: rgba(251,191,36,0.05); }
+.rk-error { color: #fa8585; font-size: 14px; }
+.rk-good { color: #4ade80; }
+.rk-title { font-size: 18px; font-weight: 700; }
+.rk-arrow { font-size: 23px; color: #9daaba; }
+.robot-page button.rk-start, .robot-page button.rk-stop, button.rk-stop { color: white; font-size: 16px; font-weight: 700; min-height: 48px; }
+.robot-page button.rk-start { background: #16a34a; border-color: #22c55e; }
+.robot-page button.rk-start:hover { background: #15803d; }
+.robot-page button.rk-stop, button.rk-stop { background: #dc2626; border-color: #ef4444; }
+.robot-page button.rk-stop:hover, button.rk-stop:hover { background: #b91c1c; }
+.robot-page button.rk-disclosure, .robot-page button.rk-options, .robot-page button.rk-back { background: transparent; border-color: transparent; padding: 0; min-height: 42px; }
+.robot-page button.rk-options { color: #a4b1c1; font-size: 13px; }
+.robot-page button.rk-back { color: #fdba74; font-size: 14px; padding: 0 12px; }
+.robot-page button.rk-disclosure:hover, .robot-page button.rk-options:hover, .robot-page button.rk-back:hover { background: rgba(255,255,255,0.04); }
+.robot-page button.rk-selected { background: #fb923c; color: #160d05; border-color: #fdba74; }
+.robot-page .rk-pad button { font-size: 14px; min-height: 48px; padding: 0 5px; }
+.rk-log { background: #080e17; border-radius: 8px; padding: 12px; color: #b9c9d9; font: 13px monospace; }
+.rk-pose-card { border: 1px solid #344154; border-radius: 18px; background: #111b28; }
+.rk-visual { background: #172a40; }
+.rk-body { padding: 22px 24px; }
+.rk-body.rk-narrow { padding: 16px; }
+.rk-pose-title { font-size: 21px; font-weight: 700; letter-spacing: -0.35px; }
+.rk-number { min-width: 22px; min-height: 22px; background: rgba(255,255,255,0.055); border: 1px solid #364153; border-radius: 50%; font-size: 12px; font-weight: 600; }
+.rk-step { font-size: 14px; color: #ced6df; }
+.rk-step link, .rk-step link:visited { color: #fdba74; }
+.rk-consent { padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.04); }
+.rk-consent check { min-width: 24px; min-height: 24px; }
+
+.rk-controls { border-radius: 12px; padding: 20px; }
+.rk-controls button.rk-disclosure { background: #161f2b; border: 1px solid rgba(255,255,255,0.07); padding: 0 14px; }
+.rk-controls button.rk-start, .rk-controls button.rk-stop { min-height: 54px; }
+.rk-body { padding: 16px; }

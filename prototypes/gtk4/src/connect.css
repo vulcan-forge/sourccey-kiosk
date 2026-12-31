@@ -1,0 +1,26 @@
+/* Network settings, Wi-Fi picker and robot pairing. */
+.cn-title { font-size: 19px; font-weight: 700; }
+.cn-strong { font-size: 16px; font-weight: 700; }
+.cn-subtitle { font-size: 15px; font-weight: 700; }
+.cn-loading { color: #a6afbd; font-size: 14px; }
+.cn-caption { font-size: 15px; font-weight: 600; margin-top: 4px; }
+.cn-feedback { color: #fdba74; font-size: 15px; }
+.cn-detail { color: #a6afbd; font-size: 14px; font-weight: 400; }
+.cn-picker .cn-detail { font-size: 13px; }
+.cn-value { font: 15px monospace; }
+.cn-online { font-size: 14px; color: #34d399; }
+.cn-ssid { font-size: 15px; font-weight: 500; }
+.cn-code { font: bold 36px monospace; color: #fb923c; letter-spacing: 1.4px; margin: 6px 0; }
+button.cn-current { border: 1px solid rgba(255,255,255,.14); background: #161f2b; border-radius: 12px; padding: 12px 16px; min-height: 38px; }
+button.cn-link { background: transparent; border-color: transparent; color: #fdba74; padding: 6px 8px; min-height: 32px; font-size: 14px; }
+button.cn-refresh { padding: 0 12px; min-width: 20px; }
+button.cn-save { background: #16a34a; border: 1px solid #22c55e; color: white; }
+button.cn-save:hover { background: #15803d; }
+.cn-list { border-top: 1px solid rgba(255,255,255,.07); border-bottom: 1px solid rgba(255,255,255,.07); }
+button.cn-ap, button.cn-connection { background: transparent; border: 0; border-radius: 0; padding: 0 10px; min-height: 48px; }
+button.cn-ap + button.cn-ap { border-top: 1px solid rgba(255,255,255,.07); }
+button.cn-connection { border-top: 1px solid rgba(255,255,255,.14); padding: 8px; }
+button.cn-ap:hover, button.cn-connection:hover, button.cn-link:hover { background: #161f2b; }
+button.cn-current:hover, button.cn-ap:active, button.cn-connection:active { background: #1e2936; }
+.cn-adapter + .cn-adapter { border-top: 1px solid rgba(255,255,255,.14); margin-top: 4px; padding-top: 16px; }
+.cn-control { min-height: 44px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,.07); }

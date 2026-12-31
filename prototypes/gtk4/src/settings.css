@@ -1,0 +1,69 @@
+/* General, system and advanced settings. Dimensions match the compact kiosk. */
+.s-settings { color: #f3ecdf; }
+.s-eyebrow { font-size: 10px; font-weight: 700; color: #748093; letter-spacing: 1.5px; }
+.s-title { font-size: 30px; font-weight: 600; color: #f3ecdf; }
+.s-title.s-compact { font-size: 27px; }
+.s-muted { font-size: 14px; color: #a6afbd; }
+.s-small { font-size: 12px; color: #a6afbd; }
+.s-card { background: #111923; border: 2px solid rgba(255,255,255,.07); border-radius: 18px; padding: 20px; }
+.s-card-title { font-size: 18px; font-weight: 600; color: #f3ecdf; }
+.s-icon { background: rgba(148,163,184,.10); border-radius: 10px; padding: 10px; }
+.s-item-title { font-size: 16px; font-weight: 600; color: #f3ecdf; }
+.s-field-title { font-size: 14px; font-weight: 600; color: #f3ecdf; }
+.s-feedback { color: #fdba74; font-size: 14px; }
+.s-readout { font-size: 14px; font-weight: 600; color: #f3ecdf; }
+.s-pair { border: 1px solid rgba(255,255,255,.14); background: #161f2b; border-radius: 8px; padding: 12px 14px; }
+.s-entry { background: #0a1018; color: #f3ecdf; font-size: 15px; min-height: 44px; border: 1px solid #374151; border-radius: 9px; padding: 0 12px; }
+.s-entry:focus-within { border-color: #fb923c; }
+.s-settings expander > title { min-height: 44px; font-weight: 600; font-size: 15px; }
+.s-timeout button { padding: 0 12px; min-height: 44px; min-width: 118px; background: #161f2b; color: #f3ecdf; font-size: 15px; font-weight: 600; border-radius: 10px; border: 1px solid #374151; }
+.s-timeout popover contents { background: #161f2b; color: #f3ecdf; }
+.s-timeout listview { background: transparent; color: #f3ecdf; }
+.s-timeout listview row { min-height: 42px; }
+.s-timeout listview row:selected { background: #793b0f; }
+button.s-action { min-height: 44px; padding: 0 15px; font-size: 14px; font-weight: 600; border-radius: 10px; }
+button.s-action:not(.primary):not(.danger):not(.s-green):not(.s-purple):not(.s-selected) { background: #1d2836; color: #e2e8f0; border: 1px solid #334155; }
+button.s-action.s-green { background: #16a34a; color: #f3ecdf; border-color: #22c55e; }
+button.s-action.s-purple { background: #9333ea; color: #f3ecdf; border-color: #a855f7; }
+button.s-action.s-choice { padding: 13px; }
+button.s-action.s-selected:not(.primary):not(.danger) { background: #34271c; border-color: #fb923c; }
+button.s-action:active { opacity: .72; }
+button.s-action:disabled, .s-settings switch:disabled { opacity: .46; }
+.s-menu { padding: 0; }
+button.s-menu-item { min-height: 56px; padding: 16px 20px; border: none; border-radius: 16px; background: transparent; }
+button.s-menu-item:active { background: rgba(255,255,255,.06); }
+.s-menu separator { background: rgba(255,255,255,.08); min-height: 1px; }
+.s-log, .s-log text { color: #cbd5e1; background: #080c13; font-size: 12px; font-family: monospace; }
+.s-log { padding: 12px; border-radius: 10px; }
+.s-step { color: #8492a5; font-size: 11px; padding: 7px 0; background: #161f2b; border-radius: 8px; }
+.s-done { color: #6ee7b7; background: #142d28; }
+.s-current { color: #fdba74; background: #34271c; }
+.s-settings progressbar trough { background: #273140; border: none; border-radius: 4px; min-height: 6px; }
+.s-settings progressbar progress { background: #fb923c; border: none; border-radius: 4px; min-height: 6px; }
+.s-card.s-audio { padding: 16px; border-radius: 15px; }
+.s-audio-info { font-size: 11px; color: #a6afbd; }
+.s-live { color: #fb7185; font-weight: 600; }
+.s-audio .s-icon { padding: 7px; }
+.s-audio button.s-action { padding: 0 10px; font-size: 12px; }
+.s-audio switch { min-width: 46px; min-height: 26px; border-radius: 16px; border: none; background: #394556; padding: 2px; }
+.s-audio switch:checked { background: #fb923c; }
+.s-audio switch slider { border-radius: 14px; background: #f3ecdf; min-width: 22px; min-height: 22px; border: none; }
+.s-audio scale { padding: 8px; min-height: 24px; }
+.s-audio scale trough { min-height: 6px; background: #374151; border: none; }
+.s-audio scale highlight, .s-audio scale slider { min-width: 0; min-height: 0; background: #fb923c; border: none; }
+.s-audio scale:disabled { opacity: .46; }
+
+
+.s-audio scale slider { min-width: 16px; min-height: 16px; margin: -5px 0; padding: 0; }
+
+.s-audio separator { min-height: 1px; background: #293340; }
+.s-audio .s-audio-info { font-size: 12px; }
+.s-audio button.s-test label { font-size: 12px; }
+.s-settings .audio-notice { padding: 14px; border-radius: 9px; font-size: 14px; border: 1px solid #293340; color: #fcd34d; }
+.s-settings button.audio-refresh { padding: 0 12px; }
+.s-settings button.s-menu-item { padding: 12px 20px; }
+.s-settings .s-title { letter-spacing: -0.7px; }
+
+.progress-card { padding: 28px; }
+.progress-card .s-card-title { font-size: 26px; }
+.progress-card .s-icon { background: transparent; }

@@ -1,0 +1,632 @@
+use super::*;
+
+#[path = "qa.rs"]
+mod qa;
+use qa::{section, Tests};
+
+pub(super) struct Guide {
+    qa: bool,
+    status: RefCell<Status>,
+    pending: Cell<bool>,
+    generation: Cell<u64>,
+    started: RefCell<String>,
+    lease: RefCell<String>,
+    card: gtk::Grid,
+    preview: qa::Preview,
+    idle: Panel,
+    heading: Label,
+    result: Label,
+    warning: Label,
+    start: Button,
+    advanced: Button,
+    live: Panel,
+    name: Label,
+    stage: Label,
+    detail: Label,
+    stop: Button,
+    error: Label,
+    saved: Option<Panel>,
+    tests: Option<Tests>,
+}
+
+impl Guide {
+    pub(super) fn mount(root: &Panel, route: &str) -> Rc<Self> {
+        let qa = route != "calibrate";
+        let top = row(12);
+        top.append(&label(
+            if qa { "Robot QA" } else { "Calibration" },
+            "heading",
+        ));
+        if !qa {
+            let back = Button::with_label("← Robot");
+            back.add_css_class("rk-back");
+            back.connect_clicked(|_| navigate("robot"));
+            top.append(&back);
+        }
+        root.append(&top);
+        let card = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .hexpand(true)
+            .overflow(gtk::Overflow::Hidden)
+            .build();
+        card.add_css_class("rk-pose-card");
+        root.append(&card);
+        let preview = qa::Preview::new(&card);
+        let body = column(10);
+        body.add_css_class("rk-body");
+        if qa {
+            body.add_css_class("rk-narrow");
+        }
+        body.set_valign(gtk::Align::Center);
+        card.attach(&body, 12, 0, 13, 1);
+        let idle = column(if qa { 9 } else { 12 });
+        body.append(&idle);
+
+        let heading = label("Match this pose", "rk-pose-title");
+        idle.append(&heading);
+        let result = label("", "rk-small");
+        result.set_visible(false);
+        idle.append(&result);
+        let shoulder = label("", "rk-step");
+        shoulder
+            .set_markup("Align each shoulder pan with the <a href=\"shoulder\">arm insert</a>.");
+        shoulder.connect_activate_link(|_,_|{
+            let view=column(12);
+            let picture=picture(include_bytes!(concat!(env!("OUT_DIR"),"/shoulder-alignment.png")));
+            picture.set_size_request(-1,250);
+            picture.add_css_class("rk-visual");
+            picture.set_alternative_text(Some("Top view. Both shoulder pans align with the arm inserts at 45° on each side."));
+            view.append(&picture);
+            view.append(&label("Face Sourccey and look down. Line up each shoulder pan with the arm insert along the dashed line. Keep the grippers in line with the arms.","rk-step"));
+            modal("Shoulder alignment from above",700,view.upcast());
+            glib::Propagation::Stop
+        });
+        for (i, step) in [
+            shoulder,
+            label("Both arms resting straight down.", "rk-step"),
+            label("Align each gripper with its arm.", "rk-step"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            idle.append(&numbered(i + 1, step));
+        }
+        if !qa {
+            idle.append(&label(
+                "Support the arms when torque releases. Keep clear.",
+                "rk-caption",
+            ));
+        }
+        let warning = label("", "rk-warn");
+        warning.set_visible(false);
+        idle.append(&warning);
+        let start = if qa {
+            icon_button("play", "Run QA", "#160d05")
+        } else {
+            icon_button("tools", "Calibrate", "#160d05")
+        };
+        start.add_css_class("primary");
+        start.set_sensitive(false);
+        idle.append(&start);
+        let advanced = Button::with_label("Advanced   ›");
+        advanced.add_css_class("rk-options");
+        advanced.set_sensitive(false);
+        if !qa {
+            idle.append(&advanced);
+        }
+        let live = column(12);
+        live.set_visible(false);
+        body.append(&live);
+        let name = label("", "rk-warn");
+        let stage = label("", "rk-pose-title");
+        let detail = label("", "rk-caption");
+        live.append(&name);
+        live.append(&stage);
+        live.append(&detail);
+        live.append(&label(
+            "Stay on this screen. Keep clear until all motion stops.",
+            "rk-step",
+        ));
+        let stop = icon_button("stop", "Stop now", "#ffffff");
+        stop.add_css_class("rk-stop");
+        live.append(&stop);
+        let error = label("", "rk-error");
+        error.set_visible(false);
+        body.append(&error);
+        let saved = (!qa).then(|| saved_values(root));
+        let tests = qa.then(|| Tests::new(root, route));
+        let guide = Rc::new(Self {
+            qa,
+            status: RefCell::default(),
+            pending: Cell::new(false),
+            generation: Cell::new(0),
+            started: RefCell::default(),
+            lease: RefCell::default(),
+            card,
+            preview,
+            idle,
+            heading,
+            result,
+            warning,
+            start,
+            advanced,
+            live,
+            name,
+            stage,
+            detail,
+            stop,
+            error,
+            saved,
+            tests,
+        });
+        guide.bind(&guide.start, if qa { Job::Qa } else { Job::Standard });
+        guide.bind(&guide.advanced, Job::Full);
+        let weak = Rc::downgrade(&guide);
+        guide.stop.connect_clicked(move |_| {
+            if let Some(g) = weak.upgrade() {
+                g.stop();
+            }
+        });
+        if let Some(tests) = &guide.tests {
+            tests.bind(&guide);
+        }
+        let weak = Rc::downgrade(&guide);
+        bridge::poll(root, 350, json!({"op":"status"}), move |result| {
+            let Some(g) = weak.upgrade() else { return };
+            g.status.borrow_mut().set(result);
+            let state = g.status.borrow();
+            let s = state.fresh();
+            if s.is_null() {
+                g.interrupt();
+            } else if !s["maintenance"].is_null()
+                && !running(s)
+                && s["epoch"] != *g.started.borrow()
+                && available(s)
+                && g.active()
+            {
+                g.invalidate();
+            }
+            g.render();
+        });
+        guide
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.card.is_mapped() && !self.lease.borrow().is_empty()
+    }
+
+    pub(super) fn interrupt(&self) {
+        // Never cancel someone else's work on a passive page. On focus loss
+        // cancel only this screen's local job and also stop lease renewal.
+        let token = self.lease.take();
+        self.invalidate();
+        if !token.is_empty() {
+            let epoch = self.status.borrow().value["epoch"].clone();
+            release(
+                json!({"op":"stop","session":token,"confirmed":true,"epoch":epoch}),
+                |_| {},
+            );
+        }
+    }
+
+    fn invalidate(&self) {
+        self.generation.set(self.generation.get() + 1);
+        self.pending.set(false);
+        self.lease.borrow_mut().clear();
+        self.preview.clear();
+    }
+
+    fn bind(self: &Rc<Self>, button: &Button, job: Job) {
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(g) = weak.upgrade() {
+                let status = g.status.borrow();
+                let s = status.fresh();
+                if !g.ready() || !job.allowed(s) {
+                    return;
+                }
+                let epoch = text(&s["epoch"]).to_owned();
+                drop(status);
+                if job.moving() {
+                    g.confirm(job, epoch);
+                } else {
+                    g.run(job, &epoch, false);
+                }
+            }
+        });
+    }
+
+    fn ready(&self) -> bool {
+        bridge::interactive()
+            && self.card.is_mapped()
+            && !crate::idle::sleeping()
+            && !self.pending.get()
+            && !self.active()
+    }
+
+    fn confirm(self: &Rc<Self>, job: Job, epoch: String) {
+        let view = column(12);
+        let (headline,warning,action)=match job {
+            Job::Full=>("Full calibration · Experts only".to_owned(),
+                "Only use this if you know how to recover a miscalibrated robot. The lift moves to its limits. The left arm calibrates first, then the right. This overwrites saved ranges.".to_owned(),"Reset and calibrate"),
+            Job::Qa=>("Run robot QA?".to_owned(),
+                "Full reset included. Standard calibration, full reset one arm at a time, then standard calibration again. The last pass verifies the pose and keeps the measured ranges.".to_owned(),"Start QA"),
+            Job::Section(key)=>{
+                let Some((title,description))=section(key) else {return};
+                let risk=if key=="calibration" {"The lift and both arms will move to their limits, one arm at a time."}
+                    else {"The robot will move without recalibrating."};
+                (format!("Test {title}?"),format!("{description} {risk}"),"Start test")
+            }
+            Job::Standard=>return,
+        };
+        view.append(&label(&warning, "rk-warn"));
+        if job == Job::Qa {
+            view.append(&label("QA moves all joints, grippers and lift, then commands six wheel directions. Watch the wheels to verify rotation. It checks the IMU, battery, audio connections and LiDAR, then previews all five cameras locally.","rk-step"));
+        }
+        view.append(&label("Support the arms against dropping when torque releases. Keep hands and objects clear. Keep the hardware power cutoff within reach.","rk-step"));
+        let check = gtk::CheckButton::new();
+        check.add_css_class("rk-consent");
+        let consent=match job {
+            Job::Full=>"I understand the reset, the robot is posed and the full travel area is clear.",
+            Job::Qa|Job::Section("calibration")=>"I accept the reset. The robot is posed on a secure stand with wheels and travel paths clear.",
+            _=>"The robot is posed on a secure stand with wheels and travel paths clear.",
+        };
+        check.set_child(Some(&label(consent, "rk-step")));
+        view.append(&check);
+        let line = row(10);
+        line.set_homogeneous(true);
+        view.append(&line);
+        let cancel = Button::with_label("Cancel");
+        cancel.connect_clicked(|_| navigate("close"));
+        line.append(&cancel);
+        let start = Button::with_label(action);
+        start.add_css_class("rk-stop");
+        start.set_sensitive(false);
+        line.append(&start);
+        modal(&headline, 565, view.upcast());
+        let generation = self.generation.get();
+        let target = start.downgrade();
+        let consent = check.downgrade();
+        let original = epoch.clone();
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            let (Some(g), Some(b), Some(c)) = (weak.upgrade(), target.upgrade(), consent.upgrade())
+            else {
+                return glib::ControlFlow::Break;
+            };
+            let status = g.status.borrow();
+            let s = status.fresh();
+            if g.generation.get() != generation
+                || !g.ready()
+                || s["epoch"] != original
+                || !job.allowed(s)
+            {
+                b.set_sensitive(false);
+                c.set_sensitive(false);
+                b.set_label("State changed");
+                return glib::ControlFlow::Break;
+            }
+            b.set_sensitive(c.is_active());
+            glib::ControlFlow::Continue
+        });
+        let weak = Rc::downgrade(self);
+        start.connect_clicked(move |b| {
+            if !check.is_active() || !b.is_mapped() {
+                return;
+            }
+            b.set_sensitive(false);
+            navigate("close");
+            if let Some(g) = weak.upgrade().filter(|g| g.generation.get() == generation) {
+                g.run(job, &epoch, true);
+            }
+        });
+    }
+
+    fn run(self: &Rc<Self>, job: Job, epoch: &str, confirmed: bool) {
+        let request = job.request(self.status.borrow().fresh(), epoch, confirmed);
+        let Some(request) = request.filter(|_| self.ready()) else {
+            notice(
+                &self.error,
+                "Robot state changed. Review the current pose and confirm again.",
+            );
+            return;
+        };
+        self.started.replace(epoch.to_owned());
+        scroll_to(&self.card, false);
+        self.dispatch(request, false);
+    }
+
+    fn stop(self: &Rc<Self>) {
+        let status = self.status.borrow();
+        let s = status.fresh();
+        if !bridge::interactive() || !self.card.is_mapped() || (!running(s) && !self.active()) {
+            return;
+        }
+        let mut request = json!({"op":"stop","confirmed":true,"epoch":s["epoch"]});
+        if self.active() {
+            request["session"] = json!(*self.lease.borrow());
+        }
+        drop(status);
+        self.dispatch(request, true);
+    }
+
+    fn dispatch(self: &Rc<Self>, request: Value, stopping: bool) {
+        self.invalidate();
+        let generation = self.generation.get();
+        self.pending.set(true);
+        notice(&self.error, "");
+        self.render();
+        let weak = Rc::downgrade(self);
+        let done = move |result: Result<Value, String>| {
+            let Some(g) = weak
+                .upgrade()
+                .filter(|g| g.generation.get() == generation && g.card.is_mapped())
+            else {
+                return;
+            };
+            g.pending.set(false);
+            match result {
+                Ok(reply) if !stopping => {
+                    let token = text(&reply["session"]);
+                    if token.is_empty() {
+                        notice(
+                            &g.error,
+                            "Maintenance session unavailable. Check service logs.",
+                        );
+                    } else {
+                        g.lease.replace(token.to_owned());
+                        g.pulse(generation);
+                    }
+                }
+                Ok(_) => (),
+                Err(e) => notice(&g.error, &e),
+            }
+            g.render();
+        };
+        if stopping && request.get("session").is_some() {
+            release(request, done);
+        } else {
+            bridge::call(request, done);
+        }
+    }
+
+    // A pulse belongs to exactly one local, uninterrupted view. A late reply
+    // must never renew a job after leaving and reopening this page.
+    fn pulse(self: &Rc<Self>, generation: u64) {
+        if self.generation.get() != generation || !self.active() {
+            return;
+        }
+        if self.status.borrow().fresh().is_null() || crate::idle::sleeping() {
+            self.interrupt();
+            self.render();
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        bridge::call(
+            json!({"op":"maintenancePulse","session":*self.lease.borrow()}),
+            move |result| {
+                let Some(g) = weak
+                    .upgrade()
+                    .filter(|g| g.generation.get() == generation && g.active())
+                else {
+                    return;
+                };
+                let Ok(reply) = result else {
+                    g.invalidate();
+                    g.render();
+                    return;
+                };
+                if g.qa && running(g.status.borrow().fresh()) {
+                    g.preview.frame(&reply);
+                    if !text(&reply["stage"]).is_empty() {
+                        g.stage.set_text(text(&reply["stage"]));
+                    }
+                }
+                glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                    if let Some(g) = weak.upgrade() {
+                        g.pulse(generation);
+                    }
+                });
+            },
+        );
+    }
+
+    fn render(&self) {
+        let status = self.status.borrow();
+        let s = status.fresh();
+        let report = &s["maintenance"];
+        let busy = running(s) || self.active();
+        self.idle.set_visible(!busy);
+        self.live.set_visible(busy);
+        let title = match text(&report["job"]) {
+            "full" => "Full calibration",
+            "untorque" => "Arm torque release",
+            "qa" => "Robot QA",
+            _ => "Calibration",
+        };
+        let key = text(&report["section"]);
+        let part = section(key).map(|(name, _)| name);
+        let name = part.unwrap_or(title);
+        if busy {
+            self.name.set_text(&name.to_uppercase());
+            self.stage
+                .set_text(if s["stopping"] == true && s["mode"] != "observe" {
+                    "Stopping…"
+                } else if running(s) {
+                    text(&report["stage"])
+                } else {
+                    "Preparing hardware…"
+                });
+            notice(&self.detail, text(&report["detail"]));
+            self.stop
+                .set_sensitive(bridge::interactive() && !self.pending.get());
+        } else {
+            let relevant = report["result"].is_string()
+                && report["job"] != "untorque"
+                && self.qa == (report["job"] == "qa");
+            let passed = relevant && report["result"] == "passed";
+            style(&self.heading, "rk-good", passed);
+            let heading = if passed {
+                if let Some(name) = part {
+                    format!("{name} test complete")
+                } else if self.qa {
+                    "QA checks complete".to_owned()
+                } else {
+                    format!("{title} complete")
+                }
+            } else {
+                "Match this pose".to_owned()
+            };
+            self.heading.set_text(&heading);
+            let result = if passed && self.qa && key == "wheels" {
+                "Commands sent. Verify wheel rotation visually.".to_owned()
+            } else if passed && self.qa && key.is_empty() {
+                "Verify wheel rotation and camera views visually.".to_owned()
+            } else if relevant && !passed {
+                let error = report["error"]
+                    .as_str()
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or("Check service logs.");
+                let check = if key.is_empty() || key == "calibration" {
+                    " Verify calibration before restarting."
+                } else {
+                    ""
+                };
+                format!(
+                    "{name} {}\n{} · {error}{check}",
+                    text(&report["result"]),
+                    text(&report["stage"])
+                )
+            } else {
+                String::new()
+            };
+            notice(&self.result, &result);
+            style(&self.result, "rk-error", relevant && !passed);
+            let blocked = if s.is_null() {
+                "Robot service unavailable."
+            } else if !supported(s) {
+                "Update the robot runtime to use this screen."
+            } else if !available(s) {
+                "Stop the active robot session first."
+            } else if !motion_allowed(s) && self.qa {
+                "Motor maintenance is disabled on this robot. Individual sensor tests are available below."
+            } else if !motion_allowed(s) {
+                "Motor maintenance is disabled on this robot."
+            } else {
+                ""
+            };
+            notice(&self.warning, blocked);
+            let job = if self.qa { Job::Qa } else { Job::Standard };
+            self.start.set_sensitive(self.ready() && job.allowed(s));
+            self.advanced
+                .set_sensitive(self.ready() && Job::Full.allowed(s));
+        }
+        if let Some(saved) = &self.saved {
+            saved.set_visible(!busy);
+        }
+        if let Some(tests) = &self.tests {
+            tests.render(s, self.ready());
+        }
+    }
+}
+
+fn picture(bytes: &'static [u8]) -> gtk::Picture {
+    let image = gtk::Picture::new();
+    image.set_can_shrink(true);
+    image.set_content_fit(gtk::ContentFit::Contain);
+    if let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from_static(bytes)) {
+        image.set_paintable(Some(&texture));
+    }
+    image
+}
+
+fn numbered(i: usize, child: &impl IsA<gtk::Widget>) -> Panel {
+    let line = row(8);
+    let n = Label::new(Some(&i.to_string()));
+    n.set_valign(gtk::Align::Start);
+    n.add_css_class("rk-number");
+    line.append(&n);
+    line.append(child);
+    line
+}
+
+fn saved_values(root: &Panel) -> Panel {
+    let wrapper = column(8);
+    wrapper.add_css_class("card");
+    let table = column(10);
+    wrapper.append(&disclosure("Saved calibration values", &table));
+    wrapper.append(&table);
+    root.append(&wrapper);
+    let generation = Rc::new(Cell::new(0_u64));
+    let token = generation.clone();
+    table.connect_unmap(move |_| token.set(token.get() + 1));
+    table.connect_map(move |w| {
+        while let Some(child) = w.first_child() {
+            w.remove(&child);
+        }
+        w.append(&label("Loading…", "rk-caption"));
+        let weak = w.downgrade();
+        let generation = generation.clone();
+        let current = generation.get();
+        bridge::call(
+            json!({"op":"calibration","include_values":true}),
+            move |result| {
+                let Some(table) = weak.upgrade().filter(|_| generation.get() == current) else {
+                    return;
+                };
+                while let Some(child) = table.first_child() {
+                    table.remove(&child);
+                }
+                let Ok(values) = result else {
+                    table.append(&label("Could not read saved calibration.", "rk-error"));
+                    return;
+                };
+                table.append(&label(
+                    "Saved encoder values in ticks. These are not live positions.",
+                    "rk-caption",
+                ));
+                for (side, name) in [("left", "Left arm"), ("right", "Right arm")] {
+                    table.append(&label(name, "rk-bold"));
+                    let Some(joints) = values[side]["joints"].as_object() else {
+                        table.append(&label("No complete calibration saved.", "rk-caption"));
+                        continue;
+                    };
+                    let grid = gtk::Grid::builder()
+                        .column_spacing(12)
+                        .row_spacing(7)
+                        .build();
+                    for (i, heading) in ["Joint", "ID", "Mode", "Offset", "Min", "Max"]
+                        .iter()
+                        .enumerate()
+                    {
+                        grid.attach(&label(heading, "rk-bold"), i as i32, 0, 1, 1);
+                    }
+                    for (i, (joint, values)) in joints.iter().enumerate() {
+                        let j = i as i32 + 1;
+                        let title = Label::new(Some(&joint.replace('_', " ")));
+                        title.set_xalign(0.);
+                        title.add_css_class("rk-step");
+                        grid.attach(&title, 0, j, 1, 1);
+                        for (k, key) in [
+                            "id",
+                            "drive_mode",
+                            "homing_offset",
+                            "range_min",
+                            "range_max",
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            let cell = Label::new(Some(&values[*key].to_string()));
+                            cell.set_xalign(0.);
+                            cell.add_css_class("rk-caption");
+                            grid.attach(&cell, k as i32 + 1, j, 1, 1);
+                        }
+                    }
+                    table.append(&grid);
+                }
+            },
+        );
+    });
+    wrapper
+}

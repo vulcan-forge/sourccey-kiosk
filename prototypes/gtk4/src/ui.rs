@@ -110,13 +110,8 @@ pub fn visible(w: W, show: bool) {
 pub fn button(child: W, css: &str, action: &str) -> W {
     let btn = gtk::Button::new();
     btn.set_child(Some(&child.widget()));
-    if action.is_empty() {
-        btn.set_sensitive(false);
-        btn.set_tooltip_text(Some("Outside this read-only prototype"))
-    } else {
-        let name = action.to_owned();
-        btn.connect_clicked(move |_| crate::action(&name));
-    }
+    let name = action.to_owned();
+    btn.connect_clicked(move |_| crate::action(&name));
     keep(btn, css)
 }
 pub fn scroll(child: W, css: &str) -> W {
@@ -168,9 +163,14 @@ pub fn logo(n: i32) -> W {
     image(include_bytes!(concat!(env!("OUT_DIR"), "/logo.png")), n, n)
 }
 pub fn icon(name: &str, n: i32, color: &str) -> W {
+    keep(glyph(name, n, color), "")
+}
+pub fn glyph(name: &str, n: i32, color: &str) -> gtk::Widget {
     let path = crate::icon_path(name);
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{n}" height="{n}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"#
     );
-    image(svg.as_bytes(), n, n)
+    let widget = gtk::Image::from_paintable(Some(&texture(svg.as_bytes(), n, n)));
+    widget.set_pixel_size(n);
+    widget.upcast()
 }

@@ -1,0 +1,310 @@
+//! Validate host observations before exposing controls. The connector may
+//! narrow our fixed hardware catalog but can never add a new command.
+use super::{json, text, Value};
+
+pub(super) const PARTS: [(&str, &str); 4] = [
+    ("base", "Base"),
+    ("lift", "Lift"),
+    ("left", "Left arm"),
+    ("right", "Right arm"),
+];
+
+pub(super) fn current(s: &Value) -> bool {
+    s["protocol"] == 1 && !text(&s["epoch"]).is_empty()
+}
+
+pub(super) fn caps(s: &Value) -> &Value {
+    &s["sample"]["capabilities"]
+}
+pub(super) fn control(s: &Value) -> &Value {
+    &s["sample"]["control"]
+}
+pub(super) fn native(s: &Value) -> bool {
+    s["runtime"]["implementation"] == "native"
+}
+pub(super) fn running(s: &Value) -> bool {
+    s["maintenance"]["result"] == "running"
+}
+
+pub(super) fn drivers(s: &Value) -> bool {
+    let d = &control(s)["drivers"];
+    !(d.is_null() || d.as_object().is_some_and(|m| m.is_empty()))
+}
+
+fn observing(s: &Value) -> bool {
+    let c = control(s);
+    s["mode"] == "observe" && c["actions_enabled"] == false && c["owner"].is_null() && !drivers(s)
+}
+
+pub(super) fn actions(s: &Value) -> bool {
+    s["mode"] == "remote" && control(s)["actions_enabled"] == true
+}
+
+pub(super) fn parts(s: &Value) -> Option<Vec<&'static str>> {
+    let Some(p) = caps(s).get("connector") else {
+        return Some(PARTS.iter().map(|&(k, _)| k).collect());
+    };
+    if p.as_object()?.len() != 5 || p["version"] != 1 {
+        return None;
+    }
+    for id in ["device", "boot", "revision"] {
+        let id = p[id].as_str()?;
+        if !(1..=96).contains(&id.len())
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return None;
+        }
+    }
+    let mut list = Vec::new();
+    for key in p["parts"].as_array()? {
+        let &(known, _) = PARTS.iter().find(|(k, _)| *k == key)?;
+        if list.contains(&known) {
+            return None;
+        }
+        list.push(known);
+    }
+    Some(list)
+}
+
+pub(super) fn studio_state(s: &Value, key: &str) -> &'static str {
+    let c = control(s);
+    let cap = caps(s);
+    if s["sample"]["pid"].as_u64().unwrap_or_default() == 0
+        || !(s["mode"] == "observe" || s["mode"] == "remote")
+    {
+        return "Offline";
+    }
+    let owner = c["drivers"][key]
+        .as_str()
+        .unwrap_or_else(|| text(&c["owner"]));
+    match owner {
+        "kiosk" => return "Kiosk",
+        "cloud" => return "Cloud",
+        "" | "lan" => (),
+        _ => return "In use",
+    }
+    if c["actions_enabled"] != true
+        || (cap.get("connector").is_some()
+            && (cap["command_expiry"] != true
+                || cap["stop_motion"] != true
+                || c.get("studio_parts").is_some_and(|v| !contains(v, key))))
+    {
+        return "Observe only";
+    }
+    let ready = match key {
+        "base" => cap["base_ready"] == true,
+        "lift" => cap["lift_ready"] == true,
+        _ => cap["arms"][key]["ready"] == true && cap["joint_units"] == "normalized",
+    };
+    if !ready {
+        "Unavailable"
+    } else if owner == "lan" {
+        "Studio"
+    } else {
+        "Ready"
+    }
+}
+
+pub(super) fn can_start(s: &Value) -> bool {
+    current(s)
+        && s["stopping"] != true
+        && !running(s)
+        && parts(s).is_some()
+        && (observing(s) || (!native(s) && matches!(text(&s["mode"]), "idle" | "observe")))
+}
+
+pub(super) fn arm(s: &Value, selected: &[&str]) -> Option<Value> {
+    if !can_start(s) {
+        return None;
+    }
+    let mut request = json!({"op":"remote","epoch":s["epoch"],"confirmed":true});
+    if let Some(profile) = caps(s).get("connector") {
+        let allowed = parts(s)?;
+        if !selected.is_empty()
+            && (control(s)["studio_enabled"] == false
+                || selected.iter().any(|k| !allowed.contains(k)))
+        {
+            return None;
+        }
+        request["studioBoot"] = profile["boot"].clone();
+        request["studioParts"] = json!(selected);
+    }
+    Some(request)
+}
+
+pub(super) fn can_drive(s: &Value, epoch: &str, key: &str) -> bool {
+    if !current(s)
+        || !actions(s)
+        || s["epoch"] != epoch
+        || s["stopping"] == true
+        || running(s)
+        || drivers(s)
+        || !(control(s)["owner"].is_null() || control(s)["owner"] == "kiosk")
+    {
+        return false;
+    }
+    let (part, ready) = match key {
+        "q" | "e" => ("lift", "lift_ready"),
+        "w" | "a" | "s" | "d" | "wa" | "wd" | "sa" | "sd" | "z" | "x" => ("base", "base_ready"),
+        _ => return false,
+    };
+    caps(s)[ready] == true && parts(s).is_some_and(|list| list.contains(&part))
+}
+
+pub(super) fn chord(keys: &[&'static str]) -> &'static str {
+    match keys {
+        [key] => key,
+        ["w", "a"] | ["a", "w"] => "wa",
+        ["w", "d"] | ["d", "w"] => "wd",
+        ["s", "a"] | ["a", "s"] => "sa",
+        ["s", "d"] | ["d", "s"] => "sd",
+        _ => "",
+    }
+}
+
+pub(super) fn supported(s: &Value) -> bool {
+    current(s)
+        && s["maintenance_available"] == true
+        && (s["mode"] != "observe" || s["maintenance_handoff"] == true)
+}
+pub(super) fn available(s: &Value) -> bool {
+    s["mode"] == "idle" || observing(s)
+}
+pub(super) fn motion_allowed(s: &Value) -> bool {
+    !native(s) || s["untorque_available"] == true
+}
+
+fn contains(v: &Value, key: &str) -> bool {
+    v.as_array()
+        .is_some_and(|list| list.iter().any(|entry| entry == key))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Job {
+    Standard,
+    Full,
+    Qa,
+    Section(&'static str),
+}
+
+impl Job {
+    pub(super) fn moving(self) -> bool {
+        matches!(
+            self,
+            Self::Full | Self::Qa | Self::Section("calibration" | "arms" | "wheels" | "lift")
+        )
+    }
+
+    pub(super) fn allowed(self, s: &Value) -> bool {
+        supported(s)
+            && available(s)
+            && !running(s)
+            && s["stopping"] != true
+            && (motion_allowed(s) || (!self.moving() && self != Self::Standard))
+            && match self {
+                Self::Section(key) => {
+                    matches!(
+                        key,
+                        "calibration"
+                            | "arms"
+                            | "wheels"
+                            | "lift"
+                            | "imu"
+                            | "battery"
+                            | "audio"
+                            | "cameras"
+                            | "lidar"
+                    ) && contains(&s["qa_sections"], key)
+                }
+                _ => true,
+            }
+    }
+
+    pub(super) fn request(self, s: &Value, epoch: &str, confirmed: bool) -> Option<Value> {
+        if !self.allowed(s) || s["epoch"] != epoch || (self.moving() && !confirmed) {
+            return None;
+        }
+        let op = match self {
+            Self::Standard => "calibrate",
+            Self::Full => "full",
+            Self::Qa => "qa",
+            Self::Section(_) => "qaSection",
+        };
+        let reset = matches!(self, Self::Full | Self::Qa | Self::Section("calibration"));
+        let mut request = json!({"op":op,"epoch":epoch,"confirmed":true,
+            "motionReady":self.moving(),"poseReady":self.moving()||self==Self::Standard,
+            "resetAcknowledged":reset});
+        if let Self::Section(id) = self {
+            request["section"] = json!(id);
+        }
+        Some(request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn host() -> Value {
+        json!({"protocol":1,"epoch":"A","mode":"observe","runtime":{"implementation":"native"},
+            "sample":{"control":{"actions_enabled":false},"capabilities":{"base_ready":true,"lift_ready":true,
+            "connector":{"version":1,"device":"unit","boot":"B","revision":"r","parts":["base"]}}},
+            "maintenance_available":true,"maintenance_handoff":true,"untorque_available":true,
+            "qa_sections":["wheels","calibration","lidar"]})
+    }
+    #[test]
+    fn grants_are_explicit_and_profile_scoped() {
+        let mut s = host();
+        let r = arm(&s, &[]).unwrap();
+        assert_eq!(r["studioBoot"], "B");
+        assert_eq!(r["studioParts"], json!([]));
+        assert!(arm(&s, &["lift"]).is_none());
+        s["sample"]["control"]["studio_enabled"] = json!(false);
+        assert!(arm(&s, &["base"]).is_none());
+        s["sample"]["capabilities"]["connector"]["parts"] = json!(["base", "base"]);
+        assert!(!can_start(&s));
+        s["sample"]["capabilities"]["connector"] = Value::Null;
+        assert!(!can_start(&s));
+    }
+
+    #[test]
+    fn movement_needs_the_current_session_capabilities_and_no_other_driver() {
+        let mut s = host();
+        assert!(!can_drive(&s, "A", "w"));
+        s["mode"] = json!("remote");
+        s["sample"]["control"]["actions_enabled"] = json!(true);
+        assert!(can_drive(&s, "A", "w"));
+        assert!(!can_drive(&s, "A", "e"));
+        assert!(!can_drive(&s, "B", "w"));
+        s["sample"]["control"]["drivers"] = json!({"right":"cloud"});
+        assert!(!can_drive(&s, "A", "w"));
+        assert_eq!(chord(&["a", "w"]), "wa");
+        assert_eq!(chord(&["a", "d"]), "");
+        assert_eq!(chord(&["w", "a", "s"]), "");
+    }
+
+    #[test]
+    fn confirmations_cannot_cross_epochs_or_promote_sensor_tests() {
+        let mut s = host();
+        assert!(Job::Qa.request(&s, "A", false).is_none());
+        assert!(Job::Full.request(&s, "B", true).is_none());
+        let req = Job::Section("wheels").request(&s, "A", true).unwrap();
+        assert_eq!(req["motionReady"], true);
+        assert_eq!(req["resetAcknowledged"], false);
+        assert_eq!(
+            Job::Section("calibration").request(&s, "A", true).unwrap()["resetAcknowledged"],
+            true
+        );
+        s["untorque_available"] = json!(false);
+        assert!(!Job::Section("wheels").allowed(&s));
+        assert!(!Job::Standard.allowed(&s));
+        let req = Job::Section("lidar").request(&s, "A", false).unwrap();
+        assert_eq!(req["op"], "qaSection");
+        assert_eq!(req["motionReady"], false);
+        assert_eq!(req["poseReady"], false);
+        assert_eq!(req["resetAcknowledged"], false);
+        s["qa_sections"] = Value::Null;
+        assert!(!Job::Section("lidar").allowed(&s));
+    }
+}

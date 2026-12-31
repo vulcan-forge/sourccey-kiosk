@@ -1,28 +1,60 @@
-# Sourccey GTK4 touchscreen prototype
+# Sourccey GTK4 kiosk
 
-A separate Rust executable for the Pi 5, developed against kiosk b4788af.
-It is outside the Tauri build and updater. No change to the installed kiosk,
-session, systemd units or robot host is required. The design target is 1024 × 600.
+The native Linux frontend lives alongside the Tauri/Next.js app. Both use the
+same station transport, display power controls, update services, telemetry
+reader and UI lease. The GTK executable embeds the brand, icon paths and
+calibration illustrations at build time. It reads the kiosk version from
+the root package.json. It has no browser, JavaScript server or LeRobot dependency.
 
-## What works
+The existing service, installer and signed release packages still launch
+Tauri. This branch does not switch the robot's default UI. The update screen
+manages the installed kiosk and runtime. It does not distribute the separate
+GTK executable. The GTK display timeout is independent of browser storage
+and lives in `$XDG_CONFIG_HOME/sourccey-kiosk/idle-seconds` (default
+`~/.config/sourccey-kiosk/idle-seconds`).
 
-- Home, Device, Battery and Network, with an expandable 22-item hardware list.
-  Escape dismisses a panel or exits the window. The refresh button requests
-  another inventory sample. The native build embeds the production logo and
-  SVG paths at compile time.
-- The Rust device reader and passive inventory come from the kiosk source.
-  One worker samples device usage every five seconds on Home and every two
-  seconds in Device, off the GTK thread. CPU sampling spans 250 ms. Status
-  refreshes approximately once a second. A missing sensor has no invented value.
-- The only host socket requests are fixed `status` and `audioStatus` reads.
-  There is no control lease, device initialization, pairing, network mutation,
-  update, or service restart. Battery percentage requires a fresh plausible
-  gauge sample. A charge conflict suppresses the charging indication.
+## Modes
 
-Robot, Settings and Pair robot are inactive layout placeholders. Network
-shows a local interface address. A Wi-Fi editor, QA previews, pairing, update
-readiness, display sleep and robot controls remain in the existing kiosk.
-The footer distinguishes the prototype from an installed release.
+- Default preview reads passive telemetry and calibration status. It rejects
+  writes, network scans, private settings, pairing and chat traffic. Some
+  screens will display a read-only error until the kiosk owns the UI.
+- `--offline` skips all service reads. `--bench` and `--render` enable a
+  stdin-driven preview harness. None can be combined with `--kiosk`.
+- `--kiosk` is the explicit full-screen control mode. Use only in a
+  supervised session on a compatible installed robot with the other UI
+  stopped. It requires a private XDG runtime directory and the same
+  exclusive UI lease used by Tauri. The host retains hardware ownership.
+  Normal exit restores brightness. The standalone `--restore-screen`
+  helper can be used for crash recovery by a session supervisor.
+- `--compact` targets 800 × 480. The default is 1024 × 600. Select a route
+  at startup with `--page NAME`. Ctrl+M opens Chat without changing the
+  production sidebar layout.
+
+## Screens and checks
+
+| Routes | Behaviors |
+| --- | --- |
+| home | Live Device, Battery and Network header, hardware details, pairing, security and update notices |
+| robot, calibrate | Start/stop, scoped Studio grants, connector capabilities, local drive, logs, guided and expert calibration |
+| settings, power, network, audio | SSH password, pairing, screen timeout, Wi-Fi, Ethernet, saved profiles, hotspot, audio direction, levels and tests |
+| qa, qa-cameras, qa-lidar | Pose guidance, supervised sequence and individual checks, camera and LiDAR previews |
+| system, setup, developer, developer-maintenance, logs | Update and repair jobs, runtime versions, environment, observation mode, untorque and log management |
+| chat | Discovery, pairing, local commands, paired agent and a read-only inspector with explicit navigation links |
+
+The host validates epochs, scoped sessions and commands. A modal, navigation,
+focus loss or display sleep interrupts held controls. Chat panels cannot
+dispatch a motion command. Preserve these boundaries when adding pages.
+
+The automated native tests include an opt-in GTK interaction test with
+in-process fixtures. It walks the actual navigation, dialogs, keyboard,
+password editing, simulated start, drive interruption and disarm, the chat
+inspector and sleep guard. Perform a supervised
+hardware acceptance pass before changing the default service. Check physical
+touch, display wake, manual stop and reconnect behavior, every consent step,
+calibration, camera and LiDAR streams, audio, network recovery, paired agent
+traffic and signed update/restart on a test installation. The offline renders
+compare layout and missing-data states. They cannot establish exact visual
+or behavioral parity on their own.
 
 ## Build on Linux
 
@@ -39,13 +71,52 @@ cargo test --locked
 cargo clippy --release --locked -- -D warnings
 ```
 
-For an interactive preview use a separate development desktop session.
-The executable does not acquire the production UI lease and must never
-replace the deployed systemd unit. Use `--offline` to skip all telemetry.
+Run the interaction test on a private X server. Export the offline pages
+in a scratch directory to keep screenshots separate from live telemetry.
 
 ```sh
-GSK_RENDERER=cairo GDK_DISABLE=gl,vulkan ./target/release/sourccey-gtk4
+export GDK_BACKEND=x11 GSK_RENDERER=cairo GDK_DISABLE=gl,vulkan
+export GTK_THEME=Adwaita GTK_A11Y=none
+xvfb-run -a cargo test --locked -- --ignored --test-threads=1
+root="$PWD"
+mkdir -p target/screens
+cd target/screens
+xvfb-run -a python3 "$root/screens.py" "$root/target/release/sourccey-gtk4"
+xvfb-run -a python3 "$root/screens.py" "$root/target/release/sourccey-gtk4" --compact
+cd "$root"
 ```
+
+Launch a preview on a development desktop using the same renderer variables.
+
+```sh
+./target/release/sourccey-gtk4 --page settings
+```
+
+## Pi 5 measurements after the migration
+
+One pass on the same 4 GB Pi 5, with the installed service left running.
+The baseline and the two steady GTK views were sampled for ten seconds each.
+
+| UI and state | Mean PSS | Highest sample | CPU, % of one core |
+| --- | ---: | ---: | ---: |
+| Installed Tauri service, passive | 250.98 MiB | 251.10 MiB | 0.40% |
+| GTK4 Home | 28.09 MiB | 28.12 MiB | 0.10% |
+| GTK4 Device | 30.43 MiB | 30.47 MiB | 0.30% |
+| GTK4 30 dashboard actions | 31.87 MiB | 33.32 MiB | 2.75% |
+| GTK4 after navigation | 33.32 MiB | 33.32 MiB | 0.17% |
+
+These readings cover the enlarged GTK app in observer mode using Cairo on
+Xvfb. The installed Tauri service used its normal display and its open page
+was not controlled. Neither measurement includes the robot host or display
+server. A 1 GB board running real control and camera workloads still needs
+a separate test.
+
+A separate offline test visited Robot, Calibration, General, Battery Data,
+Audio, Network, QA, both sensor shortcuts, System, Setup, Logs, Developer,
+Chat and Home five times in the same process. End-of-cycle PSS was 35.59,
+40.98, 41.03, 41.06 and 41.07 MiB. This short run omits live device work.
+
+## Earlier dashboard-only prototype
 
 The quick ARM64 renderer trial used GTK 4.18.6, X11, a private Xvfb display
 at 96 DPI and the Adwaita theme. Six-second Home means were 135.36 MiB with
@@ -54,7 +125,7 @@ Cairo plus GL and Vulkan disabled. Xvfb has no direct GPU acceleration.
 These numbers describe this virtual display only. Retest with the physical
 display before selecting a deployment renderer.
 
-## Pi 5 results
+### Original Pi 5 results
 
 On a 4 GB Pi 5 running the existing kiosk, the native ARM64 release binary
 was 674,024 bytes, excluding system GTK libraries. Two fresh trials using
@@ -75,8 +146,8 @@ last batch. Long-term memory growth still needs a longer test.
 These are process measurements from the prototype and a reference service.
 An isolated Xvfb run does not exercise the physical Pi GPU or touchscreen.
 The installed service ran on its normal display and was sampled before
-launching the prototype. Its open screen was not controlled. The prototype
-does not yet include the rest of the production workload, so the difference
+launching the prototype. Its open screen was not controlled. That dashboard
+build included a subset of the production workload, so the difference
 is not a forecast of RAM available on a 1 GB board.
 
 ## Reproduce measurements

@@ -66,7 +66,7 @@ fn status(action: &str, symbol: W, title: W, subtitle: W) -> W {
 fn header() -> W {
     let bar = row(8, "home-bar");
     size(bar, -1, 64);
-    add(bar, logo(40));
+    add(bar, button(logo(40), "wordmark", "home"));
     let brand = label("", "home-brand");
     // Pango text spans preserve the wordmark's warm gradient without a web view.
     let colors = [
@@ -81,7 +81,9 @@ fn header() -> W {
     xalign(brand, 0.);
     expand(brand, true, false);
     margin(brand, 0, 0, 4, 0);
-    add(bar, brand);
+    let word = button(brand, "wordmark", "home");
+    expand(word, true, false);
+    add(bar, word);
 
     let device_title = row(0, "");
     add(device_title, label("Device", "home-status-title"));
@@ -92,7 +94,7 @@ fn header() -> W {
         device_title,
         reading("home-usage", "CPU — · RAM —", "home-status-detail"),
     );
-    let level = reading("home-battery", "Unavailable", "home-status-detail");
+    let level = reading("home-battery", "Loading…", "home-status-detail");
     register(level, "home-battery-level");
     let pack = status(
         "battery",
@@ -150,7 +152,8 @@ fn sidebar() -> W {
         } else {
             "home-link"
         };
-        let link = button(line, class, "");
+        let link = button(line, class, key);
+        register(link, &format!("nav-{key}"));
         size(link, -1, 56);
         add(nav, link);
     }
@@ -170,10 +173,19 @@ fn heading() -> W {
     add(intro, title);
     add(intro, subtitle);
     add(heading, intro);
-    let pair = button(label("Pair robot", "home-pair-title"), "home-pair", "");
+    let pair = button(label("Pair robot", "home-pair-title"), "home-pair", "pair");
     size(pair, 97, 45);
     align(pair, 2, 3);
     margin(pair, 0, 6, 0, 0);
+    let update = button(
+        label("Update available", "home-pair-title"),
+        "home-pair",
+        "setup",
+    );
+    register(update, "home-update");
+    visible(update, false);
+    align(update, 2, 3);
+    add(heading, update);
     add(heading, pair);
     heading
 }
@@ -201,11 +213,7 @@ fn tiles() -> W {
     let cards = row(12, "");
     homogeneous(cards);
     margin(cards, 16, 0, 12, 0);
-    let level = reading(
-        "home-battery",
-        "Unavailable",
-        "home-value home-battery-value",
-    );
+    let level = reading("home-battery", "Loading…", "home-value home-battery-value");
     register(level, "home-tile-battery-level");
     add(
         cards,
@@ -280,13 +288,20 @@ fn hardware_grid() -> W {
             let dot = label("●", "home-dot");
             register(dot, &format!("hw-{key}"));
             add(entry, dot);
-            add(line, entry);
+            add(line, button(entry, "wordmark", &format!("hw-{key}")));
         }
         for _ in group.len()..3 {
             add(line, col(0, ""));
         }
         add(grid, line);
     }
+    add(
+        grid,
+        label(
+            "Tap a device for details. Yellow means connected but off.",
+            "home-count",
+        ),
+    );
     register(grid, "hardware-grid");
     visible(grid, false);
     grid
@@ -302,7 +317,7 @@ fn hardware() -> W {
     let title = label("Hardware connections", "home-hardware-title");
     margin(title, 0, 13, 0, 8);
     add(summary, title);
-    let connected = reading("home-connections", "Status unavailable", "home-count");
+    let connected = reading("home-connections", "0/22 connected", "home-count");
     expand(connected, true, false);
     ellipsize(connected);
     add(summary, connected);
@@ -326,22 +341,34 @@ pub fn build() -> W {
     add(root, header());
     let body = row(0, "");
     expand(body, true, true);
-    add(body, sidebar());
+    register(body, "body");
+    let nav = sidebar();
+    register(nav, "main-nav");
+    add(body, nav);
     let page = col(20, "home-page");
     let panel = col(0, "home-panel");
     add(panel, heading());
     add(panel, tiles());
     add(panel, hardware());
     add(page, panel);
-    let version = label(
-        concat!("GTK4 · v", env!("CARGO_PKG_VERSION")),
-        "home-version",
+    let warning = button(
+        label(
+            "Secure your robot     Still using the default SSH password? Change it here.     →",
+            "home-pair-title",
+        ),
+        "password-warning",
+        "settings",
     );
+    register(warning, "password-warning");
+    visible(warning, false);
+    add(page, warning);
+    let version = label(concat!("v", env!("KIOSK_VERSION")), "home-version");
     expand(version, true, true);
     align(version, 2, 2);
     add(page, version);
     let viewport = scroll(page, "");
     expand(viewport, true, true);
+    register(viewport, "home-viewport");
     add(body, viewport);
     add(root, body);
     root

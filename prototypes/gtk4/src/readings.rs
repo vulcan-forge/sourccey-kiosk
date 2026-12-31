@@ -50,15 +50,15 @@ pub fn watch(rx: Receiver<bool>, tx: SyncSender<Snapshot>) {
     let mut sound = next;
     loop {
         let start = Instant::now();
-        if start >= network {
+        if !crate::idle::sleeping() && start >= network {
             info = system::snapshot();
             network = start + Duration::from_secs(10);
         }
-        if start >= sound {
+        if !crate::idle::sleeping() && start >= sound {
             audio = status(true).unwrap_or_default();
             sound = start + Duration::from_secs(2);
         }
-        let device = if start >= next {
+        let device = if !crate::idle::sleeping() && start >= next {
             next = start + Duration::from_secs(if fast { 2 } else { 5 });
             Some(system::device::snapshot())
         } else {
@@ -181,7 +181,8 @@ fn valid_pack(b: &Value) -> bool {
     b["healthy"] != false
         && b["enabled"] != false
         && (b["error"].is_null() || b["error"] == false || b["error"] == "")
-        && b["age_s"].as_f64().is_some_and(|n| (0.0..15.).contains(&n))
+        && (b.get("age_s").is_none()
+            || b["age_s"].as_f64().is_some_and(|n| (0.0..15.).contains(&n)))
         && b["voltage"]
             .as_f64()
             .is_some_and(|n| (6.0..=18.).contains(&n))
@@ -203,7 +204,45 @@ fn battery(b: &Value) {
     let current = b["current_a"].as_f64().filter(|_| valid);
     let conflict = b["charge_conflict"] == true;
     let charging = current.is_some_and(|v| v > 0.) && !conflict;
-    let level = value.map(|v| format!("{v}%")).unwrap_or_else(|| NA.into());
+    let left = b["remaining_capacity_ah"].as_f64();
+    let full = b["max_capacity_ah"].as_f64();
+    let approximate = valid
+        && (full.is_some_and(|v| v <= 0. || v > 12.)
+            || left.is_some_and(|v| v < 0. || v > full.unwrap_or(12.)));
+    let prefix = if approximate { "≈" } else { "" };
+    let level = value
+        .map(|v| format!("{prefix}{v}%"))
+        .unwrap_or_else(|| NA.into());
+    let estimate = left
+        .zip(full)
+        .filter(|_| valid && !approximate)
+        .map(|(l, f)| format!("{l:.2} / {f:.2} Ah"));
+    let err = b["max_error"]
+        .as_f64()
+        .filter(|m| (0.0..=100.).contains(m))
+        .map(|n| format!("{n}%"));
+    let chem = b["chem_id"].as_u64().filter(|n| *n <= 65535).map(|id| {
+        format!(
+            "0x{id:04x}{}",
+            if id == 0x4203 {
+                ""
+            } else {
+                " · 4S default is 0x4203"
+            }
+        )
+    });
+    visible(get("gauge").unwrap(), err.is_some() || chem.is_some());
+    if !valid {
+        visible(get("diagnostics").unwrap(), true)
+    }
+    for (id, data) in [
+        ("estimate", estimate),
+        ("max-error", err),
+        ("chem-id", chem),
+    ] {
+        visible(get(id).unwrap(), data.is_some());
+        update(id, data.as_deref().unwrap_or(""));
+    }
     let state = match current {
         _ if conflict => "Check gauge",
         Some(_) if charging => "Charging",
@@ -214,7 +253,9 @@ fn battery(b: &Value) {
     update("battery_status", state);
     visible(get("voltage").unwrap(), valid);
     visible(get("current").unwrap(), current.is_some());
-    let note = if !valid {
+    let note = if !valid && b.is_object() {
+        "Gauge readings are unreliable. Check the pack voltage and gauge setup."
+    } else if !valid {
         "Waiting for fresh battery readings."
     } else if conflict {
         "Gauge readings conflict. Charging status is unknown."
@@ -256,8 +297,8 @@ fn battery(b: &Value) {
         Some(76..) => "#34d399",
         _ => "#f3ecdf",
     };
-    thread_local! {static PREV:std::cell::Cell<Option<(Option<u8>,bool)>>=const{std::cell::Cell::new(None)};}
-    let key = Some((value, charging));
+    thread_local! {static PREV:std::cell::Cell<Option<(Option<u8>,bool,bool)>>=const{std::cell::Cell::new(None)};}
+    let key = Some((value, charging, approximate));
     if PREV.with(|p| p.replace(key)) == key {
         return;
     }
@@ -282,10 +323,57 @@ fn battery(b: &Value) {
         change_image(get(id).unwrap(), svg.as_bytes(), w, h)
     }
 }
-fn connections(s: &Value, info: &Value, audio: &Value) {
+thread_local! {
+    static DETAILS:std::cell::RefCell<std::collections::HashMap<String,String>>=std::cell::RefCell::default();
+    static SELECTED:std::cell::RefCell<Option<(String,gtk::glib::WeakRef<gtk::Label>)>>=const{std::cell::RefCell::new(None)};
+}
+pub fn details(id: &str) {
+    use gtk::prelude::*;
+    if id == "battery" {
+        crate::navigate("battery");
+        return;
+    }
+    let Some((_, title, _)) = home::HARDWARE.iter().find(|(key, _, _)| *key == id) else {
+        return;
+    };
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    let text = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.)
+        .max_width_chars(50)
+        .build();
+    DETAILS.with_borrow(|map| text.set_text(map.get(id).map_or("Not checked", String::as_str)));
+    SELECTED.with_borrow_mut(|s| *s = Some((id.to_owned(), text.downgrade())));
+    panel.append(&text);
+    if matches!(id, "speaker" | "microphone") {
+        let btn = gtk::Button::with_label("Open Audio settings  →");
+        btn.add_css_class("primary");
+        btn.connect_clicked(|_| crate::navigate("audio"));
+        panel.append(&btn);
+    }
+    crate::modal(title, 520, panel.upcast());
+}
+
+fn connections(s: &Value, info: &Value, audio: &Value, idle: bool) {
     let mut connected = 0;
     let mut known = 0;
-    for (name, _, _) in home::HARDWARE {
+    for (name, _, icon) in home::HARDWARE {
+        let alias = match name {
+            "front_left" => "cameraFrontLeft",
+            "front_right" => "cameraFrontRight",
+            "front_bottom" => "cameraFrontBottom",
+            "wrist_left" => "cameraWristLeft",
+            "wrist_right" => "cameraWristRight",
+            _ => "",
+        };
+        let usb = info["devices"][alias].as_bool();
+        let reporting = s["cameras"][name].as_bool();
+        let off = idle && usb == Some(true) && reporting.is_none();
+        let disabled = match name {
+            "speaker" => audio["playback_enabled"] == false,
+            "microphone" => audio["microphone_enabled"] == false,
+            _ => off,
+        };
         let motor = &s["motors"][name];
         let state = match name {
             "battery" => s["battery"].is_object().then(|| valid_pack(&s["battery"])),
@@ -304,7 +392,10 @@ fn connections(s: &Value, info: &Value, audio: &Value) {
                     .as_f64()
                     .is_some_and(|n| (0.0..10.).contains(&n))
             }),
-            _ => s["cameras"][name].as_bool(),
+            _ if icon == "camera" => {
+                reporting.or_else(|| if off { Some(true) } else { usb.filter(|b| !*b) })
+            }
+            _ => None,
         };
         if state.is_some() {
             known += 1;
@@ -312,8 +403,84 @@ fn connections(s: &Value, info: &Value, audio: &Value) {
         if state == Some(true) {
             connected += 1
         }
+        let label = match state {
+            Some(true) if disabled => "Off",
+            Some(true) => "Connected",
+            Some(false) if usb == Some(true) || name == "imu" => "No data",
+            Some(false) => "Not connected",
+            None => "Not checked",
+        };
+        let mut detail = format!("Connection    {label}");
+        if icon == "camera" {
+            let detection = match usb {
+                Some(true) => "Detected",
+                Some(false) => "Not detected",
+                None => "Not checked",
+            };
+            let feed = match reporting {
+                Some(true) => "Receiving frames",
+                Some(false) => "No frames",
+                None if off => "Off",
+                None => "Not checked",
+            };
+            detail.push_str(&format!(
+                "\n\nUSB device    {detection}\n\nCamera feed    {feed}"
+            ));
+            if usb == Some(false) {
+                detail.push_str(
+                    "\n\nCheck the cable and assigned USB port, then refresh Hardware connections.",
+                )
+            }
+        }
+        if matches!(name, "speaker" | "microphone") {
+            let mic = name == "microphone";
+            let switch = if mic { "Microphone" } else { "Playback" };
+            let enabled = match audio[if mic {
+                "microphone_enabled"
+            } else {
+                "playback_enabled"
+            }]
+            .as_bool()
+            {
+                Some(true) => "On",
+                Some(false) => "Off",
+                None => "Unknown",
+            };
+            let activity = match audio[if mic { "capturing" } else { "playing" }].as_bool() {
+                Some(true) if mic => "Recording",
+                Some(true) => "Playing",
+                Some(false) => "Idle",
+                None => "Unknown",
+            };
+            detail.push_str(&format!(
+                "\n\n{switch} switch    {enabled}\n\nActivity    {activity}"
+            ));
+            if !mic && audio["volume_supported"] == true && audio["volume_percent"].is_number() {
+                detail.push_str(&format!("\n\nVolume    {}%", audio["volume_percent"]))
+            }
+            if let Some(problem) = audio[format!("{name}_error")].as_str() {
+                detail.push_str(&format!("\n\n{problem}"))
+            }
+        } else if idle && (off || state.is_none()) {
+            detail.push_str("\n\nObservations are off. Open Developer Settings → Robot maintenance and select “Start observations only”.")
+        } else if state == Some(false) {
+            detail.push_str("\n\nCheck the device connection, then refresh Hardware connections.")
+        }
+        SELECTED.with_borrow(|selection| {
+            if let Some((key, weak)) = selection {
+                if key == name {
+                    if let Some(l) = weak.upgrade() {
+                        if l.text() != detail {
+                            l.set_text(&detail)
+                        }
+                    }
+                }
+            }
+        });
+        DETAILS.with_borrow_mut(|map| map.insert(name.into(), detail));
         if let Some(dot) = get(&format!("hw-{name}")) {
             let color = match state {
+                Some(true) if disabled => "#facc15",
                 Some(true) => "#6ee7b7",
                 Some(false) => "#f87171",
                 None => "#748093",
@@ -337,7 +504,27 @@ pub fn apply(v: Snapshot) {
     }
     let sample = &v.state["sample"];
     battery(&sample["battery"]);
-    connections(sample, &v.info, &v.audio);
+    if crate::idle::sleeping() {
+        return;
+    }
+    connections(
+        sample,
+        &v.info,
+        &v.audio,
+        v.state["mode"] == "idle" && v.state["stopping"] != true,
+    );
+    visible(
+        get("password-warning").unwrap(),
+        v.info["passwordChanged"] == false,
+    );
+    if crate::bridge::enabled()
+        && crate::shell::route() == "home"
+        && !crate::shell::blocked()
+        && crate::connect::prompt(&v.state)
+    {
+        crate::navigate("pair")
+    }
+    toast(&v.state);
     let address = v.info["ip"]
         .as_str()
         .and_then(|s| s.split_whitespace().next());
@@ -352,6 +539,40 @@ pub fn apply(v: Snapshot) {
     update("ip", address.unwrap_or(NA));
     update("home-network", address.unwrap_or(NA));
 }
+fn toast(state: &Value) {
+    use gtk::prelude::*;
+    thread_local! {static PREVIOUS:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};}
+    if state["stopping"] == true {
+        return;
+    }
+    let enabled = match (
+        state["mode"].as_str(),
+        state["sample"]["control"]["actions_enabled"].as_bool(),
+    ) {
+        (Some("idle"), _) | (Some("observe"), Some(false)) => false,
+        (Some("remote"), Some(true)) => true,
+        _ => return,
+    };
+    if PREVIOUS
+        .with(|prev| prev.replace(Some(enabled)))
+        .is_some_and(|old| old != enabled)
+    {
+        let notice = gtk::Label::new(Some(if enabled {
+            "Robot started"
+        } else {
+            "Robot stopped"
+        }));
+        notice.set_valign(gtk::Align::End);
+        notice.set_halign(gtk::Align::Center);
+        notice.add_css_class("update-badge");
+        notice.set_can_target(false);
+        crate::shell::root().add_overlay(&notice);
+        gtk::glib::timeout_add_local_once(Duration::from_millis(3400), move || {
+            crate::shell::root().remove_overlay(&notice)
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

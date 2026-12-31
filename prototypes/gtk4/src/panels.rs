@@ -1,4 +1,4 @@
-//! Read-only counterparts of the three Home status dialogs. All values are
+//! Read-only counterparts of the Device and Battery dialogs. All values are
 //! supplied by the same sampler as the navbar; dialogs never poll hardware.
 use crate::ui::*;
 
@@ -12,7 +12,7 @@ pub fn build(panel: &str) -> W {
     let (title, body, width) = match panel {
         "device" => ("Device performance", device(), 520),
         "battery" => ("Battery Information", battery(), 520),
-        "network" => ("Network Settings", network(), 640),
+
         _ => unreachable!("unknown status dialog"),
     };
     let dialog = col(0, "status-dialog");
@@ -167,33 +167,35 @@ fn battery() -> W {
             "charge-line",
         ),
     );
+    let diagnostics = col(0, "");
+    register(diagnostics, "diagnostics");
+    visible(diagnostics, false);
+    for (title, key) in [
+        ("Estimated charge", "estimate"),
+        ("Gauge MaxError", "max-error"),
+        ("Chemistry ID", "chem-id"),
+    ] {
+        let line = pair(title, reading(key, "charge-reading"), "charge-line");
+        register(line, key);
+        visible(line, false);
+        add(
+            if key == "estimate" {
+                values
+            } else {
+                diagnostics
+            },
+            line,
+        );
+    }
     add(content, values);
-    content
-}
-
-fn network() -> W {
-    let content = col(8, "status-body");
-    let connection = row(12, "connection-card");
-    add(connection, icon("network", 20, TEXT));
-    let summary = col(0, "");
-    let name = reading("network", "connection-name");
-    xalign(name, 0.0);
-    ellipsize(name);
-    let address = reading("ip", "status-caption");
-    xalign(address, 0.0);
-    ellipsize(address);
-    add(summary, name);
-    add(summary, address);
-    expand(summary, true, false);
-    add(connection, summary);
-    add(connection, icon("lock", 20, MUTED));
-    add(connection, label("Read only", "status-caption"));
-    add(content, connection);
-    let note = label(
-        "Use the installed kiosk to change network settings.",
-        "connection-note",
+    let gauge = button(
+        label("Gauge details   ⌄", "status-caption"),
+        "status-close",
+        "gauge",
     );
-    xalign(note, 0.0);
-    add(content, note);
+    add(content, gauge);
+    register(gauge, "gauge");
+    visible(gauge, false);
+    add(content, diagnostics);
     content
 }
