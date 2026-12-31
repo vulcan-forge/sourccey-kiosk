@@ -19,7 +19,6 @@ jobs:
       actions: read
     outputs:
       prepared: ${{ steps.lookup.outputs.run }}
-      suffix: ${{ steps.lookup.outputs.suffix }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -50,6 +49,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release/prebuilt.py
+      - name: Sign the exact prepared pair
+        if: steps.lookup.outputs.run != ''
+        uses: ./.github/actions/sign
+        with:
+          run: ${{ steps.lookup.outputs.run }}
+          suffix: ${{ steps.lookup.outputs.suffix }}
+          private-key: ${{ secrets.KIOSK_UPDATE_PRIVATE_KEY }}
+          public-key: ${{ vars.KIOSK_UPDATE_PUBLIC_KEY }}
 
   build:
     needs: validate
@@ -80,11 +87,7 @@ jobs:
           retention-days: 1
 
   arm64:
-    needs: [validate, build]
-    if: >-
-      !cancelled() && needs.validate.result == 'success' &&
-      (needs.build.result == 'success' ||
-       (needs.build.result == 'skipped' && needs.validate.outputs.prepared != ''))
+    needs: build
     permissions:
       contents: read
       actions: read
@@ -99,61 +102,52 @@ jobs:
         run: |
           python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
           python3 scripts/release/release.py validate "$RELEASE_TAG"
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/sign
         with:
-          name: kiosk-arm64${{ needs.validate.outputs.suffix }}
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.validate.outputs.prepared || github.run_id }}
-          path: kiosk/target/release
-      - uses: actions/download-artifact@v4
-        with:
-          name: robot-arm64${{ needs.validate.outputs.suffix }}
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.validate.outputs.prepared || github.run_id }}
-          path: robot/target/release
-      - name: Assemble and verify ARM64 Debian package
-        run: |
-          chmod 755 kiosk/target/release/sourccey-gtk4 robot/target/release/sourccey-host
-          python3 scripts/release/native_package.py
-      - name: Sign the release bundle
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          SIGNING_PRIVATE_KEY: ${{ secrets.KIOSK_UPDATE_PRIVATE_KEY }}
-          SIGNING_PUBLIC_KEY: ${{ vars.KIOSK_UPDATE_PUBLIC_KEY }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$SIGNING_PRIVATE_KEY" || { echo 'Configure KIOSK_UPDATE_PRIVATE_KEY before tagging a release.'; exit 1; }
-          test -n "$SIGNING_PUBLIC_KEY" || { echo 'Configure KIOSK_UPDATE_PUBLIC_KEY before tagging a release.'; exit 1; }
-          signing_dir="$(mktemp -d)"
-          trap 'rm -rf "$signing_dir"' EXIT
-          umask 077
-          printf '%s\n' "$SIGNING_PRIVATE_KEY" > "$signing_dir/private.pem"
-          printf '%s\n' "$SIGNING_PUBLIC_KEY" > "$signing_dir/public.pem"
-          packages=(dist/deb/*_arm64.deb)
-          test "${#packages[@]}" -eq 1 && test -f "${packages[0]}"
-          python3 scripts/release/release.py bundle --tag "$RELEASE_TAG" --package "${packages[0]}" --output dist/release --private-key "$signing_dir/private.pem" --public-key "$signing_dir/public.pem" --source-commit "$GITHUB_SHA"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: signed-arm64-release
-          path: dist/release/
-          if-no-files-found: error
-          retention-days: 14
+          run: ${{ github.run_id }}
+          private-key: ${{ secrets.KIOSK_UPDATE_PRIVATE_KEY }}
+          public-key: ${{ vars.KIOSK_UPDATE_PUBLIC_KEY }}
 
   publish:
     concurrency:
       group: sourccey-kiosk-storage-publish
       cancel-in-progress: false
       queue: max
-    needs: arm64
-    if: "!cancelled() && needs.arm64.result == 'success'"
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Require a main-branch source commit
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.4"
+          enable-cache: false
+      - name: Wait for this run's signed bundle on the isolated signer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          # Both runners start together. The signer's final step uploads only
+          # after signature and package verification. A retry reuses that bundle.
+          for attempt in {1..120}; do
+            count=$(gh api "$run/artifacts?name=signed-arm64-release" --jq '.artifacts | map(select(.name == "signed-arm64-release" and .expired == false)) | length')
+            if [[ $count == 1 ]]; then exit 0; fi
+            if (( attempt % 5 == 0 )); then
+              failed=$(gh api "$run/jobs" --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")] | length')
+              if (( failed )); then echo "Upstream release job failed"; exit 1; fi
+            fi
+            if (( attempt < 15 )); then sleep 1; else sleep 8; fi
+          done
+          echo "Timed out waiting for signed release"
+          exit 1
       - uses: actions/download-artifact@v4
         with:
           name: signed-arm64-release
@@ -175,24 +169,31 @@ jobs:
           assert manifest["source"]["commit"] == os.environ["GITHUB_SHA"], "Artifact source differs from tag"
           assert manifest["source"]["runtime"] == json.loads(Path("deploy/robot/runtime.json").read_text()), "Runtime pins differ"
           PY
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: "0.8.4"
-          enable-cache: false
-      - name: Stage and verify the immutable DigitalOcean version folder
+      - name: Verify Spaces and the GitHub draft in parallel
         env:
           SPACES_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
           SPACES_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
-          uv run scripts/release/publish-spaces.py --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG" --result-json "$RUNNER_TEMP/kiosk-publish.json"
-      - name: Publish or verify the identical GitHub mirror
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python3 scripts/release/publish-github.py --bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG"
+          args=(--bundle release --public-key "$RUNNER_TEMP/kiosk-update-public.pem" --tag "$RELEASE_TAG")
+          env -u GH_TOKEN uv run scripts/release/publish-spaces.py "${args[@]}" --result-json "$RUNNER_TEMP/kiosk-publish.json" &
+          spaces=$!
+          unset SPACES_ACCESS_KEY_ID SPACES_SECRET_ACCESS_KEY
+          python3 scripts/release/publish-github.py "${args[@]}" --stage-only > "$RUNNER_TEMP/github-stage.json" &
+          mirror=$!
+          status=0
+          wait "$spaces" || status=1
+          wait "$mirror" || status=1
+          if (( status )); then exit 1; fi
+          case "$(jq -er .state "$RUNNER_TEMP/github-stage.json")" in
+            draft_verified) gh release edit "$RELEASE_TAG" --draft=false --latest=false ;;
+            existing_verified) echo "Existing release verified" ;;
+            *) exit 1 ;;
+          esac
       - name: Promote verified stable discovery last
         if: "!contains(github.ref_name, '-')"
         env:
@@ -216,6 +217,7 @@ jobs:
               stream.write(f"### {result['tag']}\n\nDigitalOcean: {result['release_url']}\n\nStable discovery: {result['latest_status']}\n")
           PY
       - name: Align the GitHub latest label with DigitalOcean
+        if: "!contains(github.ref_name, '-')"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

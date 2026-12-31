@@ -360,6 +360,20 @@ class Publication(ReleaseFixture):
             any("upload" in call or "edit" in call for call in client.calls)
         )
 
+    def test_concurrent_staging_verifies_but_never_opens_the_draft(self):
+        folder, client = self.public_bundle("0.2.0-rc.1"), GitHub()
+        result = github.mirror(folder, self.key, "v0.2.0-rc.1", runner=client, stage_only=True)
+        self.assertEqual(result["state"], "draft_verified")
+        self.assertTrue(client.draft)
+        self.assertTrue(client.prerelease)
+        self.assertTrue(any("download" in call for call in client.calls))
+        self.assertFalse(any("edit" in call for call in client.calls))
+        client.draft = False
+        client.calls.clear()
+        result = github.mirror(folder, self.key, "v0.2.0-rc.1", runner=client, stage_only=True)
+        self.assertEqual(result["state"], "existing_verified")
+        self.assertFalse(any("upload" in call or "edit" in call for call in client.calls))
+
     def test_published_github_asset_conflicts_cannot_be_overwritten(self):
         folder, client = self.public_bundle(), GitHub()
         github.mirror(folder, self.key, "v0.1.1", runner=client)

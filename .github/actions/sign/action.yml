@@ -1,0 +1,58 @@
+name: Sign native release
+description: Package and sign one tested ARM64 pair in a clean job
+inputs:
+  run:
+    description: Source workflow run
+    required: true
+  suffix:
+    description: Candidate artifact suffix
+    default: ''
+  private-key:
+    description: Release signing key
+    required: true
+  public-key:
+    description: Trusted verification key
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: '{kiosk,robot}-arm64${{ inputs.suffix }}'
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.run }}
+        merge-multiple: true
+        path: native
+    - name: Assemble and verify ARM64 Debian package
+      shell: bash
+      run: |
+        mkdir -p kiosk/target/release robot/target/release
+        mv native/sourccey-gtk4 kiosk/target/release/
+        mv native/sourccey-host robot/target/release/
+        chmod 755 kiosk/target/release/sourccey-gtk4 robot/target/release/sourccey-host
+        python3 scripts/release/native_package.py
+    - name: Sign the release bundle
+      env:
+        RELEASE_TAG: ${{ github.ref_name }}
+        SIGNING_PRIVATE_KEY: ${{ inputs.private-key }}
+        SIGNING_PUBLIC_KEY: ${{ inputs.public-key }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -n "$SIGNING_PRIVATE_KEY" || { echo 'Configure KIOSK_UPDATE_PRIVATE_KEY before tagging a release.'; exit 1; }
+        test -n "$SIGNING_PUBLIC_KEY" || { echo 'Configure KIOSK_UPDATE_PUBLIC_KEY before tagging a release.'; exit 1; }
+        signing_dir="$(mktemp -d)"
+        trap 'rm -rf "$signing_dir"' EXIT
+        umask 077
+        printf '%s\n' "$SIGNING_PRIVATE_KEY" > "$signing_dir/private.pem"
+        printf '%s\n' "$SIGNING_PUBLIC_KEY" > "$signing_dir/public.pem"
+        packages=(dist/deb/*_arm64.deb)
+        test "${#packages[@]}" -eq 1 && test -f "${packages[0]}"
+        python3 scripts/release/release.py bundle --tag "$RELEASE_TAG" --package "${packages[0]}" --output dist/release --private-key "$signing_dir/private.pem" --public-key "$signing_dir/public.pem" --source-commit "$GITHUB_SHA"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: signed-arm64-release
+        path: dist/release/
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 14

@@ -34,7 +34,7 @@ impl ImageBuffer for Rows<'_> {
     }
     fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]) {
         let start = usize::from(y) * 640;
-        for p in self.0[start..start + 640].chunks_exact(4) {
+        for p in self.0[start..start + 640].as_chunks::<4>().0 {
             buffers[0].extend([p[0], p[2]]);
             buffers[1].extend([p[1], p[1]]);
             buffers[2].extend([p[3], p[3]]);

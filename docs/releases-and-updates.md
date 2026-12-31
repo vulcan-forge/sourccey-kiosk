@@ -29,7 +29,16 @@ The manual suite warms a Docker image built from
 with both inputs blank to warm just the environment. Image keys follow the
 Dockerfile. Update the recipe to refresh the base OS or compiler. A cold
 runner builds the same image locally. Only the build steps use this image.
-Signing and publication stay on separate runners.
+The signing and publishing runners start together. For prepared candidates,
+the runner validating the tag also downloads the pair, packages and signs it.
+If the pair is missing, clean ARM64 jobs compile both binaries and pass them
+to a separate signing job. Application code never executes on the signer.
+
+The publisher waits for this workflow run's signed artifact, verifies its
+signature, source commit, runtime and assets, then stages the GitHub draft
+and immutable Spaces folder concurrently. It opens the draft only after both
+readbacks pass. A failed stage can leave a private draft to reuse on retry.
+Stable discovery still advances last. Publisher jobs share one storage queue.
 
 ### Packaging and release
 

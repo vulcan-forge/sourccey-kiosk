@@ -28,28 +28,17 @@ def checked(runner, args):
 
 
 def view(runner, tag):
-    result = runner(["gh", "api", f"repos/{REPO}/releases/tags/{tag}"])
-    if result.returncode:
-        if "HTTP 404" in result.stderr:
-            # The tag endpoint omits drafts, including a draft just created by
-            # this publisher. Authenticated release listings include them.
-            listing = checked(
-                runner,
-                [
-                    "gh",
-                    "api",
-                    "--paginate",
-                    "--slurp",
-                    f"repos/{REPO}/releases?per_page=100",
-                ],
-            )
-            for page in json.loads(listing.stdout):
-                for candidate in page:
-                    if candidate["tag_name"] == tag:
-                        return candidate
-            return None
-        raise ValueError("Cannot inspect GitHub release. Check the repository token.")
-    return json.loads(result.stdout)
+    # One authenticated list includes both drafts and published releases.
+    # The single-tag endpoint would add a 404 round trip for every new draft.
+    listing = checked(
+        runner, ["gh", "api", "--paginate", "--slurp",
+                 f"repos/{REPO}/releases?per_page=100"],
+    )
+    for page in json.loads(listing.stdout):
+        for candidate in page:
+            if candidate["tag_name"] == tag:
+                return candidate
+    return None
 
 
 def same_file(left, right):
@@ -61,7 +50,7 @@ def same_file(left, right):
         )
 
 
-def mirror(bundle, key, tag, *, runner=run, pause=time.sleep):
+def mirror(bundle, key, tag, *, runner=run, pause=time.sleep, stage_only=False):
     manifest = release.verify_bundle(bundle, key, tag=tag)
     names = release.asset_names(manifest)
     expected = set(names)
@@ -145,7 +134,7 @@ def mirror(bundle, key, tag, *, runner=run, pause=time.sleep):
             for path in folder.iterdir()
         ):
             raise ValueError("GitHub release asset verification failed.")
-    if current["draft"]:
+    if current["draft"] and not stage_only:
         checked(
             runner,
             [
@@ -162,7 +151,8 @@ def mirror(bundle, key, tag, *, runner=run, pause=time.sleep):
     return {
         "tag": tag,
         "github_release": f"https://github.com/{REPO}/releases/tag/{tag}",
-        "state": "published" if current["draft"] else "existing_verified",
+        "state": ("draft_verified" if stage_only else "published")
+        if current["draft"] else "existing_verified",
     }
 
 
@@ -171,8 +161,10 @@ def main():
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--public-key", type=Path, required=True)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--stage-only", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(mirror(args.bundle, args.public_key, args.tag), indent=2))
+    print(json.dumps(mirror(args.bundle, args.public_key, args.tag,
+                            stage_only=args.stage_only), indent=2))
 
 
 if __name__ == "__main__":
