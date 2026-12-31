@@ -1,0 +1,75 @@
+/* Mirrors the colors, spacing and type scale in src/app/globals.css. */
+.home-root, .home-page { background-color: #0a1018; color: #f3ecdf; }
+.home-page { padding: 24px; }
+.home-bar {
+  background-color: #0b1119;
+  padding: 0 24px;
+  border-bottom: 1px solid rgba(255,255,255,0.07);
+}
+.home-brand { font-size: 26px; font-weight: 700; }
+.home-root button {
+  background-image: none;
+  background-color: #161f2b;
+  color: #f3ecdf;
+  border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 8px;
+  padding: 0;
+  box-shadow: none;
+  text-shadow: none;
+}
+.home-root button.home-status { padding: 0 12px; }
+.home-status-title, .home-status-temp { font-size: 13px; font-weight: 600; }
+.home-status-temp { color: #fdba74; }
+.home-status-detail { font-size: 11px; font-weight: 400; color: #a6afbd; }
+.home-nav {
+  background-color: #0b1119;
+  border-right: 1px solid #161f2b;
+}
+.home-root button.home-link {
+  background-color: transparent;
+  border-radius: 0;
+  border: 0;
+  padding: 0 18px;
+}
+.home-root button.home-current { background-color: rgba(251,146,60,0.08); }
+.home-nav-title { font-size: 14px; font-weight: 500; color: #a6afbd; }
+.home-current .home-nav-title { color: #fdba74; }
+.home-panel {
+  background-color: #111923;
+  border: 2px solid rgba(255,255,255,0.07);
+  border-radius: 12px;
+  padding: 20px;
+}
+.home-welcome { font-size: 24px; font-weight: 700; letter-spacing: -0.48px; }
+.home-subtitle { font-size: 14px; color: #a6afbd; }
+.home-pair-title { font-size: 14px; font-weight: 600; }
+.home-root button.home-tile, .home-hardware {
+  background-color: #111923;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.14);
+}
+.home-root button.home-tile { padding: 12px; }
+.home-caption { color: #a6afbd; font-size: 12px; font-weight: 400; }
+.home-value, .home-address { color: white; font-size: 23px; font-weight: 700; }
+.home-address { font-size: 18px; }
+.home-battery-value { color: #a6afbd; }
+.home-root button.home-toggle { border: 0; background-color: transparent; }
+.home-caret { font-size: 21px; font-weight: 400; color: #a6afbd; }
+.home-hardware-title { font-size: 13px; font-weight: 400; }
+.home-count, .home-version { color: #a6afbd; font-size: 13px; font-weight: 400; }
+.home-root button.home-refresh { background-color: transparent; }
+.home-grid { padding: 10px; border-top: 1px solid rgba(255,255,255,0.07); }
+.home-entry {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255,255,255,0.07);
+  background-color: #161f2b;
+}
+.home-part { font-size: 12px; font-weight: 500; }
+.home-dot { font-size: 10px; color: #748093; }
+.home-root button:hover {
+  background-color: #1e2936;
+  border-color: #a6afbd;
+}
+.home-root button:active { background-color: #263446; }
+.home-root button:focus-visible { outline: 2px solid #fb923c; outline-offset: 3px; }

@@ -1,0 +1,18 @@
+[package]
+name = "sourccey-gtk4"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+gtk = { version = "0.11", package = "gtk4", features = ["v4_12"] }
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+strip = "symbols"
+opt-level = 2
+panic = "abort"
+
+[profile.release.package.gtk4]
+opt-level = 1

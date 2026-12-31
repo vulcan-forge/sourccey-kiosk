@@ -1,0 +1,9 @@
+window { background: #0a1018; color: #f3ecdf; font: 16px Cantarell, Sans; }
+button { background: transparent; color: inherit; padding: 0; min-height: 0; min-width: 0; border: none; box-shadow: none; text-shadow: none; }
+button:disabled { opacity: 1; }
+button:focus-visible { outline: 2px solid #fb923c; outline-offset: 2px; }
+.shade { background: rgba(2,6,23,0.70); }
+progressbar { min-height: 6px; }
+
+
+button:disabled image { -gtk-icon-filter: none; opacity: 1; }
