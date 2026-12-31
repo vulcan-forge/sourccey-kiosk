@@ -25,21 +25,75 @@ def discover(root):
     for unit in UNITS:
         for path in root.rglob(unit):
             try:
-                if (path / "memory.current").is_file() and counters(
-                    path / "cgroup.events"
-                ).get("populated"):
+                if counters(path / "cgroup.events").get("populated"):
                     groups[str(path.relative_to(root))] = path
             except OSError:
                 continue
     return groups
 
 
-def read_group(folder):
-    return (
-        int((folder / "memory.current").read_text()),
-        counters(folder / "cpu.stat")["usage_usec"],
-        counters(folder / "memory.events").get("oom_kill", 0),
+def read_pss(folder, proc):
+    """Proportional shares in KiB. Reject partial snapshots during process churn."""
+
+    def members():
+        return {
+            pid
+            for path in folder.rglob("cgroup.procs")
+            for pid in path.read_text().split()
+            if pid.isdigit()
+        }
+
+    pids = members()
+    if not pids:
+        raise RuntimeError("No visible processes")
+    roles = {}
+    for pid in pids:
+        process = proc / pid
+        name = (process / "comm").read_text().strip()
+        if name.startswith("WebKitWeb"):
+            role = "webkit_web"
+        elif name.startswith("WebKitNetwork"):
+            role = "webkit_network"
+        elif name.startswith("WebKit"):
+            role = "webkit_other"
+        else:
+            role = "app"
+        roles[role] = roles.get(role, 0) + counters(process / "smaps_rollup")["Pss"]
+    if pids != members():
+        raise RuntimeError("Service processes changed during sample")
+    return roles
+
+
+def sample_pss(summary, folder, proc):
+    try:
+        roles = read_pss(folder, proc)
+    except (OSError, KeyError, RuntimeError) as exc:
+        summary["pss_error"] = str(exc)
+        return
+    total = sum(roles.values())
+    summary["pss_samples"] = summary.get("pss_samples", 0) + 1
+    summary["max_pss_mib"] = max(summary.get("max_pss_mib", 0), round(total / 1024, 2))
+    sums = summary.setdefault("pss_kib", {})
+    for role, value in roles.items():
+        sums[role] = sums.get(role, 0) + value
+
+
+def sample_memory(summary, folder):
+    used = int((folder / "memory.current").read_text())
+    summary["max_sampled_mib"] = max(
+        summary.get("max_sampled_mib", 0), round(used / MIB, 2)
     )
+    summary["sum_bytes"] = summary.get("sum_bytes", 0) + used
+    # The kernel includes shmem in file. Never add these peaks.
+    try:
+        stats = counters(folder / "memory.stat")
+    except OSError:
+        stats = {}
+        summary["memory_breakdown_incomplete"] = True
+    for key in ("anon", "file", "shmem"):
+        if key in stats:
+            field = f"max_sampled_{key}_mib"
+            summary[field] = max(summary.get(field, 0), round(stats[key] / MIB, 2))
 
 
 def measure(
@@ -48,11 +102,19 @@ def measure(
     root=Path("/sys/fs/cgroup"),
     clock=time.monotonic,
     sleep=time.sleep,
+    pss=False,
 ):
     if not (root / "cgroup.controllers").exists():
         raise RuntimeError("Linux cgroup v2 is required")
     groups = discover(root)
-    result = {name: {} for name in groups}
+    result = {
+        name: (
+            {}
+            if (folder / "memory.current").is_file()
+            else {"no_memory_controller": True}
+        )
+        for name, folder in groups.items()
+    }
     initial = {}
     start = clock()
     before = counters(proc / "vmstat")
@@ -69,35 +131,28 @@ def measure(
             if "error" in summary:
                 continue
             try:
-                used, cpu, oom = read_group(folder)
+                cpu = counters(folder / "cpu.stat")["usage_usec"]
+                oom = None
+                if "no_memory_controller" not in summary:
+                    sample_memory(summary, folder)
+                    oom = counters(folder / "memory.events")["oom_kill"]
+                if pss or "no_memory_controller" in summary:
+                    sample_pss(summary, folder, proc)
                 identity = folder.stat().st_ino
                 first_cpu, first_oom, first_id = initial.setdefault(
                     name, (cpu, oom, identity)
                 )
-                if identity != first_id or cpu < first_cpu or oom < first_oom:
+                if (
+                    identity != first_id
+                    or cpu < first_cpu
+                    or (oom is not None and oom < first_oom)
+                ):
                     raise RuntimeError("Service restarted. Repeat measurement.")
-                summary["max_sampled_mib"] = max(
-                    summary.get("max_sampled_mib", 0), round(used / MIB, 2)
-                )
-                summary["sum_bytes"] = summary.get("sum_bytes", 0) + used
-                # Inspect anonymous memory separately from file cache. The
-                # kernel includes shmem in file, so never add these peaks.
-                try:
-                    stats = counters(folder / "memory.stat")
-                except OSError:
-                    stats = {}
-                    summary["memory_breakdown_incomplete"] = True
-                for key in ("anon", "file", "shmem"):
-                    if key in stats:
-                        field = f"max_sampled_{key}_mib"
-                        summary[field] = max(
-                            summary.get(field, 0), round(stats[key] / MIB, 2)
-                        )
-                summary["oom_kills"] = oom - first_oom
+                if oom is not None:
+                    summary["oom_kills"] = oom - first_oom
                 summary["cpu_seconds"] = (cpu - first_cpu) / 1e6
             except (OSError, ValueError, KeyError, RuntimeError) as exc:
-                summary.pop("sum_bytes", None)
-                summary.pop("cpu_seconds", None)
+                summary.clear()
                 summary["error"] = str(exc)
         elapsed = clock() - start
         if elapsed >= seconds:
@@ -106,7 +161,18 @@ def measure(
     after = counters(proc / "vmstat")
     for summary in result.values():
         if "error" not in summary:
-            summary["mean_sampled_mib"] = round(summary.pop("sum_bytes") / samples / MIB, 2)
+            if "sum_bytes" in summary:
+                summary["mean_sampled_mib"] = round(
+                    summary.pop("sum_bytes") / samples / MIB, 2
+                )
+            if "pss_kib" in summary:
+                sums = summary.pop("pss_kib")
+                divisor = summary["pss_samples"] * 1024
+                summary["mean_pss_mib"] = round(sum(sums.values()) / divisor, 2)
+                summary["mean_pss_by_role_mib"] = {
+                    key: round(value / divisor, 2)
+                    for key, value in sorted(sums.items())
+                }
             summary["mean_cpu_pct_one_core"] = round(
                 100 * summary.pop("cpu_seconds") / elapsed, 2
             )
@@ -128,10 +194,15 @@ def measure(
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--seconds", type=int, default=60)
+    cli.add_argument(
+        "--pss",
+        action="store_true",
+        help="Include process memory shares (automatic without the memory controller)",
+    )
     args = cli.parse_args()
     if not 1 <= args.seconds <= 86400:
         cli.error("Use 1 to 86400 seconds")
     try:
-        print(json.dumps(measure(args.seconds), indent=2))
+        print(json.dumps(measure(args.seconds, pss=args.pss), indent=2))
     except (OSError, KeyError, RuntimeError) as error:
         raise SystemExit(f"Cannot read Pi counters. {error}") from error

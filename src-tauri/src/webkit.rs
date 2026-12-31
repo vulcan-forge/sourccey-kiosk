@@ -1,10 +1,11 @@
 //! Linux touchscreen only. Restart with SOURCCEY_WEBKIT_PROFILE=stock for
-//! baseline measurements or rollback. Debug builds can opt in with "lean".
+//! baseline measurements or rollback. The "software" profile selects its renderer
+//! in main before GTK starts, then uses the same settings as "lean".
 
 fn use_lean_profile(profile: Option<&str>, debug: bool) -> bool {
     match profile {
         None => !debug,
-        Some("lean") => true,
+        Some("lean" | "software") => true,
         Some(_) => false,
     }
 }
@@ -34,7 +35,7 @@ pub(super) fn configure(app: &tauri::App) {
         settings.set_enable_page_cache(false);
 
         // Camera previews use JPEG images and audio runs in the native host.
-        // Leave CSS compositing, touch, storage and accessibility unchanged.
+        // Keep the renderer chosen at startup for the life of this WebView.
         settings.set_enable_webgl(false);
         settings.set_enable_webaudio(false);
         settings.set_enable_media(false);
@@ -57,6 +58,7 @@ mod tests {
     fn stock_restores_wry_defaults_and_unknown_values_fail_open() {
         for debug in [true, false] {
             assert!(use_lean_profile(Some("lean"), debug));
+            assert!(use_lean_profile(Some("software"), debug));
             assert!(!use_lean_profile(Some("stock"), debug));
             assert!(!use_lean_profile(Some("typo"), debug));
         }

@@ -88,7 +88,8 @@ hardware or requests motion.
   controls and pairing load when opened. With JavaScript disabled the hardware
   disclosure still lists the devices.
 - Linux releases use a lean WebKitGTK profile. Set
-  `SOURCCEY_WEBKIT_PROFILE=stock` before launch for comparison or rollback.
+  `SOURCCEY_WEBKIT_PROFILE=software` before launch to trade preview CPU time
+  for lower renderer memory on Pi X11, or `stock` to restore WebKit defaults.
   See the [touchscreen measurements](docs/performance.md#touchscreen-profile-and-regression-checks).
 - Fonts, styles, icons, and scripts are local. There are no font downloads,
   external image requests, analytics, database initialization or model imports

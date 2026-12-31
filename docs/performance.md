@@ -151,12 +151,19 @@ and disables retained back/forward pages, WebGL, Web Audio and HTML media.
 The kiosk uses native audio and JPEG previews. Revisit these settings before
 adding browser video, browser audio or 3D views. Debug builds default to stock.
 
-To compare on a stationary bench, set `SOURCCEY_WEBKIT_PROFILE=stock` or
-`SOURCCEY_WEBKIT_PROFILE=lean` in the touchscreen process environment before
-launching it. For the systemd user service, a temporary drop-in under
+Set `SOURCCEY_WEBKIT_PROFILE` in the touchscreen process before launch.
+Use `lean` (release default), `software` (lower memory on the tested Pi X11
+stack) or `stock` (Wry defaults). Software keeps all lean settings and sets
+`WEBKIT_DISABLE_DMABUF_RENDERER=1` before GTK initializes. An existing
+renderer override takes precedence. Leave that variable unset for comparisons.
+This flag is WebKit version and display backend dependent. Avoid changing
+acceleration after navigation starts. Doing so produced a blank test window
+even though DOM events and JavaScript continued to work.
+
+For the systemd user service on a stationary bench, a temporary drop-in under
 `$XDG_RUNTIME_DIR/systemd/user/sourccey-kiosk.service.d/` with a `[Service]`
-section and `Environment=SOURCCEY_WEBKIT_PROFILE=stock` restores the stock
-settings after a user daemon reload and UI restart. Remove only that drop-in,
+section and `Environment=SOURCCEY_WEBKIT_PROFILE=software` selects software
+rendering after a user daemon reload and UI restart. Remove only that drop-in,
 reload and restart the UI to return to the release default. Leave the robot
 service running. Finish maintenance and disarm before restarting the UI.
 
@@ -164,7 +171,32 @@ Use the sampler below for each profile after a fresh UI launch. Compare home,
 repeated navigation through local settings, QA previews, and screen sleep/wake
 separately. Repeat in reverse order. Record navigation latency as well as memory
 because disabling resource caching can make repeat loads slower. Compare builds
-separately to measure frontend changes. Both profiles use the new frontend.
+separately to measure frontend changes. Use the same frontend for every profile.
+
+### WebKitGTK renderer comparison on Pi 5
+
+Four fresh offscreen GTK runs on X11, WebKitGTK 2.54.3 at 1024 × 600 in
+lean, software, software, lean order. The fixture loaded the same static home
+export from RAM with local asset paths. These are two-run means of proportional
+set size (PSS) snapshots, including the Python GTK harness and both WebKit
+children. The installed Tauri kiosk kept running and shared library pages
+with the fixture. These numbers cannot predict whole-device savings directly.
+
+| Test stage | Lean | Software |
+| --- | ---: | ---: |
+| Home, renderer alone | 104.4 MiB | 65.8 MiB |
+| Home, all fixture processes | 191.3 MiB | 153.8 MiB |
+| Device dialog open | 194.7 MiB | 157.4 MiB |
+| After 20 dialog toggles | 199.9 MiB | 162.6 MiB |
+| After JPEG and scroll test | 206.6 MiB | 168.0 MiB |
+| JPEG and scroll CPU time | 1.35 s | 1.94 s |
+
+Every run painted content, completed all toggles and decoded 30 synthetic
+640 × 360 JPEGs during three seconds of scrolling. The 95th percentile
+animation callback interval was 22–25 ms on lean and 22 ms on software.
+The preview workload used about 44% more CPU time on software. Keep lean as
+the default pending physical touch, live camera cadence, sustained thermals
+and sleep/wake checks. The fixture excludes Tauri IPC and real devices.
 
 ### Development measurements against b4fa79f
 
@@ -225,11 +257,16 @@ belong on the workstation.
 Run this from the checkout under the kiosk login. No robot commands are sent.
 The sampler runs on demand and exits. It reads [Linux cgroup v2 counters](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 for each active service and [system memory counters](https://docs.kernel.org/filesystems/proc.html).
-It needs the v2 memory and CPU controllers. A missing service, service restart
-or unavailable counter makes a comparison incomplete.
+It requires cgroup v2 and CPU accounting. With `--pss`, the sampler also
+reads each process's `smaps_rollup` and groups proportional memory by app,
+WebKit renderer and network process. This runs automatically on Pi kernels
+without the memory controller. In that case cgroup memory and OOM counts
+are unavailable. Compare PSS with PSS across runs, separately from cgroup
+charges. A missing service, restart, `pss_error`, or fewer `pss_samples` than
+`samples` makes the corresponding comparison incomplete.
 
 ```sh
-python3 scripts/measure_pi.py --seconds 120
+python3 scripts/measure_pi.py --seconds 120 --pss
 ```
 
 Repeat for each condition with the same OS, display, power supply and USB
