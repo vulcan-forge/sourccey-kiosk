@@ -18,6 +18,14 @@ inside `node:24-bookworm`. That gives us Debian 12's library baseline rather tha
 the newer Ubuntu host libraries. Rust 1.100.0 and dependency lockfiles are used;
 compiler caches are retained. No ARM emulation is needed.
 
+The release workflow also builds the optional GTK4 UI on ARM64 Debian 13
+using the same tag and source. It adds the executable to the package file
+map before bundling and signing, so payload verification checks the file
+bytes, ownership and permissions. Existing Bookworm installations keep
+using the Tauri frontend. The GTK4 option requires a compatible Trixie
+system and a separately configured session. See the
+[GTK4 deployment notes](../prototypes/gtk4/README.md).
+
 The package identity, architecture, version, size, and checksum are verified.
 App versions retain SemVer; Debian prerelease metadata uses `~`, for example
 `0.0.1~rc.4`, so the stable package sorts after its release candidates.

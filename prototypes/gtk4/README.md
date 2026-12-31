@@ -6,10 +6,14 @@ reader and UI lease. The GTK executable embeds the brand, icon paths and
 calibration illustrations at build time. It reads the kiosk version from
 the root package.json. It has no browser, JavaScript server or LeRobot dependency.
 
-The existing service, installer and signed release packages still launch
-Tauri. This branch does not switch the robot's default UI. The update screen
-manages the installed kiosk and runtime. It does not distribute the separate
-GTK executable. The GTK display timeout is independent of browser storage
+Signed ARM64 releases starting with 0.0.2-rc.21 include the native UI at
+`/usr/lib/sourccey-kiosk/sourccey-gtk4` alongside Tauri. The default session
+still starts Tauri. GTK4 requires a compatible Trixie system with GTK 4.12+
+and SVG support. Pass `--kiosk` only in the supervised kiosk session.
+The optional binary is built separately for releases. A local Tauri build
+does not compile GTK4.
+
+The GTK display timeout is independent of browser storage
 and lives in `$XDG_CONFIG_HOME/sourccey-kiosk/idle-seconds` (default
 `~/.config/sourccey-kiosk/idle-seconds`).
 

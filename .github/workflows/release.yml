@@ -55,8 +55,42 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  arm64:
+  gtk4:
     needs: validate
+    runs-on: ubuntu-24.04-arm
+    # The optional native UI needs GTK 4.12+. Keep the main app and host
+    # on Bookworm so existing Tauri installations can still take updates.
+    container: debian:trixie
+    steps:
+      - name: Install GTK4 build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git python3 build-essential pkg-config libgtk-4-dev zstd
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Embed the same release version as the packaged app
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: prototypes/gtk4
+          shared-key: trixie-arm64-gtk4
+      - name: Build the native Wayland and X11 UI
+        run: cargo build --release --locked --manifest-path prototypes/gtk4/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gtk4-arm64
+          path: prototypes/gtk4/target/release/sourccey-gtk4
+          if-no-files-found: error
+          retention-days: 14
+
+  arm64:
+    needs: [validate, gtk4]
     runs-on: ubuntu-24.04-arm
     # Native ARM64 compilation with Debian 12's library baseline. No QEMU.
     container: node:24-bookworm
@@ -101,6 +135,22 @@ jobs:
           path: out
       - run: bun run check:performance
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - uses: actions/download-artifact@v4
+        with:
+          name: gtk4-arm64
+          path: prototypes/gtk4/target/release
+      - name: Include GTK4 alongside Tauri in the signed release payload
+        run: |
+          chmod 755 prototypes/gtk4/target/release/sourccey-gtk4
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          config = Path("src-tauri/tauri.conf.json")
+          data = json.loads(config.read_text())
+          files = data["bundle"]["linux"]["deb"]["files"]
+          files["/usr/lib/sourccey-kiosk/sourccey-gtk4"] = "../prototypes/gtk4/target/release/sourccey-gtk4"
+          config.write_text(json.dumps(data, indent=2) + "\n")
+          PY
       - name: Remove old package output while retaining compiler caches
         run: rm -f src-tauri/target/release/bundle/deb/*.deb
       - name: Build the native package without repeating the static frontend build
