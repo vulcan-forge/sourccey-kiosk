@@ -161,6 +161,34 @@ app restart, screen wake and the Tauri fallback. Review window manager
 shortcuts and desktop escape paths before deploying any replacement.
 The fixture did not test physical touch or session recovery.
 
+## Native Wayland trial on Pi 5
+
+The same GTK build and running host were compared in observation mode on
+a 4 GB board using the 1024 × 600 HDMI touchscreen. The test switched the
+display session from LightDM, Xorg and Matchbox to labwc with a private
+configuration and no desktop autostart. The compositor used the DRM and
+libinput backends with the Pixman renderer. GTK used the Wayland backend
+and Cairo renderer. Neither Xorg nor Xwayland ran during this trial.
+
+| Home, 90 seconds | Xorg + Matchbox | Wayland + labwc |
+| --- | ---: | ---: |
+| Mean system memory used | 369.1 MiB | 349.6 MiB |
+| Mean CPU across four cores | 1.82% | 1.59% |
+| Display processes, snapshot PSS | 91.6 MiB | 26.8 MiB |
+| Swap used | 0 MiB | 0 MiB |
+
+RAM is total minus available. CPU excludes idle and I/O wait. Both runs
+had bursts and the X session had been running longer. These short trials
+do not establish a repeatable CPU improvement. Process PSS includes shared
+file mappings and cannot predict the difference in whole-system RAM.
+
+Repeated motion at an unchanged pointer position reset the GTK idle timer
+during periodic dashboard refreshes on Wayland. Count only actual pointer
+movement, while continuing to deliver motion to GTK. Check sleep with the
+cursor stationary over Home, then verify that the first tap only wakes the
+screen and that the next tap opens Device. The packaged boot path remains
+unchanged.
+
 ## Physical display trial
 
 The Pi 5 ran the ARM64 release from `ec279fc` on the 1024 × 600 HDMI

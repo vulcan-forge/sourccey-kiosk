@@ -70,6 +70,18 @@ pub(crate) fn sleep() {
         })
     }
 }
+// A Wayland surface update can deliver motion at the stationary cursor
+// on each telemetry refresh. Only a changed position counts as activity.
+// GTK still receives the event for hover and gesture handling.
+#[derive(Default)]
+struct PointerPosition(Cell<Option<(f64, f64)>>);
+impl PointerPosition {
+    fn moved(&self, position: Option<(f64, f64)>) -> bool {
+        let Some((x, y)) = position else { return false };
+        x.is_finite() && y.is_finite() && self.0.replace(position) != position
+    }
+}
+
 pub fn install(win: &gtk::Window, container: &gtk::Overlay) {
     use crate::ui::*;
     let cover = col(8, "sleep");
@@ -82,6 +94,7 @@ pub fn install(win: &gtk::Window, container: &gtk::Overlay) {
     add(cover, level);
     visible(cover, false);
     container.add_overlay(&cover.widget());
+    let pointer = PointerPosition::default();
     let events = gtk::EventControllerLegacy::new();
     events.set_propagation_phase(gtk::PropagationPhase::Capture);
     events.connect_event(move |_, e| {
@@ -106,19 +119,20 @@ pub fn install(win: &gtk::Window, container: &gtk::Overlay) {
             ) {
                 return glib::Propagation::Stop;
             }
-        } else if matches!(
-            kind,
-            MotionNotify
-                | ButtonPress
-                | ButtonRelease
-                | KeyPress
-                | KeyRelease
-                | TouchBegin
-                | TouchUpdate
-                | TouchEnd
-                | TouchCancel
-                | Scroll
-        ) {
+        } else if (kind == MotionNotify && pointer.moved(e.position()))
+            || matches!(
+                kind,
+                ButtonPress
+                    | ButtonRelease
+                    | KeyPress
+                    | KeyRelease
+                    | TouchBegin
+                    | TouchUpdate
+                    | TouchEnd
+                    | TouchCancel
+                    | Scroll
+            )
+        {
             arm()
         }
         glib::Propagation::Proceed
@@ -152,6 +166,19 @@ pub fn install(win: &gtk::Window, container: &gtk::Overlay) {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stationary_motion_does_not_postpone_sleep() {
+        let pointer = super::PointerPosition::default();
+        assert!(pointer.moved(Some((512.0, 300.0))));
+        for _ in 0..40 {
+            assert!(!pointer.moved(Some((512.0, 300.0))));
+        }
+        assert!(!pointer.moved(None));
+        assert!(!pointer.moved(Some((f64::NAN, 300.0))));
+        assert!(!pointer.moved(Some((512.0, 300.0))));
+        assert!(pointer.moved(Some((512.25, 300.0))));
+        assert!(pointer.moved(Some((512.25, 301.0))));
+    }
     #[test]
     fn display_choices() {
         assert!(super::valid(0) && super::valid(14400) && super::valid(180));

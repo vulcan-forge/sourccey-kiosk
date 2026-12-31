@@ -123,6 +123,21 @@ No datasets, training, replay or models run on the Pi. The desktop owns
 dataset conversion and persistence. The tests exercise the Studio v1 decoder,
 command encoder and local sockets. They do not certify exported datasets.
 
+### Investigating missing motor readings
+
+Check the host journal for the current boot with
+`journalctl -b -u sourccey-host -g 'observation only|unavailable'`.
+A startup line with a joint name, encoder count and range means the
+servo responded outside its calibrated interval. These counts describe
+startup, and can differ from the current resting pose. The passive
+observation omits an invalid joint while retaining valid peers. A failed
+six-servo bus read clears all six readings on that side.
+
+Even if feedback later returns, the host retains the startup interlock
+when a joint was outside its validated range at startup. Keep actions
+disabled pending a supervised inspection of the resting pose and saved
+calibration. Never widen travel limits to make the dashboard appear healthy.
+
 ## Full branch install and factory QA
 
 The trial never enables actuator maintenance. To test the matching kiosk
