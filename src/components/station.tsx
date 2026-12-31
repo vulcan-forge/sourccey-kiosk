@@ -446,21 +446,6 @@ export function HeaderStatus() {
     <>
       <RobotToast state={state} />
       <div className="header-status">
-        <button
-          type="button"
-          aria-label="Battery information"
-          onClick={(event) => {
-            // WebKit can leave focus on the body when tapping a button.
-            event.currentTarget.focus({ preventScroll: true });
-            open("battery");
-          }}
-        >
-          <BatteryIcon view={battery} />
-          <span className="header-status-label">
-            {battery.charging ? "Charging" : "Battery"}
-            <small style={{ color: battery.color }}>{battery.level}</small>
-          </span>
-        </button>
         <DeviceButton onOpen={() => open("temperature")} />
         <button
           type="button"
@@ -474,6 +459,21 @@ export function HeaderStatus() {
           <span className="header-status-label">
             Network
             <small>{compactAddress(sys?.ip) || "Status unavailable"}</small>
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label="Battery information"
+          onClick={(event) => {
+            // WebKit can leave focus on the body when tapping a button.
+            event.currentTarget.focus({ preventScroll: true });
+            open("battery");
+          }}
+        >
+          <BatteryIcon view={battery} />
+          <span className="header-status-label">
+            {battery.charging ? "Charging" : "Battery"}
+            <small style={{ color: battery.color }}>{battery.level}</small>
           </span>
         </button>
       </div>

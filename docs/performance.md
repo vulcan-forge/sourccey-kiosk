@@ -5,7 +5,7 @@ Pi 5. A fast first screen and usable hardware are separate milestones.
 
 ## Device stats on the Pi
 
-The **Device** button between Battery and Network shows CPU usage, RAM usage
+The **Device** button to the left of Network shows CPU usage, RAM usage
 and temperature on every page. Tap it or the Home **Device stats** tile for
 the full panel. The navbar samples every five seconds while awake. Opening
 the panel speeds up the same poll to two seconds. Both pause with the screen.
