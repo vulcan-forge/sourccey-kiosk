@@ -12,18 +12,12 @@ echo "Starting native $1 checks"
 if [[ $1 != robot || ${HOST_HIT:-} != true ]]; then
   cargo clean --release --locked -p "$binary"
 fi
-echo "Checking $binary with the Bookworm toolchain"
-cargo fmt --check
-cargo clippy --release --locked --all-features --all-targets -- -D warnings
-if [[ $1 == kiosk && $2 == test ]]; then
-    # A second target avoids Cargo's exclusive build lock. Keep the output
-    # files independent because test and production profiles can differ.
-    tests=$(mktemp -d target/test-build.XXXXXX)
-    cp -a --reflink=auto target/release "$tests/"
-    export GSK_RENDERER=cairo GTK_A11Y=none
-    xvfb-run -n 102 cargo test --target-dir "$tests" --locked --release -- --include-ignored --test-threads=1 &
-    suite=$!
+if [[ $1 == kiosk && -f ui/Cargo.toml && ${UI_HIT:-} != true ]]; then
+  cargo clean --release --locked -p sourccey-ui
 fi
+echo "Checking $binary with the Bookworm toolchain"
+cargo fmt --all --check
+cargo clippy --release --locked --workspace --all-features --all-targets -- -D warnings
 cargo build --release --locked --all-features
 exe="target/release/$binary"
 if [[ $1 == robot ]]; then
@@ -34,7 +28,11 @@ fi
 
 if [[ $2 == test ]]; then
   if [[ $1 == kiosk ]]; then
-    # Separate displays let the screen inventory run during the test link.
+    # Keep release and test fingerprints in one cache. Tests run every
+    # time, on an independent display alongside the versioned executable.
+    export GSK_RENDERER=cairo GTK_A11Y=none
+    xvfb-run -n 102 cargo test --workspace --locked --release -- --include-ignored --test-threads=1 &
+    suite=$!
     flags=()
     if grep -q -- '--parallel' screens.py; then flags+=(--parallel); fi
     xvfb-run -n 101 python3 screens.py "$exe" "${flags[@]}" &

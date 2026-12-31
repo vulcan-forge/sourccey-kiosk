@@ -95,6 +95,22 @@ runs:
           ${{ runner.temp }}/cargo/registry
           ${{ runner.temp }}/host
         key: host-arm64-v1-${{ hashFiles('robot/**', '.cargo/**', '.github/actions/native/action.yml', 'scripts/release/arm64.Dockerfile', 'scripts/release/native-build.sh') }}
+    - name: Await expected main commit
+      if: inputs.next-sha != ''
+      shell: bash
+      env:
+        NEXT_SHA: ${{ inputs.next-sha }}
+        RELEASE_TAG: ${{ inputs.tag }}
+        GH_TOKEN: ${{ github.token }}
+      run: python3 scripts/release/await_main.py
+    - name: Identify all inputs of the version-independent UI
+      if: inputs.crate == 'kiosk'
+      id: ui
+      shell: bash
+      run: |
+        set -euo pipefail
+        tree=$(git ls-tree HEAD -- kiosk .cargo deploy/robot/runtime.json robot/telemetry/device.rs | git hash-object --stdin)
+        echo "tree=$tree" >> "$GITHUB_OUTPUT"
     - name: Restore locked dependencies
       if: steps.host.outputs.cache-hit != 'true'
       uses: actions/cache/restore@v4
@@ -103,7 +119,9 @@ runs:
         path: |
           ${{ runner.temp }}/cargo/registry
           ${{ inputs.crate }}/target/release
-        key: cargo-arm64-v2-${{ inputs.crate }}-${{ hashFiles('scripts/release/arm64.Dockerfile', 'kiosk/Cargo.lock', 'robot/Cargo.lock') }}
+        key: cargo-arm64-v3-${{ inputs.crate }}-${{ hashFiles('scripts/release/arm64.Dockerfile', 'kiosk/Cargo.lock', 'robot/Cargo.lock') }}-${{ steps.ui.outputs.tree }}
+        restore-keys: |
+          cargo-arm64-v3-${{ inputs.crate }}-${{ hashFiles('scripts/release/arm64.Dockerfile', 'kiosk/Cargo.lock', 'robot/Cargo.lock') }}-
     - name: Start Bookworm builder
       if: steps.prepare.outputs.ready != 'true'
       shell: bash
@@ -135,23 +153,21 @@ runs:
           -e PATH=/opt/cargo/bin:/usr/local/bin:/usr/bin:/bin \
           -v "$RUNNER_TEMP/cargo:/cargo" -v "$GITHUB_WORKSPACE:/src" -w /src \
           "${mounts[@]}" kiosk-builder:bookworm sleep 1800
-    - name: Await expected main commit
-      if: inputs.next-sha != ''
-      shell: bash
-      env:
-        NEXT_SHA: ${{ inputs.next-sha }}
-        RELEASE_TAG: ${{ inputs.tag }}
-        GH_TOKEN: ${{ github.token }}
-      run: python3 scripts/release/await_main.py
     - name: Compile and probe native output
       shell: bash
       env:
         RELEASE_TAG: ${{ inputs.tag }}
         CRATE: ${{ inputs.crate }}
         MODE: ${{ inputs.mode }}
+        UI_HIT: ${{ inputs.crate == 'kiosk' && steps.cargo.outputs.cache-hit == 'true' }}
       run: |
         set -euo pipefail
         host="$RUNNER_TEMP/host"
+        if [[ $UI_HIT == true && -f kiosk/ui/Cargo.toml ]]; then
+          # Only reuse Cargo fingerprints for the exact tracked inputs.
+          git diff --quiet HEAD -- kiosk .cargo deploy/robot/runtime.json robot/telemetry/device.rs
+          find kiosk/src kiosk/ui kiosk/assets deploy/robot/runtime.json robot/telemetry/device.rs -type f -exec touch -d @1 {} +
+        fi
         if [[ -n $RELEASE_TAG ]]; then
           python3 scripts/release/bump-version.py "${RELEASE_TAG#v}"
           python3 scripts/release/release.py validate "$RELEASE_TAG"
@@ -159,7 +175,7 @@ runs:
         if [[ $CRATE == robot ]]; then
           diff -qr --exclude=target --exclude=__pycache__ robot "$host"
         fi
-        docker exec kiosk-build bash scripts/release/native-build.sh "$CRATE" "$MODE"
+        docker exec -e UI_HIT kiosk-build bash scripts/release/native-build.sh "$CRATE" "$MODE"
         if [[ $CRATE == robot ]]; then
           mkdir -p robot/target/release
           cp "$host/target/release/sourccey-host" robot/target/release/

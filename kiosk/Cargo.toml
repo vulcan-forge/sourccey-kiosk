@@ -3,13 +3,14 @@ name = "sourccey-gtk4"
 version = "0.0.2-rc.23"
 edition = "2021"
 publish = false
+autolib = false
+
+[workspace]
+members = ["ui"]
+default-members = [".", "ui"]
 
 [dependencies]
-async-channel = "2.5"
-glib-unix = "0.22"
-gtk = { version = "0.11", package = "gtk4", features = ["v4_8"] }
-serde_json = "1"
-libc = "0.2"
+sourccey-ui = { path = "ui" }
 
 [profile.release]
 strip = "symbols"

@@ -22,7 +22,9 @@ const TABS: [(&str, &str, &str, &str); 7] = [
         "calibrate",
     ),
 ];
-const VERSION: &str = concat!("Sourccey · v", env!("CARGO_PKG_VERSION"));
+fn version_label() -> String {
+    format!("Sourccey · v{}", crate::version())
+}
 fn tab(s: &str) -> Option<usize> {
     TABS.iter().position(|t| t.0 == s)
 }
@@ -280,7 +282,7 @@ impl Chat {
         bridge::poll(&panel, 10000, json!({"op":"calibration"}), move |r| {
             render(Some(r.unwrap_or_default()))
         });
-        modal(VERSION, 465, panel.upcast());
+        modal(&version_label(), 465, panel.upcast());
     }
     fn begin(self: &Rc<Self>) {
         if self.found.get_visible() {
@@ -476,7 +478,7 @@ pub fn page() -> gtk::Widget {
     let title = label("Connect a robot");
     title.add_css_class("heading");
     discover.append(&title);
-    let found = label(VERSION);
+    let found = label(&version_label());
     found.set_visible(false);
     discover.append(&found);
     let start = Button::with_label("Discover robots   →");

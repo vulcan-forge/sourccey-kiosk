@@ -53,9 +53,7 @@ fn dispatch(mode: Mode, input: Value) -> Reply {
         return Err("Read-only preview. Open the controlling kiosk to use this feature.".into());
     }
     let job = match op {
-        "get_update_status" => {
-            return Ok(crate::updates::get_update_status(env!("CARGO_PKG_VERSION")))
-        }
+        "get_update_status" => return Ok(crate::updates::get_update_status(crate::version())),
         "check_for_update" => "sourccey-kiosk-check.service",
         "install_update" => "sourccey-kiosk-apply.service",
         "repair_robot_runtime" => "sourccey-kiosk-runtime.service",
