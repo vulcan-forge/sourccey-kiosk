@@ -9,6 +9,7 @@ struct JointBus {
     arm: Arm,
     cal: ArmCalibration,
     enabled: bool,
+    valid_at_startup: bool,
 }
 pub struct Hardware {
     buses: [Option<JointBus>; 2],
@@ -45,8 +46,24 @@ impl Hardware {
                 };
                 let mut arm = Arm::open(side)?;
                 arm.probe()?;
-                arm.feedback(&cal)?;
+                // A resting servo can sit outside its calibrated travel. Keep the
+                // passive bus for valid joints but preserve the startup interlock.
+                let raw = arm.raw()?;
+                let pose = cal.observation(raw);
+                for (index, reading) in pose.iter().enumerate() {
+                    if reading.is_none() {
+                        let motor = cal.motors[index];
+                        eprintln!(
+                            "{name} {} at {} outside {}..={}; observation only",
+                            crate::calibration::JOINTS[index],
+                            raw[index],
+                            motor.range_min,
+                            motor.range_max
+                        );
+                    }
+                }
                 Ok(JointBus {
+                    valid_at_startup: pose.iter().all(Option::is_some),
                     arm,
                     cal,
                     enabled: false,
@@ -80,7 +97,11 @@ impl Board for Hardware {
         let chip = self
             .chip
             .ok_or_else(|| io::Error::other("Observation-only configuration"))?;
-        if self.buses.iter().any(Option::is_none) {
+        if self
+            .buses
+            .iter()
+            .any(|bus| !bus.as_ref().is_some_and(|b| b.valid_at_startup))
+        {
             return Err(io::Error::other("Both calibrated arms are required"));
         }
         self.base = Some(Base::open(chip, false)?);
@@ -203,13 +224,20 @@ impl Board for Hardware {
         for (i, bus) in self.buses.iter_mut().enumerate() {
             let Some(b) = bus else { continue };
             let slots = &mut self.state[i * 6..i * 6 + 6];
+            if self.base.is_none() {
+                let pose = b
+                    .arm
+                    .raw()
+                    .map(|raw| b.cal.observation(raw))
+                    .unwrap_or([None; 6]);
+                slots.copy_from_slice(&pose);
+                continue;
+            }
             match b.arm.feedback(&b.cal) {
                 Ok(v) => slots.copy_from_slice(&v.map(|x| Some(x as f32))),
                 Err(e) => {
                     slots.fill(None);
-                    if self.base.is_some() {
-                        return Err(e);
-                    }
+                    return Err(e);
                 }
             }
         }

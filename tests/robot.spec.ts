@@ -2253,7 +2253,10 @@ test("Device performance samples on demand and clears missing readings", async (
   expect(
     await panel
       .locator(".modal-body")
-      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      .evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+      ),
   ).toBe(true);
   await page.evaluate(() => Reflect.deleteProperty(window, "deviceSample"));
   await expect(panel).not.toContainText("51.5 °C");

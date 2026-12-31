@@ -92,6 +92,12 @@ impl ArmCalibration {
         })
     }
 
+    /// Read-only telemetry may describe a partial pose. Never clamp a sample
+    /// into the calibrated range or use these optional values to arm a bus.
+    pub(crate) fn observation(&self, raw: [u16; 6]) -> [Option<f32>; 6] {
+        std::array::from_fn(|i| self.position(i, raw[i]).ok().map(|v| v as f32))
+    }
+
     pub fn position(&self, index: usize, raw: u16) -> io::Result<f64> {
         let m = self.motors.get(index).ok_or_else(invalid)?;
         if !(m.range_min..=m.range_max).contains(&raw) {
@@ -199,6 +205,21 @@ mod tests {
         assert!(c.position(5, 0).is_err());
         assert!(c.position(6, 77).is_err());
     }
+    #[test]
+    fn passive_pose_omits_only_out_of_range_joints_and_recovers() {
+        for side in [Side::Left, Side::Right] {
+            let cal = ArmCalibration::parse(&fixture(side), side).unwrap();
+            let pose = cal.observation([100, 1600, 99, 3100, 1600, 3101]);
+            assert_eq!(
+                pose,
+                [Some(-100.), Some(0.), None, Some(100.), Some(0.), None]
+            );
+            assert!(cal.position(2, 99).is_err());
+            assert!(cal.position(5, 3101).is_err());
+            assert!(cal.observation([1600; 6]).iter().all(Option::is_some));
+        }
+    }
+
     #[test]
     fn adc_calibration() {
         let cal = LiftCalibration::parse(

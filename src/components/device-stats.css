@@ -77,3 +77,18 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+@media (max-height: 520px) and (min-width: 600px) {
+  .device-stats dl {
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .device-cooling > div {
+    padding: 6px 10px;
+  }
+  .device-meter span {
+    margin-top: 2px;
+  }
+  .device-cores b {
+    display: inline;
+  }
+}
