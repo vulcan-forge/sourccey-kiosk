@@ -29,6 +29,7 @@ pub type Frame = (&'static str, Arc<Vec<u8>>);
 #[derive(Default)]
 struct Slot {
     last: Option<(Instant, Arc<Vec<u8>>)>,
+    retired: Option<Arc<Vec<u8>>>,
     error: Option<String>,
     sequence: u64,
     reader_until: Option<Instant>,
@@ -47,13 +48,15 @@ impl Slot {
     fn capture(&mut self, stamp: Instant, jpeg: &[u8]) {
         // Still drain and validate every UVC buffer. A skipped copy must
         // never advance the timestamp or sequence of the retained bytes.
-        if self.reader_until.is_none_or(|until| stamp >= until)
-            && self
+        if self.reader_until.is_none_or(|until| stamp >= until) {
+            self.retired = None;
+            if self
                 .last
                 .as_ref()
                 .is_some_and(|(at, _)| stamp.saturating_duration_since(*at) < IDLE_PERIOD)
-        {
-            return;
+            {
+                return;
+            }
         }
         self.store(stamp, jpeg);
     }
@@ -63,7 +66,18 @@ impl Slot {
         // an old JPEG just to overwrite it.
         let (at, frame) = self.last.get_or_insert_with(|| (stamp, Arc::default()));
         if Arc::get_mut(frame).is_none() {
-            *frame = Arc::default();
+            // The native publisher can hold the previous sample until it
+            // receives a replacement. Rotate one spare across that handoff.
+            // Slow readers keep their bytes and never delay UVC capture.
+            let mut next = self.retired.take().unwrap_or_default();
+            if Arc::get_mut(&mut next).is_none() {
+                next = Arc::default();
+            }
+            std::mem::swap(frame, &mut next);
+            if next.capacity() <= 256 * 1024 && self.reader_until.is_some_and(|until| stamp < until)
+            {
+                self.retired = Some(next);
+            }
         }
         let bytes = Arc::get_mut(frame).unwrap();
         bytes.clear();
@@ -79,6 +93,7 @@ impl Slot {
     }
     fn failed(&mut self, error: io::Error) {
         self.last = None;
+        self.retired = None;
         self.error = Some(error.to_string());
     }
 }
@@ -519,6 +534,56 @@ mod tests {
         assert!(s.error.is_none());
         assert_eq!(s.sequence, 3);
     }
+    #[test]
+    fn capture_reuses_two_buffers_across_native_publications() {
+        let mut slot = Slot::default();
+        let at = Instant::now();
+        let mut pixels = vec![0; 24 * 1024];
+        let mut addresses = [std::ptr::null(); 2];
+        let mut reader: Option<Arc<Vec<u8>>> = None;
+        for i in 0..300 {
+            let now = at + Duration::from_millis(i as u64 * 33);
+            pixels[0] = i as u8;
+            slot.capture(now, &pixels);
+            if let Some(old) = &reader {
+                assert_eq!(old[0], (i - 1) as u8);
+            }
+            reader = slot.request(now);
+            let bytes = reader.as_ref().unwrap();
+            if i < 2 {
+                addresses[i] = bytes.as_ptr();
+            } else {
+                assert_eq!(addresses[i % 2], bytes.as_ptr());
+            }
+            assert_eq!(bytes[0], i as u8);
+        }
+        assert_ne!(addresses[0], addresses[1]);
+        assert!(slot.retired.is_some());
+        drop(reader);
+        slot.capture(at + Duration::from_secs(12), &pixels);
+        assert!(slot.retired.is_none());
+    }
+
+    #[test]
+    fn capture_releases_oversized_and_failed_slots() {
+        let mut slot = Slot::default();
+        let at = Instant::now();
+        slot.store(at, &vec![1; 1_048_576]);
+        let huge = slot.request(at).unwrap();
+        slot.store(at, &[2]);
+        assert!(slot.retired.is_none());
+        let held = slot.request(at).unwrap();
+        slot.store(at, &[3]);
+        let also_held = slot.request(at).unwrap();
+        slot.store(at, &[4]);
+        assert_eq!(also_held.as_slice(), &[3]);
+        assert_eq!(held.as_slice(), &[2]);
+        assert_eq!(huge[0], 1);
+        slot.failed(io::ErrorKind::NotConnected.into());
+        assert!(slot.retired.is_none());
+        assert!(slot.last.is_none());
+    }
+
     #[test]
     fn variable_length_frames_recycle_storage_and_shed_oversized_buffers() {
         let mut slot = Slot::default();
