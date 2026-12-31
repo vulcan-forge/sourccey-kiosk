@@ -776,8 +776,11 @@ test("compact Home keeps its overview visible and removes redundant actions", as
     buttons.map((button) => button.boundingBox()),
   );
   expect(buttons).toHaveLength(3);
-  await expect(buttons[2]).toHaveAccessibleName("Battery information");
-  expect(sizes[2]!.x).toBeGreaterThan(Math.max(sizes[0]!.x, sizes[1]!.x));
+  await expect(buttons[0]).toHaveAccessibleName("Device stats");
+  await expect(buttons[1]).toHaveAccessibleName("Battery information");
+  await expect(buttons[2]).toHaveAccessibleName("Open network settings");
+  expect(sizes[0]!.x).toBeLessThan(sizes[1]!.x);
+  expect(sizes[1]!.x).toBeLessThan(sizes[2]!.x);
   expect(sizes[0]!.height).toBeGreaterThanOrEqual(44);
   expect(sizes[0]!.height).toBe(sizes[1]!.height);
   expect(sizes[0]!.width).toBe(sizes[1]!.width);

@@ -449,20 +449,6 @@ export function HeaderStatus() {
         <DeviceButton onOpen={() => open("temperature")} />
         <button
           type="button"
-          aria-label="Open network settings"
-          onClick={(event) => {
-            event.currentTarget.focus({ preventScroll: true });
-            open("network");
-          }}
-        >
-          <Icon name="network" />
-          <span className="header-status-label">
-            Network
-            <small>{compactAddress(sys?.ip) || "Status unavailable"}</small>
-          </span>
-        </button>
-        <button
-          type="button"
           aria-label="Battery information"
           onClick={(event) => {
             // WebKit can leave focus on the body when tapping a button.
@@ -474,6 +460,20 @@ export function HeaderStatus() {
           <span className="header-status-label">
             {battery.charging ? "Charging" : "Battery"}
             <small style={{ color: battery.color }}>{battery.level}</small>
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label="Open network settings"
+          onClick={(event) => {
+            event.currentTarget.focus({ preventScroll: true });
+            open("network");
+          }}
+        >
+          <Icon name="network" />
+          <span className="header-status-label">
+            Network
+            <small>{compactAddress(sys?.ip) || "Status unavailable"}</small>
           </span>
         </button>
       </div>
