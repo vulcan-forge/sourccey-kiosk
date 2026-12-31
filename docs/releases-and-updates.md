@@ -72,13 +72,25 @@ git fetch origin main &&
   gh workflow run manual-tests.yml --ref main -f candidate="$tag" -f next_sha="$sha"
 ```
 
-Once both native jobs have started their containers and are waiting for
-main, push the commit and tag together. Avoid a second dispatch while
-the first is waiting.
+As soon as the manual run appears on the expected parent with the
+correct target SHA, push the commit and tag together. The test runner
+can get to work while the ARM64 runners restore their caches. No fixed
+sleep or container readiness check is needed. Do not dispatch again
+while the first run is active.
 
 ```sh
-git push --atomic origin "$sha:refs/heads/main" "refs/tags/$tag"
+parent=$(git rev-parse "$sha^")
+title="Prewarmed $tag $sha"
+gh run list --workflow manual-tests.yml --branch main --commit "$parent" \
+  --event workflow_dispatch --json displayTitle,status \
+  --jq '.[] | select(.status != "completed") | .displayTitle' |
+  grep -Fxq "$title" &&
+  git push --atomic origin "$sha:refs/heads/main" "refs/tags/$tag"
 ```
+
+If the run is still being queued and the title is absent, repeat only
+this last block. Start the timer before the dispatch request, and record
+the push time separately.
 
 GitHub records the dispatch on the parent. Every job fetches the new main
 commit and checks its parent, inputs, trailer and clean checkout before
@@ -104,6 +116,12 @@ together under a key covering the robot tree, compiler and build scripts.
 It compares the restored tree with the checkout before running Cargo. A
 miss rebuilds the host with cached dependencies. Formatting, Clippy,
 native probes, test binaries and screen checks still run for each candidate.
+On a warm GTK runner, a second small cache holds the base archive
+without the compiler or libraries. Docker starts from this archive
+before restoring the large tool and Cargo caches. Its initial process
+only sleeps. Before running build commands, the action compares the two
+base archives and probes Cargo and GTK inside the container. A missing
+or incompatible base uses normal Docker startup.
 Only the build steps use this image.
 The signing and publishing runners start together. For prepared candidates,
 the runner validating the tag also downloads the pair, packages and signs it.
