@@ -205,7 +205,10 @@ impl Job {
             && s["stopping"] != true
             && (motion_allowed(s) || (!self.moving() && self != Self::Standard))
             && (s["lift_configured"] != false
-                || !matches!(self, Self::Full | Self::Qa | Self::Section("calibration" | "lift" | "wheels")))
+                || !matches!(
+                    self,
+                    Self::Full | Self::Qa | Self::Section("calibration" | "lift" | "wheels")
+                ))
             && match self {
                 Self::Section(key) => {
                     matches!(
@@ -226,7 +229,10 @@ impl Job {
     }
 
     pub(super) fn request(self, s: &Value, epoch: &str, confirmed: bool) -> Option<Value> {
-        if !self.allowed(s) || s["epoch"] != epoch || ((self.moving() || self == Self::Standard) && !confirmed) {
+        if !self.allowed(s)
+            || s["epoch"] != epoch
+            || ((self.moving() || self == Self::Standard) && !confirmed)
+        {
             return None;
         }
         let op = match self {
