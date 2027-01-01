@@ -1,6 +1,6 @@
 //! Feetech wire protocol. Runtime control uses a single bounded SYNC_READ.
-//! Stationary calibration addresses one motor at a time, with the former
-//! Python bus's five retries for communication failures only.
+//! Calibration addresses one motor at a time with up to five retries.
+//! Powered samples share a single deadline across all motors and attempts.
 use super::Arm;
 use std::{
     fs::File,
@@ -11,7 +11,7 @@ use std::{
 fn checksum(data: &[u8]) -> u8 {
     !data.iter().copied().fold(0u8, u8::wrapping_add)
 }
-pub(super) fn packet(id: u8, op: u8, args: &[u8], buf: &mut [u8; 32]) -> usize {
+pub(super) fn packet(id: u8, op: u8, args: &[u8], buf: &mut [u8]) -> usize {
     let n = args.len();
     buf[..5].copy_from_slice(&[255, 255, id, n as u8 + 2, op]);
     buf[5..5 + n].copy_from_slice(args);
@@ -46,10 +46,12 @@ fn context(id: u8, register: u8, err: Error) -> Error {
     )
 }
 
-fn read_reply(port: &mut File, mut buf: &mut [u8]) -> io::Result<()> {
-    let start = Instant::now();
+const READ_TIMEOUT: Duration = Duration::from_millis(20);
+const POWERED_ATTEMPT: Duration = Duration::from_millis(6);
+
+fn read_reply(port: &mut File, mut buf: &mut [u8], deadline: Instant) -> io::Result<()> {
     while !buf.is_empty() {
-        if start.elapsed().as_millis() >= 20 {
+        if Instant::now() >= deadline {
             return Err(ErrorKind::TimedOut.into());
         }
         match port.read(buf) {
@@ -64,8 +66,12 @@ fn read_reply(port: &mut File, mut buf: &mut [u8]) -> io::Result<()> {
                         events: libc::POLLIN,
                         revents: 0,
                     };
+                    let ms = deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .clamp(1, 2) as i32;
                     // SAFETY: a single live pollfd, owned port, bounded wait.
-                    if unsafe { libc::poll(&mut fd, 1, 2) } < 0 {
+                    if unsafe { libc::poll(&mut fd, 1, ms) } < 0 {
                         return Err(Error::last_os_error());
                     }
                 }
@@ -91,53 +97,97 @@ impl Arm {
         self.port.write_all(&msg[..n])
     }
 
-    fn receive_one<const N: usize>(&mut self, id: u8) -> io::Result<[u8; N]> {
+    fn receive_one<const N: usize>(&mut self, id: u8, deadline: Instant) -> io::Result<[u8; N]> {
         let mut reply = [0; 44];
         // Error packets can have status but no register payload.
-        read_reply(&mut self.port, &mut reply[..4])?;
+        read_reply(&mut self.port, &mut reply[..4], deadline)?;
         let len = reply[3] as usize + 4;
         if reply[..2] != [255, 255] || !(6..=reply.len()).contains(&len) {
             return Err(Error::new(ErrorKind::InvalidData, "invalid reply header"));
         }
-        read_reply(&mut self.port, &mut reply[4..len])?;
+        read_reply(&mut self.port, &mut reply[4..len], deadline)?;
         validate_reply(&reply[..len], id, N)?;
         let mut value = [0; N];
         value.copy_from_slice(&reply[5..5 + N]);
         Ok(value)
     }
 
-    fn read_stationary<const N: usize>(&mut self, id: u8, register: u8) -> io::Result<[u8; N]> {
+    fn read_motor<const N: usize>(
+        &mut self,
+        id: u8,
+        register: u8,
+        budget: Option<Instant>,
+    ) -> io::Result<[u8; N]> {
         let mut retries = 5;
         loop {
+            let now = Instant::now();
+            if budget.is_some_and(|end| now >= end) {
+                return Err(context(
+                    id,
+                    register,
+                    Error::new(ErrorKind::TimedOut, "powered sample timed out"),
+                ));
+            }
+            let deadline = match budget {
+                Some(end) => end.min(now + POWERED_ATTEMPT),
+                None => now + READ_TIMEOUT,
+            };
             self.send(id, 2, &[register, N as u8])
                 .map_err(|e| context(id, register, e))?;
-            match self.receive_one(id) {
+            match self.receive_one(id, deadline) {
                 Err(e)
                     if retries > 0
                         && matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::TimedOut) =>
                 {
+                    let pause = Duration::from_millis(if budget.is_some() { 2 } else { 5 });
+                    if budget.is_some_and(|end| Instant::now() + pause >= end) {
+                        return Err(context(id, register, e));
+                    }
                     if retries == 5 {
-                        eprintln!("{}; retrying stationary read", context(id, register, e));
+                        let phase = if budget.is_some() {
+                            "powered"
+                        } else {
+                            "stationary"
+                        };
+                        eprintln!("{}; retrying {phase} read", context(id, register, e));
                     }
                     retries -= 1;
-                    // Allow the old transaction to finish before send drains stale input.
-                    std::thread::sleep(Duration::from_millis(5));
+                    // Only repeat READ_DATA for the same ID and register.
+                    // Allow stale traffic to settle before send flushes input.
+                    std::thread::sleep(pause);
                 }
                 result => return result.map_err(|e| context(id, register, e)),
             }
         }
     }
 
-    // Feetech SYNC_READ requests each servo in ID order in one bus cycle.
-    pub(super) fn read_all<const N: usize>(&mut self, register: u8) -> io::Result<[[u8; N]; 6]> {
+    pub(super) fn read_calibration<const N: usize>(
+        &mut self,
+        register: u8,
+        powered: bool,
+    ) -> io::Result<[[u8; N]; 6]> {
+        let budget = powered.then(|| Instant::now() + READ_TIMEOUT);
         let first = self.side.first();
-        if self.homing_reads {
-            let mut values = [[0; N]; 6];
-            for (i, value) in values.iter_mut().enumerate() {
-                *value = self.read_stationary(first + i as u8, register)?;
+        let mut values = [[0; N]; 6];
+        for (i, value) in values.iter_mut().enumerate() {
+            let id = first + i as u8;
+            *value = self.read_motor(id, register, budget)?;
+            if budget.is_some_and(|end| Instant::now() >= end) {
+                return Err(context(
+                    id,
+                    register,
+                    Error::new(ErrorKind::TimedOut, "powered sample timed out"),
+                ));
             }
-            return Ok(values);
         }
+        Ok(values)
+    }
+
+    pub(super) fn read_all<const N: usize>(&mut self, register: u8) -> io::Result<[[u8; N]; 6]> {
+        if self.calibration_reads {
+            return self.read_calibration(register, self.enabled.is_some());
+        }
+        let first = self.side.first();
         let mut args = [register, N as u8, 0, 0, 0, 0, 0, 0];
         for (i, id) in args[2..].iter_mut().enumerate() {
             *id = first + i as u8;
@@ -147,7 +197,7 @@ impl Arm {
         let mut values = [[0; N]; 6];
         let bytes = &mut data[..6 * (N + 6)];
 
-        read_reply(&mut self.port, bytes)?;
+        read_reply(&mut self.port, bytes, Instant::now() + READ_TIMEOUT)?;
         for (i, reply) in bytes.chunks_exact(N + 6).enumerate() {
             let id = first + i as u8;
             validate_reply(reply, id, N).map_err(|e| context(id, register, e))?;

@@ -180,11 +180,14 @@ Remove these overrides and restart the idle service after testing.
    encoder coordinate from the old offset without first clearing limits.
    It verifies the saved profile and reads back the settings before completion.
    The existing lift calibration is retained. No powered movement is requested.
-   Stationary homing reads each servo individually. As in the Python bus,
-   a timeout or damaged reply allows up to five read retries. A valid servo
-   fault stops the operation immediately. Reads never replay an EEPROM write.
-   The host journal records transient read errors with motor and register.
-   Normal motion keeps its single grouped read and deadline.
+   All arm maintenance uses individually addressed reads, including the
+   post-lift fixture check, homing, QA, sweeps and return. Stationary reads
+   allow five retries on damaged or missing replies, as in the Python bus.
+   During powered travel and torque confirmation, the six motors and all
+   retry attempts share one 20 ms read deadline. A valid servo fault or
+   expired budget stops the operation. Read retries never repeat a goal,
+   torque or EEPROM write. Check the host journal for motor and register
+   details. Normal steering keeps its single grouped read and deadline.
    Check **Robot > Logs** for motor readings and the last job error.
 3. **Advanced** opens the powered calibration dialog. Verify the pose,
    support and clearance, then tap **Calibrate**. The host checks torque
@@ -498,4 +501,4 @@ fixture also needs `VULCAN_TEST_ZMQ` pointing to a trusted libzmq DLL.
 Run `cargo test --locked --all-features studio_ -- --include-ignored`.
 The opt-in manual ARM64 workflow exercises the native service without hardware.
 
-The local host operation `checkHoming` uses the same confirmed maintenance session and heartbeat as standard calibration. It checks both arms at rest, servo settings, lift feedback and proposed home offsets without writing a profile or servo registers. It cannot verify the physical pose, EEPROM writes or powered travel.
+The local host operation `checkHoming` uses the same confirmed maintenance session and heartbeat as standard calibration. It checks both arms at rest, servo settings, lift feedback, timed sweep feedback reads and proposed home offsets without writing a profile or servo registers. It cannot verify the physical pose, EEPROM writes or powered travel.

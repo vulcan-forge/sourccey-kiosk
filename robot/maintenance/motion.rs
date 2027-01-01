@@ -26,7 +26,7 @@ pub fn release(report: &mut Report<'_>) -> io::Result<()> {
     let mut result = Ok(());
     for side in SIDES {
         report(json!({"stage":format!("Releasing {} arm",name(side))}))?;
-        result = result.and(Arm::open(side).and_then(|mut a| a.release()));
+        result = result.and(Arm::open_for_calibration(side).and_then(|mut a| a.release()));
     }
     result
 }
@@ -38,7 +38,7 @@ fn powered<T>(
     run: impl FnOnce(&mut Arm, &mut Report<'_>) -> io::Result<T>,
 ) -> io::Result<T> {
     checkpoint(report)?;
-    arm.enable(profile)?;
+    arm.enable_checked(profile, &mut || checkpoint(report))?;
     let result = run(arm, report);
     // Neither cancellation nor a failed sample may skip cleanup.
     let hold = arm.hold();
@@ -235,7 +235,7 @@ fn calibrate_arm(
 ) -> io::Result<(ArmCalibration, [u16; 6])> {
     let label = name(side);
     report(json!({"stage":format!("Checking {label} fixture")}))?;
-    let mut arm = Arm::open(side)?;
+    let mut arm = Arm::open_for_calibration(side)?;
     let envelope = arm.envelope()?;
     checkpoint(report)?;
     arm.release()?;
@@ -407,7 +407,7 @@ fn check_fixtures(
 
 fn inspect_fixture(side: Side) -> io::Result<ArmCalibration> {
     let read = || {
-        let mut arm = Arm::open(side)?;
+        let mut arm = Arm::open_for_calibration(side)?;
         let limits = arm.envelope()?;
         Ok::<_, io::Error>((arm.raw()?, limits))
     };
@@ -517,8 +517,8 @@ fn passive_standard(root: &Path, report: &mut Report<'_>) -> io::Result<Option<P
 
 fn passive_capture(root: &Path, report: &mut Report<'_>, mode: CaptureMode) -> io::Result<Reading> {
     checkpoint(report)?;
-    let mut left = Arm::open(Side::Left)?;
-    let mut right = Arm::open(Side::Right)?;
+    let mut left = Arm::open_for_calibration(Side::Left)?;
+    let mut right = Arm::open_for_calibration(Side::Right)?;
     let limits = [left.envelope()?, right.envelope()?];
     let torque_off = [left.released()?, right.released()?];
     let released = torque_off == [true, true];
@@ -662,7 +662,7 @@ fn outputs(chip: Option<i32>) -> io::Result<Base> {
 }
 fn arms(profile: &Profile, report: &mut Report<'_>) -> io::Result<()> {
     for (side, cal) in SIDES.into_iter().zip(&profile.arms) {
-        let mut arm = Arm::open(side)?;
+        let mut arm = Arm::open_for_calibration(side)?;
         powered(&mut arm, cal, report, |a, r| {
             for (i, joint) in JOINTS.iter().enumerate() {
                 r(json!({"stage":format!("{} arm · {joint}",name(side))}))?;

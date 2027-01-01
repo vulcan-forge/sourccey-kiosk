@@ -163,8 +163,8 @@ fn commit<P: Port>(
 fn prepare(root: &Path, report: &mut Report<'_>) -> io::Result<([Arm; 2], Frames, Pose, Profile)> {
     checkpoint(report)?;
     let mut ports = [
-        Arm::open_for_homing(Side::Left)?,
-        Arm::open_for_homing(Side::Right)?,
+        Arm::open_for_calibration(Side::Left)?,
+        Arm::open_for_calibration(Side::Right)?,
     ];
     let old = [ports[0].frame()?, ports[1].frame()?];
     let first = [ports[0].pose()?, ports[1].pose()?];
@@ -209,6 +209,7 @@ pub(super) fn check_home(root: &Path, report: &mut Report<'_>) -> io::Result<()>
         for _ in 0..6 {
             checkpoint(report)?;
             let port = &mut ports[i];
+            port.check_sweep_feedback()?;
             if port.check_home_settings(old[i], target[i])? != locks {
                 return Err(io::Error::other(
                     "Servo settings changed during homing check",
@@ -230,8 +231,8 @@ pub(super) fn save_measured(
     report: &mut Report<'_>,
 ) -> io::Result<()> {
     let mut ports = [
-        Arm::open_for_homing(Side::Left)?,
-        Arm::open_for_homing(Side::Right)?,
+        Arm::open_for_calibration(Side::Left)?,
+        Arm::open_for_calibration(Side::Right)?,
     ];
     let old = [ports[0].frame()?, ports[1].frame()?];
     let pose = [ports[0].pose()?, ports[1].pose()?];

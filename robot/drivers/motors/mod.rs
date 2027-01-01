@@ -60,7 +60,7 @@ pub struct Arm {
     side: Side,
     port: File,
     enabled: Option<ArmCalibration>,
-    homing_reads: bool,
+    calibration_reads: bool,
 }
 impl Arm {
     pub fn open(side: Side) -> io::Result<Self> {
@@ -68,12 +68,12 @@ impl Arm {
             side,
             port: serial(side)?,
             enabled: None,
-            homing_reads: false,
+            calibration_reads: false,
         })
     }
-    pub(crate) fn open_for_homing(side: Side) -> io::Result<Self> {
+    pub(crate) fn open_for_calibration(side: Side) -> io::Result<Self> {
         let mut arm = Self::open(side)?;
-        arm.homing_reads = true;
+        arm.calibration_reads = true;
         Ok(arm)
     }
     pub fn probe(&mut self) -> io::Result<[u16; 6]> {
@@ -118,6 +118,21 @@ impl Arm {
         let mut targets = [None; 6];
         targets[index] = Some(goal);
         self.goals(targets)
+    }
+    // Read-only commissioning diagnostic. Exercise the same serial deadlines
+    // and register widths as the sweep without sending any actuator command.
+    pub(crate) fn check_sweep_feedback(&mut self) -> io::Result<()> {
+        if self.enabled.is_some() || !self.calibration_reads {
+            return Err(invalid("Expected idle calibration port"));
+        }
+        self.read_calibration::<28>(9, false)?;
+        if self.read_calibration::<1>(40, true)? != [[0]; 6] {
+            return Err(invalid("Torque changed during calibration check"));
+        }
+        self.read_calibration::<2>(42, true)?;
+        self.read_calibration::<2>(56, true)?;
+        self.read_calibration::<2>(69, true)?;
+        Ok(())
     }
     pub(crate) fn verify_step(&mut self, index: usize, goal: u16) -> io::Result<()> {
         let saved = u16::from_le_bytes(self.read_all::<2>(42)?[index]);
@@ -179,7 +194,13 @@ impl Arm {
             args[3 + i * 2] = on as u8;
         }
         self.send(254, 0x83, &args)?;
-        if self.read_all::<1>(40)? != [[on as u8]; 6] {
+        // During a transition, enabled alone cannot tell us if torque is on.
+        let confirmed = if self.calibration_reads {
+            self.read_calibration::<1>(40, true)?
+        } else {
+            self.read_all::<1>(40)?
+        };
+        if confirmed != [[on as u8]; 6] {
             return Err(invalid("torque change unconfirmed"));
         }
         Ok(())
@@ -207,6 +228,14 @@ impl Arm {
     /// Only after local authorization. Refuse stale calibration, wrong mode,
     /// over-permissive protection, and unverified hardware. Never write EEPROM.
     pub fn enable(&mut self, c: &ArmCalibration) -> io::Result<()> {
+        self.enable_checked(c, &mut || Ok(()))
+    }
+
+    pub(crate) fn enable_checked(
+        &mut self,
+        c: &ArmCalibration,
+        check: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
         if self.enabled.is_some() || c.side != self.side {
             return Err(invalid("invalid arm enable"));
         }
@@ -234,12 +263,38 @@ impl Arm {
             }
         }
         let now = c.hold_targets(self.raw()?)?;
+        check()?;
         self.goals(now.map(Some))?;
-        if self.read_all::<2>(42)?.map(u16::from_le_bytes) != now {
+        let goals = if self.calibration_reads {
+            self.read_calibration::<2>(42, true)?
+        } else {
+            self.read_all::<2>(42)?
+        };
+        if goals.map(u16::from_le_bytes) != now {
             return Err(invalid("hold goals not confirmed"));
         }
+        // Do not energize against a stale goal after delayed setup reads.
+        if self.calibration_reads {
+            let fresh = self
+                .read_calibration::<2>(56, true)?
+                .map(u16::from_le_bytes);
+            c.hold_targets(fresh)?;
+            if fresh
+                .into_iter()
+                .zip(now)
+                .any(|(v, g)| v.abs_diff(g) > crate::calibration::HOME_STABILITY_TICKS)
+            {
+                return Err(invalid("Pose changed before torque enable"));
+            }
+        }
+        // A delayed read must not outlive operator consent.
+        check()?;
         if let Err(e) = self.set_torque(true) {
-            let _ = self.set_torque(false);
+            if let Err(off) = self.set_torque(false) {
+                return Err(io::Error::other(format!(
+                    "{e}. Torque release unconfirmed: {off}"
+                )));
+            }
             return Err(e);
         }
         self.enabled = Some(c.clone());
@@ -311,23 +366,20 @@ mod tests {
                     }
                     continue;
                 }
-                assert_eq!(body[0], 0x82);
-                let mut out = vec![];
-                for &id in args {
-                    let i = id as usize - 1;
-                    let value = match reg {
-                        40 => u16::from(!released && torque),
-                        42 if missing_goal && i == 0 => 2047,
-                        42 => goals[i],
-                        56 => pose[i],
-                        69 => 5,
-                        _ => panic!("unexpected read {reg}"),
-                    };
-                    let mut buf = [0; 32];
-                    let size = packet(id, 0, &value.to_le_bytes()[..n], &mut buf);
-                    out.extend_from_slice(&buf[..size]);
-                }
-                source.write_all(&out).unwrap();
+                assert_eq!(body[0], 2);
+                let id = hdr[2];
+                let i = id as usize - 1;
+                let value = match reg {
+                    40 => u16::from(!released && torque),
+                    42 if missing_goal && i == 0 => 2047,
+                    42 => goals[i],
+                    56 => pose[i],
+                    69 => 5,
+                    _ => panic!("unexpected read {reg}"),
+                };
+                let mut buf = [0; 32];
+                let size = packet(id, 0, &value.to_le_bytes()[..n], &mut buf);
+                source.write_all(&buf[..size]).unwrap();
             }
             assert!(released);
             commands
@@ -337,7 +389,7 @@ mod tests {
                 side: Side::Left,
                 port,
                 enabled: Some(cal),
-                homing_reads: false,
+                calibration_reads: true,
             },
             peer,
         )
@@ -366,6 +418,150 @@ mod tests {
             assert_eq!(libc::tcsetattr(slave, libc::TCSANOW, &cfg), 0);
             assert_eq!(libc::fcntl(slave, libc::F_SETFL, libc::O_NONBLOCK), 0);
             (File::from_raw_fd(master), File::from_raw_fd(slave))
+        }
+    }
+
+    // Run the real driver against a raw pseudo-terminal. Each stage
+    // loses a reply once. A repeated goal or torque write fails the test.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn calibration_recovers_fixture_enable_sweep_return_and_release_reads() {
+        let (mut source, port) = pair();
+        let pose: [u16; 6] = [2047, 3800, 2047, 2047, 2047, 2047];
+        let peer = std::thread::spawn(move || {
+            let mut regs = [[0u8; 72]; 6];
+            for (i, r) in regs.iter_mut().enumerate() {
+                r[3..5].copy_from_slice(&MODEL[i].to_le_bytes());
+                r[9] = 1;
+                r[11..13].copy_from_slice(&4094u16.to_le_bytes());
+                for reg in [16, 28, 36] {
+                    r[reg] = 1;
+                }
+                r[56..58].copy_from_slice(&pose[i].to_le_bytes());
+            }
+            let mut writes = Vec::new();
+            let mut pending = vec![
+                (0, 3),
+                (0, 9),
+                (1, 40),
+                (1, 56),
+                (1, 9),
+                (2, 42),
+                (3, 40),
+                (4, 56),
+                (4, 69),
+                (4, 42),
+                (5, 56),
+                (6, 40),
+            ];
+            let mut hdr = [0; 4];
+            while source.read_exact(&mut hdr).is_ok() {
+                let mut body = vec![0; hdr[3] as usize];
+                source.read_exact(&mut body).unwrap();
+                let reg = body[1] as usize;
+                let n = body[2] as usize;
+                if body[0] == 0x83 {
+                    assert!(matches!(reg, 40 | 42));
+                    writes.push((reg, body[4]));
+                    for entry in body[3..body.len() - 1].chunks_exact(n + 1) {
+                        let r = &mut regs[entry[0] as usize - 1];
+                        r[reg..reg + n].copy_from_slice(&entry[1..]);
+                        if reg == 42 {
+                            r[56..58].copy_from_slice(&entry[1..]);
+                        }
+                    }
+                    continue;
+                }
+                assert_eq!(body[0], 2);
+                let id = hdr[2];
+                if id == 2 && pending.first() == Some(&(writes.len(), reg)) {
+                    pending.remove(0);
+                    continue;
+                }
+                let mut buf = [0; 44];
+                let size = packet(id, 0, &regs[(id - 1) as usize][reg..reg + n], &mut buf);
+                source.write_all(&buf[..size]).unwrap();
+            }
+            assert!(pending.is_empty(), "{pending:?}");
+            writes
+        });
+        let mut arm = Arm {
+            side: Side::Left,
+            port,
+            enabled: None,
+            calibration_reads: true,
+        };
+        let envelope = arm.envelope().unwrap();
+        arm.release().unwrap();
+        assert_eq!(arm.raw().unwrap(), pose);
+        let cal = ArmCalibration::from_fixture(Side::Left, pose, envelope).unwrap();
+        arm.enable(&cal).unwrap();
+        arm.step(0, 2097).unwrap();
+        assert_eq!(arm.raw().unwrap()[0], 2097);
+        assert_eq!(arm.current(0).unwrap(), 0);
+        arm.verify_step(0, 2097).unwrap();
+        arm.step(0, 2047).unwrap();
+        assert_eq!(arm.raw().unwrap(), pose);
+        arm.release().unwrap();
+        drop(arm);
+        assert_eq!(
+            peer.join().unwrap(),
+            [(40, 0), (42, 255), (40, 1), (42, 49), (42, 255), (40, 0)]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn powered_read_aborts_on_fault_or_deadline_and_runtime_does_not_retry() {
+        for (calibration_reads, fault) in [(true, true), (true, false), (false, false)] {
+            let (mut source, port) = pair();
+            let peer = std::thread::spawn(move || {
+                let mut count = 0;
+                let mut request = vec![0; if calibration_reads { 8 } else { 14 }];
+                while source.read_exact(&mut request).is_ok() {
+                    count += 1;
+                    assert!(count <= 6);
+                    if !calibration_reads {
+                        assert_eq!(&request[4..7], &[0x82, 56, 2]);
+                        continue;
+                    }
+                    assert_eq!(&request[2..7], &[7, 4, 2, 56, 2]);
+                    if fault {
+                        let mut buf = [0; 32];
+                        let n = packet(7, 8, &[], &mut buf);
+                        source.write_all(&buf[..n]).unwrap();
+                    }
+                }
+                count
+            });
+            let cal = ArmCalibration::from_fixture(
+                Side::Right,
+                [2047, 296, 2047, 2047, 2047, 2047],
+                [(1, 4094, 0); 6],
+            )
+            .unwrap();
+            let mut arm = Arm {
+                side: Side::Right,
+                port,
+                enabled: Some(cal),
+                calibration_reads,
+            };
+            let err = arm.raw().unwrap_err();
+            drop(arm);
+            let count = peer.join().unwrap();
+            if calibration_reads {
+                assert!(err.to_string().contains("motor 7, register 56"));
+            }
+            if fault {
+                assert!(err.to_string().contains("servo fault 0x08"));
+            } else {
+                assert_eq!(err.kind(), ErrorKind::TimedOut);
+            }
+            if !calibration_reads || fault {
+                assert_eq!(count, 1);
+            } else {
+                assert!((1..6).contains(&count));
+            }
         }
     }
 
@@ -426,7 +622,7 @@ mod tests {
             side: Side::Left,
             port,
             enabled: None,
-            homing_reads: true,
+            calibration_reads: true,
         };
         let old = [(1, 4094, 0); 6];
         let mut new = old;
@@ -470,7 +666,7 @@ mod tests {
                 side: Side::Right,
                 port,
                 enabled: None,
-                homing_reads: true,
+                calibration_reads: true,
             };
             let err = arm.read_all::<1>(55).unwrap_err().to_string();
             drop(arm);
@@ -507,7 +703,7 @@ mod tests {
             side: Side::Left,
             port,
             enabled: None,
-            homing_reads: true,
+            calibration_reads: true,
         };
         assert_eq!(
             arm.read_all::<1>(55).unwrap(),
