@@ -43,6 +43,7 @@ const LEASE: Duration = Duration::from_secs(2);
 const WRITE_LIMIT: Duration = Duration::from_millis(200);
 
 pub struct NativeCamera {
+    origin: Instant,
     address: SocketAddr,
     active: Arc<Demand>,
     latest: watch::Sender<Batch>,
@@ -50,6 +51,9 @@ pub struct NativeCamera {
 }
 
 impl NativeCamera {
+    pub fn snapshot_ms(&self, at: Instant) -> u64 {
+        Clock(self.origin).ms(at)
+    }
     /// Only called when LAN observations are enabled. Port conflicts and
     /// runtime startup failures leave ordinary protocol 3 available.
     pub fn bind(address: SocketAddr, profile: &Value) -> io::Result<Self> {
@@ -86,6 +90,7 @@ impl NativeCamera {
         };
         let address = listener.local_addr()?;
         let active = Arc::new(Demand::default());
+        let origin = Instant::now();
         let ready = active.clone();
         let events = source.clone();
         let (latest, mut batches) = watch::channel(Batch::default());
@@ -93,7 +98,7 @@ impl NativeCamera {
             .name("native-camera".into())
             .spawn(move || {
                 runtime.block_on(async move {
-                    let clock = Clock(Instant::now());
+                    let clock = Clock(origin);
                     loop {
                         tokio::select! {
                             accepted = listener.accept() => {
@@ -109,6 +114,7 @@ impl NativeCamera {
                 })
             })?;
         Ok(Self {
+            origin,
             address,
             active,
             latest,
@@ -234,6 +240,13 @@ struct Header<'a> {
     on_demand: bool,
     #[serde(skip)]
     negotiated: bool,
+    dataset: bool,
+    dataset_v1: bool,
+    dataset_pacing: bool,
+    #[serde(skip)]
+    interval: u64,
+    #[serde(skip)]
+    last_dataset: [u64; 5],
     #[serde(skip)]
     originals: [Original; 5],
     frames: Vec<Image>,
@@ -307,6 +320,25 @@ impl Header<'_> {
             Some(_) => return None,
             None => (request, None),
         };
+        // The recording lease is separate from ordinary preview rates.
+        // Validate the binding through the same policy and reject codec options.
+        let interval = match request.strip_prefix(self.binding) {
+            Some(" preview dataset15") => 60,
+            Some(" preview dataset10") => 92,
+            _ => 0,
+        };
+        let dataset =
+            interval != 0 || request.strip_suffix(" preview dataset") == Some(self.binding);
+        let demand;
+        let request = if dataset {
+            if video.is_some() || quality.is_some() || photos.is_some() {
+                return None;
+            }
+            demand=format!("{} preview front_left:15,front_bottom:15,front_right:15,wrist_left:15,wrist_right:15",self.binding);
+            demand.as_str()
+        } else {
+            request
+        };
         let id = nonce.parse::<u64>().ok()?;
         if id == 0
             || !nonce.bytes().all(|b| b.is_ascii_digit())
@@ -318,6 +350,11 @@ impl Header<'_> {
         {
             return None;
         }
+        if !dataset {
+            self.last_dataset = [0; 5];
+        }
+        self.interval = interval;
+        self.dataset = dataset;
         self.negotiated = quality.is_some();
         for (i, (cache, rate)) in self.originals.iter_mut().zip(policy.rates()).enumerate() {
             // A still request must also repair an evicted repeat reference.
@@ -373,6 +410,39 @@ impl Header<'_> {
                     .then_some((frame, age))
             })
             .chain(raw.map(|r| (&r.frame, now.saturating_sub(clock.ms(r.at)))));
+        if self.dataset {
+            // Share original MJPEG allocations with the vectored socket write.
+            // No resizer, inter-frame references or preview budget on this path.
+            let last = &mut self.last_dataset;
+            let interval = self.interval;
+            self.frames.extend(
+                live.filter(|((name, _), _)| raw.is_none_or(|r| r.frame.0 != *name))
+                    .filter(|((name, _), age)| {
+                        if interval == 0 {
+                            return true;
+                        }
+                        let Some(i) = NAMES.iter().position(|v| v == name) else {
+                            return false;
+                        };
+                        let stamp = now.saturating_sub(*age);
+                        if last[i] != 0 && stamp.saturating_sub(last[i]) < interval {
+                            return false;
+                        }
+                        last[i] = stamp;
+                        true
+                    })
+                    .map(|((name, jpeg), age)| Image {
+                        name,
+                        bytes: jpeg.len(),
+                        captured_ms: now - age,
+                        preview: false,
+                        previous_ms: None,
+                        repeat_ms: None,
+                        payload: jpeg.clone(),
+                    }),
+            );
+            return now;
+        }
         let repeated =
             |i: usize, frame: &Frame| self.negotiated && self.originals[i].bytes == *frame.1;
         preview.choose(
@@ -575,6 +645,11 @@ async fn serve(
         adaptive: true,
         on_demand: true,
         negotiated: false,
+        dataset: false,
+        dataset_v1: true,
+        dataset_pacing: true,
+        interval: 0,
+        last_dataset: [0; 5],
         originals: Default::default(),
         binding,
         nonce: 0,
@@ -653,7 +728,7 @@ async fn serve(
                     continue;
                 };
                 let now = clock.now();
-                if now.saturating_sub(image.captured_ms) >= 500 { continue; }
+                if header.dataset || now.saturating_sub(image.captured_ms) >= 500 { continue; }
                 if image.previous_ms.is_some() {switch.failures=0;}
                 header.frames.clear();
                 header.frames.push(image);
@@ -665,7 +740,7 @@ async fn serve(
             resized = resizes.next(&preview), if resizes.busy() => {
                 let Some(image) = resized? else {continue};
                 let now = clock.now();
-                if live_since.is_none() || now.saturating_sub(image.captured_ms) >= 500 { continue; }
+                if header.dataset || live_since.is_none() || now.saturating_sub(image.captured_ms) >= 500 { continue; }
                 header.frames.clear();
                 header.frames.push(image);
                 let bytes = header.send(&socket,clock,&mut metadata).await?;
@@ -697,7 +772,7 @@ async fn serve(
                 let now = header.select(&mut preview, clock, &batch, start, encoder.as_mut());
                 batch.jpeg.clear();
                 batch.raw = None;
-                resizes.submit(&preview, &mut header);
+                if !header.dataset {resizes.submit(&preview, &mut header);}
                 if header.frames.is_empty() { continue }
                 let bytes = header.send(&socket,clock,&mut metadata).await?;
                 for f in &header.frames { if !f.preview {preview.photo_sent(f.name);} }
@@ -711,6 +786,79 @@ async fn serve(
 #[cfg(test)]
 mod repeat_tests {
     use super::*;
+    #[test]
+    fn dataset_lease_preserves_all_originals_and_validates_binding() {
+        let mut policy = Preview::for_stream("robot:boot:v1".into());
+        let mut header = Header {
+            binding: "robot:boot:v1",
+            nonce: 0,
+            received_ms: 0,
+            sent_ms: 0,
+            h264: false,
+            adaptive: true,
+            on_demand: true,
+            negotiated: false,
+            dataset: false,
+            dataset_v1: true,
+            dataset_pacing: true,
+            interval: 0,
+            last_dataset: [0; 5],
+            originals: Default::default(),
+            frames: vec![],
+        };
+        assert!(header
+            .renew(b"other:boot:v1 preview dataset 1", 1, &mut policy)
+            .is_none());
+        assert!(header
+            .renew(
+                b"robot:boot:v1 preview dataset adaptive=2 1",
+                1,
+                &mut policy
+            )
+            .is_none());
+        assert!(header
+            .renew(b"robot:boot:v1 preview dataset 1", 1, &mut policy)
+            .is_some());
+        assert!(header.dataset && !header.negotiated);
+        let clock = Clock(Instant::now());
+        let start = Instant::now();
+        let jpeg = Arc::new(vec![255, 216, 255, 217]);
+        for _ in 0..30 {
+            let batch = Batch {
+                jpeg: NAMES
+                    .into_iter()
+                    .map(|n| ((n, jpeg.clone()), Instant::now()))
+                    .collect(),
+                raw: None,
+            };
+            header.select(&mut policy, &clock, &batch, start, None);
+            assert_eq!(header.frames.len(), 5);
+            assert!(header
+                .frames
+                .iter()
+                .all(|f| !f.preview && f.bytes == 4 && Arc::ptr_eq(&jpeg, &f.payload)));
+        }
+        assert!(header
+            .renew(b"robot:boot:v1 preview - 2", 2, &mut policy)
+            .is_some());
+        assert!(!header.dataset);
+        for (request, interval) in [
+            ("robot:boot:v1 preview dataset15 3", 60),
+            ("robot:boot:v1 preview dataset10 4", 92),
+        ] {
+            assert!(header.renew(request.as_bytes(), 4, &mut policy).is_some());
+            assert_eq!(header.interval, interval);
+            let batch = Batch {
+                jpeg: vec![((NAMES[0], jpeg.clone()), Instant::now())],
+                raw: None,
+            };
+            header.last_dataset = [0; 5];
+            header.select(&mut policy, &clock, &batch, start, None);
+            assert_eq!(header.frames.len(), 1);
+            header.select(&mut policy, &clock, &batch, start, None);
+            assert!(header.frames.is_empty());
+        }
+    }
     #[test]
     fn retries_back_off_and_are_bounded() {
         let mut switch = Switch::new();

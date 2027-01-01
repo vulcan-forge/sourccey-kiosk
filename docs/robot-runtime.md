@@ -50,6 +50,44 @@ is passive. `robot-control start` requests action acceptance and
 `robot-control stop` disarms. Never rely on a software stop alone. Keep
 the independent power cutoff accessible throughout any powered test.
 
+## Dim-room camera capture
+
+For a controlled indoor setup, set `SOURCCEY_CAMERA_PROFILE=dim-30` in
+`native.env` before the next idle host start. Leave it unset for normal
+automatic exposure. This profile is specific to Innomaker-U20CAM-720P cameras
+negotiating 30 FPS with gain already at zero. It leaves gain untouched,
+uses manual 33 ms exposure and gamma 140, and disables dynamic frame rate.
+It can overexpose brighter rooms and blur moving objects. Check a representative
+scene before recording. The host restores prior settings on normal stream
+close or failed setup. Remove the setting and restart the idle host to revert.
+
+Check `dim_30_active` and `capture_fps` in each camera's observation telemetry.
+Capture rate is independent of preview delivery and dataset recording rates.
+
+## Adaptive capture and native recording
+
+Set `SOURCCEY_CAMERA_PROFILE=adaptive-30` instead of `dim-30` for adaptive
+MJPEG on the same supported devices. Each camera starts at 33 ms and
+gamma 140. While streaming, its worker checks a reduced luminance image
+every 750 ms. After two matching readings it can shorten exposure, restore
+it up to 33 ms, or adjust gamma from 100 to 150 on front cameras or 190 on
+wrists. Gain stays untouched. Raw video skips metering. Verify image quality
+in the intended workspace before collecting training data.
+
+A native viewer can request the `preview dataset` lease after seeing
+`datasetV1`. It receives original camera JPEGs stamped on one host clock
+until it changes the subscription, disconnects or loses its observation
+lease. The viewer must handle gaps when source or network capacity is low.
+When the header advertises `datasetPacing`, the viewer can request
+`preview dataset15` or `preview dataset10` under congestion. These skip
+frames independently per feed with 60 or 92 ms minimum spacing to tolerate
+jitter at 30 FPS. Renew with `preview dataset` for unrestricted delivery.
+Recording does not modify the installed camera profile or command rate.
+
+LAN telemetry carries `motor_snapshot_ms` on the same process-local
+monotonic clock as camera captures. This marks the control state snapshot,
+which may contain earlier hardware readings. Discard history on reconnect.
+
 ## Studio connector
 
 The Rust service sends the discovery ID, a fresh boot UUID and a fixed

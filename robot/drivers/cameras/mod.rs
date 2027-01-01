@@ -29,6 +29,8 @@ const WARM_FOR: Duration = Duration::from_secs(4);
 
 pub(crate) mod dma;
 pub(crate) mod events;
+#[cfg(any(test, all(target_os = "linux", target_pointer_width = "64")))]
+mod exposure;
 pub mod yuyv;
 pub type Frame = (&'static str, Arc<Vec<u8>>);
 // Reset on each STREAMON. Count USB deliveries before idle sampling, and
@@ -37,6 +39,7 @@ pub type Frame = (&'static str, Arc<Vec<u8>>);
 struct CaptureStats {
     interval: Option<(u32, u32)>,
     auto_priority: Option<bool>,
+    dim_30: bool,
 
     fps: Option<f64>,
     delivered: u64,
@@ -244,7 +247,7 @@ impl Cameras {
                 let mut can_try_raw = true;
                 while !quit.load(Ordering::Relaxed) {
                     let raw = can_try_raw && slot.lock().unwrap().wants_yuyv(Instant::now());
-                    let res = capture(path, raw, &quit, |at, frame, mapped, stats| {
+                    let res = capture(path, raw, &quit, &slot, |at, frame, mapped, stats| {
                         let mut current = slot.lock().unwrap();
                         current.stats = stats;
                         if current.is_yuyv != raw {
@@ -349,7 +352,7 @@ impl Cameras {
             };
             result[name] = json!({"healthy":healthy,"age_s":age,"error":error,"sequence":sequence,
                 "interval":stats.interval,"capture_fps":stats.fps,
-                "exposure_auto_priority":stats.auto_priority,
+                "exposure_auto_priority":stats.auto_priority,"dim_30_active":stats.dim_30,
                 "dequeued":stats.delivered,"driver_gaps":stats.missed,
                 "invalid":stats.rejected,"superseded":stats.superseded,
                 "driver_age_ms":stats.driver_age_ms});
@@ -384,6 +387,7 @@ fn capture(
     _: &str,
     _: bool,
     _: &AtomicBool,
+    _: &Arc<Mutex<Slot>>,
     _: impl FnMut(Instant, &[u8], Option<dma::Lease>, CaptureStats) -> bool,
 ) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
@@ -525,6 +529,7 @@ mod v4l2 {
         path: &str,
         raw: bool,
         quit: &AtomicBool,
+        slot: &Arc<Mutex<Slot>>,
         mut publish: impl FnMut(Instant, &[u8], Option<dma::Lease>, CaptureStats) -> bool,
     ) -> io::Result<()> {
         let file = OpenOptions::new()
@@ -566,14 +571,6 @@ mod v4l2 {
         let mut meter = CaptureMeter::default();
         if call(fd, 21, &mut rate).is_ok() {
             stats.interval = CaptureStats::negotiated(rate[3], rate[4]);
-        }
-
-        // VIDIOC_G_CTRL, V4L2_CID_EXPOSURE_AUTO_PRIORITY. Some webcams
-        // permit variable cadence in automatic exposure modes. Query once
-        // per open and leave unsupported controls unknown.
-        let mut priority = [0x009a_0903u32, 0];
-        if call(fd, 27, &mut priority).is_ok() {
-            stats.auto_priority = Some(priority[1] != 0);
         }
 
         // Only opt-in raw streams can lend exported buffers. Keep the
@@ -639,6 +636,39 @@ mod v4l2 {
             return Err(io::Error::last_os_error());
         }
         let _stream = Stream(fd);
+        // Apply after STREAMON and restore before STREAMOFF, even on a format change.
+        let mode = std::env::var("SOURCCEY_CAMERA_PROFILE").unwrap_or_default();
+        let profile = if matches!(mode.as_str(), "dim-30" | "adaptive-30") {
+            let product = std::fs::canonicalize(path).ok().and_then(|device| {
+                let p = std::path::Path::new("/sys/class/video4linux")
+                    .join(device.file_name()?)
+                    .join("device/../product");
+                std::fs::read_to_string(p).ok()
+            });
+            let guard = product
+                .as_deref()
+                .filter(|p| p.trim() == "Innomaker-U20CAM-720P")
+                .and_then(|_| exposure::Profile::apply(fd, stats.interval));
+            if guard.is_none() {
+                eprintln!("{path}: dim-30 unavailable, using existing camera controls");
+            }
+            guard
+        } else {
+            None
+        };
+        stats.dim_30 = profile.is_some();
+        let _meter = if profile.is_some() && !raw && mode == "adaptive-30" {
+            exposure::Meter::start(&file, slot, path.contains("Wrist"))
+        } else {
+            None
+        };
+        // VIDIOC_G_CTRL, V4L2_CID_EXPOSURE_AUTO_PRIORITY. Some webcams
+        // permit variable cadence in automatic exposure modes. Query once
+        // per open and leave unsupported controls unknown.
+        let mut priority = [0x009a_0903u32, 0];
+        if call(fd, 27, &mut priority).is_ok() {
+            stats.auto_priority = Some(priority[1] != 0);
+        }
         let mut poll = libc::pollfd {
             fd,
             events: libc::POLLIN,

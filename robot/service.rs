@@ -56,6 +56,7 @@ fn mono() -> u64 {
 }
 const LOCK: &str = "/run/sourccey-motion.lock";
 struct Snapshot {
+    sampled: std::time::Instant,
     state: [Option<f32>; 16],
     travel_faults: sourccey_host::control::TravelFaults,
     status: ControlSnapshot,
@@ -279,6 +280,9 @@ fn publish(
             // Keep health, motors, grants and sensor telemetry on 5556.
             let routed =
                 routed || (cloud_ready && native.as_ref().is_some_and(|c| c.advertise(&mut data)));
+            if let Some(camera) = native.as_ref() {
+                data["motor_snapshot_ms"] = json!(camera.snapshot_ms(snapshot.sampled));
+            }
             let paced = paced && !routed;
             let selected = preview.as_mut().filter(|_| paced).map(|p| {
                 let frames: Vec<_> = captured.iter().map(|(f, _)| f.clone()).collect();
@@ -315,6 +319,7 @@ fn publish(
             caps.remove("preview_v1");
             caps.remove("native_camera_v1");
             data.as_object_mut().unwrap().remove("native_camera_active");
+            data.as_object_mut().unwrap().remove("motor_snapshot_ms");
             if redact {
                 data["control"]["actions_enabled"] = json!(true);
                 data["capabilities"]["motion_commands"] = json!(true);
@@ -502,6 +507,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         if now >= next_obs || changed || was != c.enabled() {
             if tx
                 .try_send(Snapshot {
+                    sampled: std::time::Instant::now(),
                     state: c.state(),
                     travel_faults: c.travel_faults(),
                     status: c.snapshot(),
