@@ -157,9 +157,10 @@ limits, GPIO chip identity, wiring and polarity before enabling powered tests.
 Secure the base with wheels clear and support both arms against a drop.
 Allow full travel. Keep everyone outside the motion area.
 
-For supervised bench work only, the full installation reads two settings in
-`/etc/sourccey-kiosk/native.env`. `SOURCCEY_NATIVE_MAINTENANCE=1` enables
-local motor maintenance and `SOURCCEY_NATIVE_GPIOCHIP` selects the verified
+Open **Settings > Calibration** on the installed Kiosk. Local maintenance
+no longer requires an environment switch. Both arms are checked before
+torque release. For supervised powered bench work, set
+`SOURCCEY_NATIVE_GPIOCHIP` in `/etc/sourccey-kiosk/native.env` to the verified
 RP1 chip number for the lift and wheels. A GPIO setting also makes base
 control available to the host. Keep network control and relay disabled.
 Remove these overrides and restart the idle service after testing.

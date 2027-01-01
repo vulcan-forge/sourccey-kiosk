@@ -351,10 +351,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let home = PathBuf::from(env::var_os("HOME").ok_or_else(|| io::Error::other("HOME not set"))?);
     let mut service = acquire(args, &home)?;
     let calibration = home.join(".local/share/sourccey/calibration/robots");
-    let chip = env::var("SOURCCEY_NATIVE_GPIOCHIP")
-        .ok()
-        .and_then(|v| v.parse::<i32>().ok())
-        .filter(|n| (0..=64).contains(n));
+    let chip = sourccey_host::control::kiosk::configured_chip();
     let allow_lan = flag("SOURCCEY_NATIVE_LAN_CONTROL");
     let mut cmd = if !flag("SOURCCEY_NATIVE_LAN") {
         None

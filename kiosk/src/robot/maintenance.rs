@@ -227,7 +227,7 @@ impl Guide {
                 }
                 let epoch = text(&s["epoch"]).to_owned();
                 drop(status);
-                if job.moving() {
+                if job.moving() || job == Job::Standard {
                     g.confirm(job, epoch);
                 } else {
                     g.run(job, &epoch, false);
@@ -257,7 +257,7 @@ impl Guide {
                     else {"The robot will move without recalibrating."};
                 (format!("Test {title}?"),format!("{description} {risk}"),"Start test")
             }
-            Job::Standard=>return,
+            Job::Standard=>("Standard calibration".to_owned(), "Both arms will release holding torque. A successful calibration replaces the saved profile.".to_owned(), "Calibrate"),
         };
         view.append(&label(&warning, "rk-warn"));
         if job == Job::Qa {
@@ -267,6 +267,7 @@ impl Guide {
         let check = gtk::CheckButton::new();
         check.add_css_class("rk-consent");
         let consent=match job {
+            Job::Standard=>"Both arms are supported in the calibration pose and the area is clear.",
             Job::Full=>"I understand the reset, the robot is posed and the full travel area is clear.",
             Job::Qa|Job::Section("calibration")=>"I accept the reset. The robot is posed on a secure stand with wheels and travel paths clear.",
             _=>"The robot is posed on a secure stand with wheels and travel paths clear.",
@@ -508,6 +509,8 @@ impl Guide {
                 "Update the robot runtime to use this screen."
             } else if !available(s) {
                 "Stop the active robot session first."
+            } else if motion_allowed(s) && s["lift_configured"] == false {
+                "Advanced calibration and lift or wheel tests require verified GPIO setup."
             } else if !motion_allowed(s) && self.qa {
                 "Motor maintenance is disabled on this robot. Individual sensor tests are available below."
             } else if !motion_allowed(s) {

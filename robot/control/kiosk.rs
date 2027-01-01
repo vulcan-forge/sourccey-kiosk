@@ -2,6 +2,18 @@
 //! Only a private Unix socket can request actions, never UDP discovery.
 //! The hardware thread has no socket I/O, waits or unbounded command queue.
 #[cfg(any(target_os = "linux", test))]
+fn installed_host(path: &std::path::Path) -> bool {
+    path == std::path::Path::new("/opt/sourccey-host/sourccey-host")
+}
+
+pub fn configured_chip() -> Option<i32> {
+    std::env::var("SOURCCEY_NATIVE_GPIOCHIP")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|n| (0..=64).contains(n))
+}
+
+#[cfg(any(target_os = "linux", test))]
 use serde_json::{json, Value};
 #[cfg(any(target_os = "linux", test))]
 use std::time::{Duration, Instant};
@@ -121,7 +133,7 @@ mod station {
             };
             let motion = section.is_none_or(|s| SECTIONS[..4].contains(&s));
             if motion && !motion_allowed {
-                return Err("Motor maintenance is disabled. Enable SOURCCEY_NATIVE_MAINTENANCE on the host first.");
+                return Err("Motor maintenance requires the installed Kiosk host.");
             }
             if motion && job != "untorque" {
                 if r["poseReady"] != true {
@@ -278,6 +290,7 @@ mod station {
     pub(super) struct State {
         pub(super) jobs: Shared,
         pub(super) motion_allowed: bool,
+        pub(super) lift_configured: bool,
         pub(super) paused: bool,
         sample_taken: Instant,
         last_finished: Option<Instant>,
@@ -294,6 +307,7 @@ mod station {
             Self {
                 jobs: Shared::default(),
                 motion_allowed: false,
+                lift_configured: false,
                 paused: false,
                 sample_taken: Instant::now(),
                 last_finished: None,
@@ -446,6 +460,16 @@ mod station {
                     if !ready || r["confirmed"] != true || r["epoch"] != self.epoch {
                         return Err("Confirm the current session with actions off.");
                     }
+                    if !self.lift_configured
+                        && (matches!(op, "full" | "qa")
+                            || (op == "qaSection"
+                                && matches!(
+                                    r["section"].as_str(),
+                                    Some("calibration" | "lift" | "wheels")
+                                )))
+                    {
+                        return Err("Verify and configure the lift and wheel GPIO chip first.");
+                    }
                     let out = jobs.begin(r, token(), self.motion_allowed)?;
                     self.epoch = token();
                     self.prompt = None;
@@ -482,7 +506,7 @@ mod station {
                     Ok((
                         json!({"protocol":1,"epoch":self.epoch,"mode":mode,"stopping":stopping,
                             "message":message,"sample":if fresh{self.sample.clone()}else{json!({})},
-                            "maintenance_available":!self.paused,"maintenance_handoff":true,
+                            "lift_configured":self.lift_configured,"maintenance_available":!self.paused,"maintenance_handoff":true,
                             "untorque_available":ready && !running && self.motion_allowed,
                             "maintenance":jobs.status,"qa_sections":SECTIONS,"qa_results":jobs.results,
                             "pair_prompt":self.prompt.as_ref().filter(|(_,until)|ready && !running && Instant::now()<*until).map(|(s,_)|s),
@@ -729,6 +753,20 @@ mod tests {
         assert!(!s.jobs.lock().unwrap().alive("new"));
     }
     #[test]
+    fn installed_host_can_calibrate_without_powered_gpio() {
+        assert!(!installed_host(std::path::Path::new(
+            "/opt/sourccey-host/sourccey-host-trial"
+        )));
+        let mut s = watching();
+        s.motion_allowed = installed_host(std::path::Path::new("/opt/sourccey-host/sourccey-host"));
+        let mut req = json!({"op":"full","epoch":"first","confirmed":true,"poseReady":true,"motionReady":true,"resetAcknowledged":true});
+        assert!(s.request(&req, 10., 0, token).is_err());
+        req["op"] = json!("calibrate");
+        assert!(s.request(&req, 10., 0, token).unwrap().1.is_none());
+        assert!(s.request(&pulse(), 10., 0, token).unwrap().1.is_some());
+    }
+
+    #[test]
     fn motion_acknowledgements_and_cancel_fences() {
         let mut s = watching();
         let mut q = qa("calibration");
@@ -737,6 +775,7 @@ mod tests {
         q["resetAcknowledged"] = json!(true);
         assert!(s.request(&q, 10., 0, token).is_err());
         s.motion_allowed = true;
+        s.lift_configured = true;
         for key in [
             "poseReady",
             "motionReady",
@@ -1253,7 +1292,10 @@ mod linux {
         let mut state = State::new(token());
         let mut prompts = super::pairing::Prompts::default();
         state.jobs = jobs;
-        state.motion_allowed = std::env::var("SOURCCEY_NATIVE_MAINTENANCE").as_deref() == Ok("1");
+        // Only the provisioned host serves local motor jobs. Trial binaries remain passive.
+        state.motion_allowed =
+            std::env::current_exe().is_ok_and(|path| super::installed_host(&path));
+        state.lift_configured = super::configured_chip().is_some();
         let lan = std::env::var("SOURCCEY_NATIVE_LAN").as_deref() == Ok("1");
         let mut poll =
             [listener.as_raw_fd(), if lan { udp.as_raw_fd() } else { -1 }].map(|fd| libc::pollfd {

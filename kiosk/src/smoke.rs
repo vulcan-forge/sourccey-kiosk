@@ -214,6 +214,9 @@ fn touchscreen() {
     tap(root, "Calibrate");
     assert_eq!(shell::route(), "calibrate");
     tap(root, "Settings");
+    tap(root, "Calibration");
+    assert_eq!(shell::route(), "calibrate");
+    tap(root, "Settings");
     tap(root, "Set New Password");
     let current = entry(root);
     assert!(keyboard::active());

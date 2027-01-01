@@ -260,6 +260,41 @@ fn calibrate_lift(
     LiftCalibration::from_stops(bottom, top)
 }
 
+// Check both actual servo envelopes before releasing either arm or moving
+// the lift. Never reuse a preflight pose for calibration after release.
+fn check_fixtures(
+    report: &mut Report<'_>,
+    mut inspect: impl FnMut(Side) -> io::Result<ArmCalibration>,
+) -> io::Result<()> {
+    let mut failures = Vec::new();
+    for side in SIDES {
+        report(json!({"stage":format!("Reading {} arm fixture", name(side))}))?;
+        if let Err(error) = inspect(side) {
+            failures.push(error.to_string());
+        }
+    }
+    checkpoint(report)?;
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "Calibration stopped before torque release. {}",
+            failures.join(". ")
+        )))
+    }
+}
+
+fn inspect_fixture(side: Side) -> io::Result<ArmCalibration> {
+    let read = || {
+        let mut arm = Arm::open(side)?;
+        let limits = arm.envelope()?;
+        Ok::<_, io::Error>((arm.raw()?, limits))
+    };
+    let (pose, limits) =
+        read().map_err(|e| io::Error::other(format!("{side:?} arm read failed: {e}")))?;
+    ArmCalibration::from_fixture(side, pose, limits)
+}
+
 pub fn calibrate(
     root: &Path,
     chip: Option<i32>,
@@ -273,6 +308,7 @@ pub fn calibrate(
         "calibrate" => &[false],
         _ => return Err(io::Error::other("Unknown calibration")),
     };
+    check_fixtures(report, inspect_fixture)?;
     let mut result: Option<Profile> = None;
     for (n, &full) in modes.iter().enumerate() {
         report(
@@ -426,6 +462,65 @@ pub fn qa(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn shoulder_fixture(side: Side, ticks: u16) -> io::Result<ArmCalibration> {
+        let mut pose = [2047; 6];
+        pose[1] = ticks;
+        let mut limits = [(1, 4094, 0); 6];
+        limits[1] = match side {
+            Side::Left => (53, 3800, -456),
+            Side::Right => (173, 3921, 541),
+        };
+        ArmCalibration::from_fixture(side, pose, limits)
+    }
+
+    #[test]
+    fn preflight_reports_both_encoder_mismatches_before_release() {
+        for (left, right) in [(3813, 167), (3808, 165)] {
+            let error = check_fixtures(&mut |_| Ok(()), |side| {
+                shoulder_fixture(side, if side == Side::Left { left } else { right })
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("before torque release"));
+            assert!(error.contains(&format!(
+                "Left shoulder lift (ID 2): {left} ticks, {} above maximum",
+                left - 3800
+            )));
+            assert!(error.contains(&format!(
+                "Right shoulder lift (ID 8): {right} ticks, {} below minimum",
+                173 - right
+            )));
+            assert!(error.len() <= 320);
+        }
+    }
+
+    #[test]
+    fn preflight_keeps_inclusive_limits_and_checks_operator_lease() {
+        check_fixtures(&mut |_| Ok(()), |side| {
+            shoulder_fixture(side, if side == Side::Left { 3800 } else { 173 })
+        })
+        .unwrap();
+        assert!(shoulder_fixture(Side::Left, 3801).is_err());
+        assert!(shoulder_fixture(Side::Right, 172).is_err());
+        let mut seen = Vec::new();
+        let mut calls = 0;
+        let result = check_fixtures(
+            &mut |_| {
+                calls += 1;
+                if calls > 1 {
+                    return Err(io::Error::other("expired"));
+                }
+                Ok(())
+            },
+            |side| {
+                seen.push(side);
+                shoulder_fixture(side, 3800)
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "expired");
+        assert_eq!(seen, [Side::Left]);
+    }
+
     #[test]
     fn feedback_detects_stall_wrong_direction_and_current() {
         let mut stalled = 0;

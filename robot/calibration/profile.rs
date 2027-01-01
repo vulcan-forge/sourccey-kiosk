@@ -153,6 +153,21 @@ impl ArmCalibration {
                 2047
             };
             let (lo, hi, offset) = limits[i];
+            // Present position and limits use the same servo coordinates.
+            // This comparison cannot detect physical contact with a stop.
+            if !(lo..=hi).contains(&pose[i]) {
+                let (edge, delta) = if pose[i] < lo {
+                    ("below minimum", lo - pose[i])
+                } else {
+                    ("above maximum", pose[i] - hi)
+                };
+                return Err(io::Error::other(format!(
+                    "{side:?} {} (ID {}): {} ticks, {delta} {edge} (servo range {lo}..{hi})",
+                    JOINTS[i].replace('_', " "),
+                    side.first() + i as u8,
+                    pose[i]
+                )));
+            }
             let base = i32::from(pose[i]) - anchor;
             let low = (nominal[i].0 + base).max(i32::from(lo)).max(1);
             let high = (nominal[i].1 + base).min(i32::from(hi)).min(4094);
@@ -160,7 +175,7 @@ impl ArmCalibration {
                 || high - low < (nominal[i].1 - nominal[i].0) * 9 / 10
             {
                 return Err(io::Error::other(format!(
-                    "{} fixture crosses encoder seam or hardware limits",
+                    "{side:?} {} fixture has insufficient usable travel within the encoder and servo limits",
                     JOINTS[i]
                 )));
             }

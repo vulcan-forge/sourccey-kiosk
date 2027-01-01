@@ -159,6 +159,7 @@ fn settings_nav(route: &str) -> gtk::ScrolledWindow {
             "speaker",
             "#fda4af",
         ),
+        ("calibrate", "Calibration", "Arms & lift", "robot", "#5ee0ae"),
         ("qa", "QA", "Robot motion tests", "check", "#fcd34d"),
         ("system", "System", "Updates & advanced", "chip", "#94a3b8"),
     ] {

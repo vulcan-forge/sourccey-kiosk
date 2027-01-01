@@ -204,6 +204,8 @@ impl Job {
             && !running(s)
             && s["stopping"] != true
             && (motion_allowed(s) || (!self.moving() && self != Self::Standard))
+            && (s["lift_configured"] != false
+                || !matches!(self, Self::Full | Self::Qa | Self::Section("calibration" | "lift" | "wheels")))
             && match self {
                 Self::Section(key) => {
                     matches!(
@@ -224,7 +226,7 @@ impl Job {
     }
 
     pub(super) fn request(self, s: &Value, epoch: &str, confirmed: bool) -> Option<Value> {
-        if !self.allowed(s) || s["epoch"] != epoch || (self.moving() && !confirmed) {
+        if !self.allowed(s) || s["epoch"] != epoch || ((self.moving() || self == Self::Standard) && !confirmed) {
             return None;
         }
         let op = match self {
@@ -293,6 +295,18 @@ mod tests {
         assert_eq!(chord(&["a", "w"]), "wa");
         assert_eq!(chord(&["a", "d"]), "");
         assert_eq!(chord(&["w", "a", "s"]), "");
+    }
+
+    #[test]
+    fn standard_requires_confirmation_but_no_lift_gpio() {
+        let mut s = host();
+        s["lift_configured"] = json!(false);
+        assert!(Job::Standard.request(&s, "A", false).is_none());
+        assert!(Job::Standard.request(&s, "A", true).is_some());
+        assert!(!Job::Full.allowed(&s));
+        assert!(!Job::Qa.allowed(&s));
+        assert!(!Job::Section("wheels").allowed(&s));
+        assert!(Job::Section("lidar").allowed(&s));
     }
 
     #[test]
