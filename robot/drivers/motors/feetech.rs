@@ -1,5 +1,5 @@
 //! Feetech wire protocol. Runtime control uses a single bounded SYNC_READ.
-//! Calibration addresses one motor at a time with up to five retries.
+//! Calibration addresses one motor at a time. Only reads can be retried.
 //! Powered samples share a single deadline across all motors and attempts.
 use super::Arm;
 use std::{
@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn checksum(data: &[u8]) -> u8 {
+pub(super) fn checksum(data: &[u8]) -> u8 {
     !data.iter().copied().fold(0u8, u8::wrapping_add)
 }
 pub(super) fn packet(id: u8, op: u8, args: &[u8], buf: &mut [u8]) -> usize {
@@ -49,14 +49,15 @@ fn context(id: u8, register: u8, err: Error) -> Error {
 const READ_TIMEOUT: Duration = Duration::from_millis(20);
 const POWERED_ATTEMPT: Duration = Duration::from_millis(6);
 
-fn read_reply(port: &mut File, mut buf: &mut [u8], deadline: Instant) -> io::Result<()> {
-    while !buf.is_empty() {
+pub(super) fn read_chunk(port: &mut File, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+    loop {
         if Instant::now() >= deadline {
             return Err(ErrorKind::TimedOut.into());
         }
         match port.read(buf) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
-            Ok(count) => buf = &mut buf[count..],
+            Ok(count) => return Ok(count),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 #[cfg(target_os = "linux")]
                 {
@@ -72,14 +73,16 @@ fn read_reply(port: &mut File, mut buf: &mut [u8], deadline: Instant) -> io::Res
                         .clamp(1, 2) as i32;
                     // SAFETY: a single live pollfd, owned port, bounded wait.
                     if unsafe { libc::poll(&mut fd, 1, ms) } < 0 {
-                        return Err(Error::last_os_error());
+                        let err = Error::last_os_error();
+                        if err.kind() != ErrorKind::Interrupted {
+                            return Err(err);
+                        }
                     }
                 }
             }
             Err(e) => return Err(e),
         }
     }
-    Ok(())
 }
 
 impl Arm {
@@ -97,19 +100,71 @@ impl Arm {
         self.port.write_all(&msg[..n])
     }
 
-    fn receive_one<const N: usize>(&mut self, id: u8, deadline: Instant) -> io::Result<[u8; N]> {
+    pub(super) fn receive_one<const N: usize>(
+        &mut self,
+        id: u8,
+        deadline: Instant,
+    ) -> io::Result<[u8; N]> {
+        // Keep overlapping headers after a truncated or corrupt frame.
+        // Never flush a following status packet by starting a new transaction.
         let mut reply = [0; 44];
-        // Error packets can have status but no register payload.
-        read_reply(&mut self.port, &mut reply[..4], deadline)?;
-        let len = reply[3] as usize + 4;
-        if reply[..2] != [255, 255] || !(6..=reply.len()).contains(&len) {
-            return Err(Error::new(ErrorKind::InvalidData, "invalid reply header"));
+        let mut used = 0;
+        let mut problem = None;
+        let mut expired = false;
+        loop {
+            let mut cursor = 0;
+            while used - cursor >= 4 {
+                let buf = &reply[cursor..used];
+                let len = buf[3] as usize + 4;
+                if buf[..2] != [255, 255] || buf[2] >= 254 || !(6..=reply.len()).contains(&len) {
+                    cursor += 1;
+                    continue;
+                }
+                if buf.len() < len {
+                    // Wait for the whole frame before interpreting any bytes
+                    // inside it. On timeout still surface a trailing fault.
+                    if !expired {
+                        break;
+                    }
+                    cursor += 1;
+                    continue;
+                }
+                if checksum(&buf[2..len]) != 0 {
+                    problem = Some("checksum mismatch");
+                    cursor += 1;
+                    continue;
+                }
+                cursor += len;
+                if buf[2] != id {
+                    continue;
+                }
+                if buf[4] != 0 {
+                    return Err(Error::other(format!("servo fault 0x{:02X}", buf[4])));
+                }
+                if len != N + 6 {
+                    problem = Some("unexpected payload length");
+                    continue;
+                }
+                if !expired {
+                    let mut value = [0; N];
+                    value.copy_from_slice(&buf[5..5 + N]);
+                    return Ok(value);
+                }
+            }
+            if expired {
+                return Err(match problem {
+                    Some(why) => Error::new(ErrorKind::InvalidData, why),
+                    None => ErrorKind::TimedOut.into(),
+                });
+            }
+            reply.copy_within(cursor..used, 0);
+            used -= cursor;
+            match read_chunk(&mut self.port, &mut reply[used..], deadline) {
+                Ok(count) => used += count,
+                Err(err) if err.kind() == ErrorKind::TimedOut => expired = true,
+                Err(err) => return Err(err),
+            }
         }
-        read_reply(&mut self.port, &mut reply[4..len], deadline)?;
-        validate_reply(&reply[..len], id, N)?;
-        let mut value = [0; N];
-        value.copy_from_slice(&reply[5..5 + N]);
-        Ok(value)
     }
 
     fn read_motor<const N: usize>(
@@ -118,7 +173,14 @@ impl Arm {
         register: u8,
         budget: Option<Instant>,
     ) -> io::Result<[u8; N]> {
-        let mut retries = 5;
+        // Python read_calibration requests ten retries for the EEPROM
+        // limits and offset, which share the 24-byte block starting at 9.
+        let attempts = if budget.is_none() && register == 9 && N == 24 {
+            11
+        } else {
+            6
+        };
+        let mut retries = attempts - 1;
         loop {
             let now = Instant::now();
             if budget.is_some_and(|end| now >= end) {
@@ -143,7 +205,7 @@ impl Arm {
                     if budget.is_some_and(|end| Instant::now() + pause >= end) {
                         return Err(context(id, register, e));
                     }
-                    if retries == 5 {
+                    if retries == attempts - 1 {
                         let phase = if budget.is_some() {
                             "powered"
                         } else {
@@ -195,13 +257,39 @@ impl Arm {
         self.send(254, 0x82, &args)?;
         let mut data = [0; 6 * 44];
         let mut values = [[0; N]; 6];
-        let bytes = &mut data[..6 * (N + 6)];
-
-        read_reply(&mut self.port, bytes, Instant::now() + READ_TIMEOUT)?;
-        for (i, reply) in bytes.chunks_exact(N + 6).enumerate() {
+        // A fault may have no payload. Parse the actual frame lengths as
+        // bytes arrive, retaining one SYNC_READ and one deadline per batch.
+        let deadline = Instant::now() + READ_TIMEOUT;
+        let (mut used, mut start) = (0, 0);
+        for (i, value) in values.iter_mut().enumerate() {
             let id = first + i as u8;
-            validate_reply(reply, id, N).map_err(|e| context(id, register, e))?;
-            values[i].copy_from_slice(&reply[5..5 + N]);
+            loop {
+                if used - start >= 4 {
+                    let len = data[start + 3] as usize + 4;
+                    if !(6..=44).contains(&len) {
+                        return Err(context(
+                            id,
+                            register,
+                            Error::new(ErrorKind::InvalidData, "invalid frame length"),
+                        ));
+                    }
+                    if used - start >= len {
+                        let reply = &data[start..start + len];
+                        validate_reply(reply, id, N).map_err(|e| context(id, register, e))?;
+                        value.copy_from_slice(&reply[5..5 + N]);
+                        start += len;
+                        break;
+                    }
+                }
+                used += read_chunk(&mut self.port, &mut data[used..], deadline)
+                    .map_err(|e| context(id, register, e))?;
+            }
+        }
+        if used != start {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "unexpected extra SYNC_READ data",
+            ));
         }
         Ok(values)
     }

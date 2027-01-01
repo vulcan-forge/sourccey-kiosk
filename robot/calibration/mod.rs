@@ -171,15 +171,15 @@ impl ArmCalibration {
             return Err(invalid());
         }
         let fraction = (raw - m.range_min) as f64 / (m.range_max - m.range_min) as f64;
-        let logical = if m.drive_mode == 1 {
-            1. - fraction
+        let normalized = if index == 5 {
+            fraction * 100.
         } else {
-            fraction
+            fraction * 200. - 100.
         };
-        Ok(if index == 5 {
-            logical * 100.
-        } else {
-            logical * 200. - 100.
+        Ok(match (m.drive_mode, index) {
+            (1, 5) => 100. - normalized,
+            (1, _) => -normalized,
+            _ => normalized,
         })
     }
     pub fn ticks(&self, index: usize, value: f64) -> io::Result<u16> {
@@ -188,13 +188,17 @@ impl ArmCalibration {
         if !(min..=100.).contains(&value) {
             return Err(invalid());
         }
-        let logical = (value - min) / (100. - min);
-        let fraction = if m.drive_mode == 1 {
-            1. - logical
+        // Python mirrors the input before scaling, then truncates once
+        // after adding the offset. The order matters at tick boundaries.
+        let numerator = if m.drive_mode == 1 {
+            100. - value
         } else {
-            logical
+            value - min
         };
-        Ok(m.range_min + (fraction * (m.range_max - m.range_min) as f64) as u16)
+        Ok(
+            (numerator / (100. - min) * f64::from(m.range_max - m.range_min)
+                + f64::from(m.range_min)) as u16,
+        )
     }
 }
 
@@ -238,6 +242,13 @@ mod tests {
             entries[key] = serde_json::json!({"id":side.first()+i as u8, "drive_mode":0,"homing_offset":-97,"range_min":100,"range_max":3100});
         }
         serde_json::to_vec(&entries).unwrap()
+    }
+    #[test]
+    fn python_inverted_tick_boundaries() {
+        let left = ArmCalibration::parse(&fixture(Side::Left), Side::Left).unwrap();
+        let right = ArmCalibration::parse(&fixture(Side::Right), Side::Right).unwrap();
+        assert_eq!(left.ticks(1, -36.).unwrap(), 2140);
+        assert_eq!(right.ticks(5, 32.).unwrap(), 2140);
     }
     #[test]
     fn positive_up_and_gripper() {

@@ -8,7 +8,6 @@ use std::{io, path::Path};
 struct JointBus {
     arm: Arm,
     cal: ArmCalibration,
-    enabled: bool,
     valid_at_startup: bool,
 }
 pub struct Hardware {
@@ -52,10 +51,9 @@ impl Hardware {
                     )?
                 };
                 let mut arm = Arm::open(side)?;
-                arm.probe()?;
                 // A resting servo can sit outside its calibrated travel. Keep the
                 // passive bus for valid joints but preserve the startup interlock.
-                let raw = arm.raw()?;
+                let raw = arm.startup_pose()?;
                 let pose = cal.observation(raw);
                 for (index, reading) in pose.iter().enumerate() {
                     if reading.is_none() {
@@ -73,7 +71,6 @@ impl Hardware {
                     valid_at_startup: pose.iter().all(Option::is_some),
                     arm,
                     cal,
-                    enabled: false,
                 })
             };
             load()
@@ -137,9 +134,8 @@ impl Board for Hardware {
         let chip = self.drive_chip().map_err(io::Error::other)?;
         self.base = Some(Base::open(chip, false)?);
         for bus in self.buses.iter_mut().flatten() {
-            if !bus.enabled {
+            if !bus.arm.enabled() {
                 bus.arm.enable(&bus.cal)?;
-                bus.enabled = true;
             }
         }
         Ok(())
@@ -182,15 +178,13 @@ impl Board for Hardware {
                 .ok_or_else(|| io::Error::other("Arm unavailable"))?;
             if a.untorque[i] == Some(true) {
                 bus.arm.release()?;
-                bus.enabled = false;
                 continue;
             }
-            if !bus.enabled {
+            if !bus.arm.enabled() {
                 if a.untorque[i] != Some(false) {
                     return Err(io::Error::other("Arm is released"));
                 }
                 bus.arm.enable(&bus.cal)?;
-                bus.enabled = true;
             }
             let goals = std::array::from_fn(|n| a.values[i * 6 + n].map(f64::from));
             if goals.iter().any(Option::is_some) {
@@ -225,7 +219,7 @@ impl Board for Hardware {
         }
         for (i, slot) in self.buses.iter_mut().enumerate() {
             if let Some(bus) = slot {
-                if parts[i] && bus.enabled {
+                if parts[i] && bus.arm.enabled() {
                     result = result.and(bus.arm.hold())
                 }
             }

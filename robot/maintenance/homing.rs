@@ -94,6 +94,7 @@ fn commit<P: Port>(
     drop(file);
     File::open(root)?.sync_all()?;
     let mut touched = [false; 2];
+    let mut rename_attempted = false;
     let result = (|| {
         for i in 0..2 {
             report(
@@ -118,9 +119,18 @@ fn commit<P: Port>(
             }
             verify([ports[0].pose()?, ports[1].pose()?], predicted, profile)?;
         }
-        Ok(())
+        profile.save(root, &mut || {
+            checkpoint(report)?;
+            rename_attempted = true;
+            Ok(())
+        })
     })();
     if let Err(error) = result {
+        // Rename or directory sync may have committed the new profile.
+        // Preserve the journal and do not roll hardware back in that case.
+        if rename_attempted {
+            return Err(error);
+        }
         // Never enable torque to recover. Do not overwrite a foreign frame.
         let mut restored = true;
         for i in (0..2).rev() {
@@ -153,9 +163,6 @@ fn commit<P: Port>(
         fs::remove_file(&journal)?;
         return Err(error);
     }
-    // The file rename is the commit point. Leave the journal on ambiguous
-    // disk errors so even a process restart cannot use an unmatched profile.
-    profile.save(root, &mut || Ok(()))?;
     fs::remove_file(&journal)?;
     File::open(root)?.sync_all()
 }
@@ -209,7 +216,7 @@ pub(super) fn check_home(root: &Path, report: &mut Report<'_>) -> io::Result<()>
         for _ in 0..6 {
             checkpoint(report)?;
             let port = &mut ports[i];
-            port.check_sweep_feedback()?;
+            port.check_sweep_feedback(old[i])?;
             if port.check_home_settings(old[i], target[i])? != locks {
                 return Err(io::Error::other(
                     "Servo settings changed during homing check",
@@ -228,14 +235,31 @@ pub(super) fn home(root: &Path, report: &mut Report<'_>) -> io::Result<()> {
 pub(super) fn save_measured(
     root: &Path,
     profile: &mut Profile,
+    fixtures: Pose,
     report: &mut Report<'_>,
 ) -> io::Result<()> {
     let mut ports = [
         Arm::open_for_calibration(Side::Left)?,
         Arm::open_for_calibration(Side::Right)?,
     ];
+    save_measured_ports(root, profile, fixtures, &mut ports, report)
+}
+
+pub(super) fn save_measured_ports(
+    root: &Path,
+    profile: &mut Profile,
+    fixtures: Pose,
+    ports: &mut [Arm; 2],
+    report: &mut Report<'_>,
+) -> io::Result<()> {
     let old = [ports[0].frame()?, ports[1].frame()?];
     let pose = [ports[0].pose()?, ports[1].pose()?];
+    // The first arm was released throughout the second sweep. Never
+    // adopt a shifted pose as a new reference for the EEPROM transaction.
+    for (i, label) in ["left", "right"].iter().enumerate() {
+        super::motion::return_verified(fixtures[i], pose[i])
+            .map_err(|e| io::Error::other(format!("{label} arm before save: {e}")))?;
+    }
     for (arm, frame) in profile.arms.iter_mut().zip(old) {
         for (m, (lo, hi, n)) in arm.motors.iter().zip(frame) {
             if m.range_min < lo || m.range_max > hi || m.homing_offset != n {
@@ -246,7 +270,7 @@ pub(super) fn save_measured(
         }
         arm.center_shoulder()?;
     }
-    commit(root, &mut ports, old, pose, profile, report)
+    commit(root, ports, old, pose, profile, report)
 }
 #[cfg(all(test, unix))]
 mod tests {
@@ -287,7 +311,14 @@ mod tests {
     }
     #[test]
     fn verifies_both_arms_or_rolls_back_and_interlocks_unconfirmed_recovery() {
-        for case in ["pass", "cancel", "rollback", "offline", "changed"] {
+        for case in [
+            "pass",
+            "cancel",
+            "late_cancel",
+            "rollback",
+            "offline",
+            "changed",
+        ] {
             let root = std::env::temp_dir().join(format!(
                 "home-{}-{}-{case}",
                 std::process::id(),
@@ -320,7 +351,17 @@ mod tests {
                 ports[1].raw[0] += 20;
             }
             let result = commit(&root, &mut ports, old, pose, &profile, &mut |v| {
-                if case == "cancel" && v["stage"] == "Setting right arm home" {
+                if (case == "cancel" && v["stage"] == "Setting right arm home")
+                    || (case == "late_cancel"
+                        && root.read_dir().is_ok_and(|mut files| {
+                            files.any(|e| {
+                                e.unwrap()
+                                    .path()
+                                    .extension()
+                                    .is_some_and(|ext| ext == "tmp")
+                            })
+                        }))
+                {
                     Err(io::Error::other("cancelled"))
                 } else {
                     Ok(())

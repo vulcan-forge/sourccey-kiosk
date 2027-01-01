@@ -9,6 +9,55 @@ entire trial. Hardware behavior, end-to-end timings, stop latency, GPIO polarity
 calibration and failure recovery still need measurements on a Pi 5. The branch packages Rust for full installs too.
 Use this trial first. It swaps only the service and leaves the installed UI in place.
 
+## Feetech bench commissioning
+
+Use an isolated bench supply and supported, unloaded motors with torque already
+off. Power down before changing wiring. Use the unprivileged kiosk account
+with the normal host stopped. The command takes the host and serial locks
+and refuses to run during updates. No Studio, LAN or kiosk control request
+can call this mode. Only the 1,000,000 baud STS setup is supported.
+Keep the commissioned robot disconnected during bench ID changes.
+
+```text
+sourccey-host --feetech-ids left scan 1
+sourccey-host --feetech-ids left split 1 20 --bench-all-may-change
+sourccey-host --feetech-ids left assign 20 gripper --isolated
+```
+
+These examples are independent operations. **Only scan is read-only.**
+
+* `scan` records five addressed model reads, including repeated responses,
+  status codes and undecodable bytes per window. Identical replies may
+  overlap electrically. Silence or a single response cannot prove isolation.
+* `split` is an experimental attempt to separate a shared ID. Select an
+  unused temporary address from 20 through 39. The first acknowledgement
+  advances the Python torque-off, unlock and ID-write sequence. There is one
+  ID write and no baud change. **All, some or none of the listeners may
+  change their persistent ID.** The command attempts to relock both addresses
+  even on errors. It reports `both_addresses_respond` only after readback.
+  This cannot determine the number of motors, their order, or which motor
+  changed. This experiment has only been tested against simulated buses.
+* `assign` requires physically isolating the intended motor. Use the joint
+  names in order below. The tool checks the model and derives the final ID
+  from the side and joint. A matching model alone cannot establish the joint.
+  Use this isolated workflow for deterministic commissioning.
+
+| Joint | Left | Right |
+| --- | --- | --- |
+| shoulder_pan | 1 | 7 |
+| shoulder_lift | 2 | 8 |
+| elbow_flex | 3 | 9 |
+| wrist_flex | 4 | 10 |
+| wrist_roll | 5 | 11 |
+| gripper | 6 | 12 |
+
+After any error, keep motion disabled. Isolate and check the motors for
+actual IDs and EEPROM lock state before further writes. Confirm the final
+layout after a power cycle, then verify calibration before enabling control.
+The original Python `setup_motor` assumes one motor and continues with a
+baud-rate write. Its broadcast scan collapses repeated ID keys. Neither
+reply order nor the split experiment supplies a unique device selector.
+
 ## Try the prebuilt package
 
 Use an already provisioned 64-bit Pi 5 running the current kiosk service with a
@@ -182,7 +231,10 @@ Remove these overrides and restart the idle service after testing.
    The existing lift calibration is retained. No powered movement is requested.
    All arm maintenance uses individually addressed reads, including the
    post-lift fixture check, homing, QA, sweeps and return. Stationary reads
-   allow five retries on damaged or missing replies, as in the Python bus.
+   allow five retries on damaged or missing replies and ten for the EEPROM
+   limits and offset block. The reader skips noise, damaged frames and
+   unrelated packets within the same deadline. A corrupt current with the high bit
+   set fails the check instead of being interpreted as a small current.
    During powered travel and torque confirmation, the six motors and all
    retry attempts share one 20 ms read deadline. A valid servo fault or
    expired budget stops the operation. Read retries never repeat a goal,
@@ -193,16 +245,31 @@ Remove these overrides and restart the idle service after testing.
    support and clearance, then tap **Calibrate**. The host checks torque
    and stability, re-homes the arms, saves defaults, moves the lift and sweeps
    each arm in turn. Each search advances in 50-tick increments and checks
-   goal and torque readback at the endpoint. A low-current stop must reach
+   goal and torque readback at every sample. A low-current stop must reach
    the final commanded goal within 45 ticks after at least 80% travel.
-   A return must reach home within eight ticks. A stalled return fails.
-   The host commits verified measured limits and centers the
+   Returns follow the Python linear ramp over 30 intervals at 100 ms
+   each, using more intervals on long moves to keep each step at most
+   50 ticks. If feedback lags, the ramp waits before advancing more than
+   100 ticks ahead. Reverse drift does not count toward travel. After the
+   final command the host monitors 500 ms of settling.
+   The last three readings must stay within 45 ticks of home and span at
+   most eight ticks. The host also verifies the final pose of all six
+   joints, the commanded goal, holding torque and current. An early stall,
+   excess current, lost consent or missed deadline aborts the operation.
+   Both arms must still match the original fixtures before the host
+   commits verified measured limits and centers the
    right shoulder encoder frame. A failed sweep can leave the verified home
    defaults in place. Do not use the robot until calibration is verified.
    If homing-pending.json remains in the calibration folder, keep motion off.
    Preserve that journal and profile.json for supervised recovery. Compare
    both arms' hardware settings with the journal before restoring a matched
    profile. Removing the journal alone cannot repair a partial write.
+   The host intentionally keeps the installed travel and protection limits,
+   uses sequential arms, returns the shoulder to the fixture between sweeps
+   and preserves the Studio protocol 3 mirrored jaw mapping. It does not
+   copy the Python connection-time PID writes, unlock EEPROM for routine
+   torque changes, or treat a servo fault as a successful endpoint.
+
 4. Full QA checks the IMU, repeats standard, advanced and standard calibration,
    retains the measured ranges, jogs twelve joints and tests lift feedback.
    Confirm all six wheel directions visually. A pass means commands completed.

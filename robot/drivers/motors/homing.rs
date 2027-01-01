@@ -4,7 +4,7 @@ use super::{invalid, Arm};
 use crate::calibration::homing::Envelope;
 use std::{io, thread, time::Duration};
 
-fn offset_word(n: i16) -> u16 {
+pub(super) fn offset_word(n: i16) -> u16 {
     n.unsigned_abs() | (u16::from(n < 0) << 11)
 }
 
@@ -67,6 +67,7 @@ impl Arm {
             if !self.released()? {
                 return Err(invalid("Torque changed during homing"));
             }
+            check()?;
             let (lo, hi, n) = to[i];
             let result: io::Result<()> = (|| {
                 self.calibration_write(i, 55, &[0])?;
@@ -74,11 +75,13 @@ impl Arm {
                     return Err(invalid("EEPROM unlock failed"));
                 }
                 if n != from[i].2 {
+                    check()?;
                     self.calibration_write(i, 31, &offset_word(n).to_le_bytes())?;
                 }
                 if (lo, hi) != (from[i].0, from[i].1) {
                     let [a, b] = lo.to_le_bytes();
                     let [c, d] = hi.to_le_bytes();
+                    check()?;
                     self.calibration_write(i, 9, &[a, b, c, d])?;
                 }
                 Ok(())

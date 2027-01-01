@@ -74,10 +74,7 @@ struct Service {
 fn flag(key: &str) -> bool {
     env::var(key).as_deref() == Ok("1")
 }
-fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
-    if args != ["--standalone"] {
-        return Err(io::Error::other("Expected --standalone"));
-    }
+fn hardware_lock() -> io::Result<File> {
     let lock = File::open(LOCK)?;
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::other("Another host owns the hardware"));
@@ -85,6 +82,13 @@ fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
     if Path::new("/run/sourccey-kiosk-updater/maintenance.json").try_exists()? {
         return Err(io::Error::other("Update maintenance active"));
     }
+    Ok(lock)
+}
+fn acquire(args: &[String], home: &Path) -> io::Result<Service> {
+    if args != ["--standalone"] {
+        return Err(io::Error::other("Expected --standalone"));
+    }
+    let lock = hardware_lock()?;
     let id: String = serde_json::from_slice(&fs::read(
         home.join(".config/sourccey-kiosk/device-id.json"),
     )?)?;
@@ -349,6 +353,27 @@ pub fn run(args: &[String]) -> io::Result<()> {
         libc::signal(libc::SIGINT, interrupt as *const () as usize);
     }
     let home = PathBuf::from(env::var_os("HOME").ok_or_else(|| io::Error::other("HOME not set"))?);
+    if args.first().is_some_and(|a| a == "--feetech-ids") {
+        let _lock = hardware_lock()?;
+        let check = || {
+            if !RUN.load(Ordering::Relaxed) {
+                return Err(io::Error::other("ID setup cancelled"));
+            }
+            Ok(())
+        };
+        if args.get(2).is_none_or(|op| op != "scan")
+            && home
+                .join(".local/share/sourccey/calibration/robots/homing-pending.json")
+                .try_exists()?
+        {
+            return Err(io::Error::other(
+                "Homing recovery required before ID changes",
+            ));
+        }
+        let result = sourccey_host::drivers::motors::commissioning::run(&args[1..], &check)?;
+        println!("{result}");
+        return Ok(());
+    }
     let mut service = acquire(args, &home)?;
     let calibration = home.join(".local/share/sourccey/calibration/robots");
     let chip = sourccey_host::control::kiosk::configured_chip();
@@ -439,12 +464,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
                     }
                     // Drop all motor descriptors while retaining the exclusive host lock.
                     drop(c);
+                    let mut last_stage = String::from("starting");
                     let mut report = |update: Value| {
                         if !RUN.load(Ordering::Relaxed)
                             || publisher.is_finished()
                             || !service.kiosk.maintenance_alive(id)
                         {
                             return Err(io::Error::other("Operator confirmation expired"));
+                        }
+                        if let Some(stage) = update["stage"].as_str() {
+                            last_stage = stage.to_owned();
                         }
                         if !update.is_null() {
                             service.kiosk.report(id, update)
@@ -455,6 +484,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
                     let summary = match result {
                         Ok(()) => json!({"stage":"Complete","result":"passed"}),
                         Err(e) => {
+                            // A cancelled lease discards late kiosk reports. Preserve cleanup failures.
+                            eprintln!("Maintenance {job} at {last_stage} failed: {e}");
                             json!({"stage":"Stopped","error":e.to_string(),"result":"failed"})
                         }
                     };

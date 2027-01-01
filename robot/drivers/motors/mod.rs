@@ -7,6 +7,8 @@ use std::{
     io::{self, Error, ErrorKind},
 };
 mod base;
+#[cfg(target_os = "linux")]
+pub mod commissioning;
 mod feetech;
 mod homing;
 pub use base::{body_velocity, wheels, Base, LiftSensor};
@@ -56,6 +58,27 @@ fn serial(_: Side) -> io::Result<File> {
     Err(unavailable())
 }
 
+fn checked_positions(words: [[u8; 2]; 6]) -> io::Result<[u16; 6]> {
+    let values = words.map(u16::from_le_bytes);
+    if values.iter().any(|x| *x > 4095) {
+        return Err(invalid("invalid servo position"));
+    }
+    Ok(values)
+}
+
+// Present_Current is unsigned, unlike Present_Speed. Never strip bit 15
+// and turn an invalid high sample into a plausible low-current reading.
+fn checked_current(id: u8, bytes: [u8; 2]) -> io::Result<u16> {
+    let raw = u16::from_le_bytes(bytes);
+    if raw & 0x8000 != 0 {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!("Feetech motor {id}, register 69: invalid current {raw}"),
+        ));
+    }
+    Ok(raw)
+}
+
 pub struct Arm {
     side: Side,
     port: File,
@@ -76,6 +99,19 @@ impl Arm {
         arm.calibration_reads = true;
         Ok(arm)
     }
+    // After maintenance a single missed grouped read used to remove an
+    // arm until restart. Retry only startup timeouts, never a servo fault.
+    pub(crate) fn startup_pose(&mut self) -> io::Result<[u16; 6]> {
+        for attempt in 0..=2 {
+            match self.probe().and_then(|_| self.raw()) {
+                Err(e) if e.kind() == ErrorKind::TimedOut && attempt < 2 => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                result => return result,
+            }
+        }
+        unreachable!()
+    }
     pub fn probe(&mut self) -> io::Result<[u16; 6]> {
         let result = self.read_all::<2>(3)?.map(u16::from_le_bytes);
         if result != MODEL {
@@ -84,11 +120,7 @@ impl Arm {
         Ok(result)
     }
     pub(crate) fn raw(&mut self) -> io::Result<[u16; 6]> {
-        let values = self.read_all::<2>(56)?.map(u16::from_le_bytes);
-        if values.iter().any(|x| *x > 4095) {
-            return Err(invalid("invalid servo position"));
-        }
-        Ok(values)
+        checked_positions(self.read_all::<2>(56)?)
     }
     pub fn feedback(&mut self, c: &ArmCalibration) -> io::Result<[f64; 6]> {
         if c.side != self.side {
@@ -101,13 +133,17 @@ impl Arm {
         Ok(out)
     }
     pub(crate) fn current(&mut self, index: usize) -> io::Result<u16> {
-        let raw = u16::from_le_bytes(self.read_all::<2>(69)?[index]);
-        if raw == u16::MAX {
-            return Err(invalid("invalid servo current"));
-        }
-        Ok(raw & 0x7fff)
+        checked_current(
+            self.side.first() + index as u8,
+            self.read_all::<2>(69)?[index],
+        )
     }
-    pub(crate) fn step(&mut self, index: usize, goal: u16) -> io::Result<()> {
+    pub(crate) fn step(
+        &mut self,
+        index: usize,
+        goal: u16,
+        check: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
         let Some(c) = &self.enabled else {
             return Err(invalid("arm disabled"));
         };
@@ -117,21 +153,65 @@ impl Arm {
         }
         let mut targets = [None; 6];
         targets[index] = Some(goal);
+        check()?;
         self.goals(targets)
     }
+    // Check the same model-specific protection limits before motion and
+    // during the read-only commissioning test, against the active frame.
+    fn verify_settings(&mut self, frame: crate::calibration::homing::Envelope) -> io::Result<()> {
+        let settings = self.read_all::<28>(9)?;
+        for (i, (lo, hi, n)) in frame.into_iter().enumerate() {
+            let bytes = settings[i];
+            let word = |reg: usize| u16::from_le_bytes([bytes[reg - 9], bytes[reg - 8]]);
+            let offset = homing::offset_word(n);
+            let (torque, current) = match i {
+                1 | 2 => (2000, 4200),
+                5 => (500, 400),
+                _ => (1500, 1500),
+            };
+            if word(9) > lo
+                || word(11) < hi
+                || word(11) > 4095
+                || word(31) != offset
+                || bytes[33 - 9] != 0
+                || !(1..=torque).contains(&word(16))
+                || !(1..=current).contains(&word(28))
+                || !(1..=25).contains(&bytes[36 - 9])
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "Feetech motor {}: servo EEPROM conflicts with commissioning profile",
+                        self.side.first() + i as u8
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     // Read-only commissioning diagnostic. Exercise the same serial deadlines
     // and register widths as the sweep without sending any actuator command.
-    pub(crate) fn check_sweep_feedback(&mut self) -> io::Result<()> {
+    pub(crate) fn check_sweep_feedback(
+        &mut self,
+        frame: crate::calibration::homing::Envelope,
+    ) -> io::Result<()> {
         if self.enabled.is_some() || !self.calibration_reads {
             return Err(invalid("Expected idle calibration port"));
         }
-        self.read_calibration::<28>(9, false)?;
+        self.verify_settings(frame)?;
         if self.read_calibration::<1>(40, true)? != [[0]; 6] {
             return Err(invalid("Torque changed during calibration check"));
         }
         self.read_calibration::<2>(42, true)?;
-        self.read_calibration::<2>(56, true)?;
-        self.read_calibration::<2>(69, true)?;
+        checked_positions(self.read_calibration::<2>(56, true)?)?;
+        for (i, word) in self
+            .read_calibration::<2>(69, true)?
+            .into_iter()
+            .enumerate()
+        {
+            checked_current(self.side.first() + i as u8, word)?;
+        }
         Ok(())
     }
     pub(crate) fn verify_step(&mut self, index: usize, goal: u16) -> io::Result<()> {
@@ -205,6 +285,9 @@ impl Arm {
         }
         Ok(())
     }
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled.is_some()
+    }
     pub fn release(&mut self) -> io::Result<()> {
         // An active arm was already identified by enable(). A failed extra
         // probe must not prevent torque-off during error cleanup.
@@ -240,28 +323,7 @@ impl Arm {
             return Err(invalid("invalid arm enable"));
         }
         self.probe()?;
-        let settings = self.read_all::<28>(9)?;
-        for (i, m) in c.motors.iter().enumerate() {
-            let bytes = settings[i];
-            let word = |reg: usize| u16::from_le_bytes([bytes[reg - 9], bytes[reg - 8]]);
-            let offset = m.homing_offset.unsigned_abs() | (u16::from(m.homing_offset < 0) << 11);
-            let (torque, current) = match i {
-                1 | 2 => (2000, 4200),
-                5 => (500, 400),
-                _ => (1500, 1500),
-            };
-            if word(9) > m.range_min
-                || word(11) < m.range_max
-                || word(11) > 4095
-                || word(31) != offset
-                || bytes[33 - 9] != 0
-                || !(1..=torque).contains(&word(16))
-                || !(1..=current).contains(&word(28))
-                || !(1..=25).contains(&bytes[36 - 9])
-            {
-                return Err(invalid("servo EEPROM conflicts with commissioning profile"));
-            }
-        }
+        self.verify_settings(c.envelope())?;
         let now = c.hold_targets(self.raw()?)?;
         check()?;
         self.goals(now.map(Some))?;
@@ -274,10 +336,12 @@ impl Arm {
             return Err(invalid("hold goals not confirmed"));
         }
         // Do not energize against a stale goal after delayed setup reads.
-        if self.calibration_reads {
-            let fresh = self
-                .read_calibration::<2>(56, true)?
-                .map(u16::from_le_bytes);
+        {
+            let fresh = if self.calibration_reads {
+                checked_positions(self.read_calibration::<2>(56, true)?)?
+            } else {
+                self.raw()?
+            };
             c.hold_targets(fresh)?;
             if fresh
                 .into_iter()
@@ -319,7 +383,7 @@ impl Arm {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use tests::simulated_pan;
+pub(crate) use tests::{simulated_follower, simulated_pan, simulated_pan_return};
 
 #[cfg(test)]
 mod tests {
@@ -327,8 +391,90 @@ mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
     use std::io::{Read, Write};
+    #[test]
+    fn unsigned_current_and_position_validation() {
+        for n in [0u16, 2, 75, 76, 375, 376, 1001] {
+            assert_eq!(checked_current(1, n.to_le_bytes()).unwrap(), n);
+        }
+        for n in [0x8000u16, 0x8002, 0xffff] {
+            assert!(checked_current(1, n.to_le_bytes()).is_err());
+        }
+        assert!(checked_positions([4095u16.to_le_bytes(); 6]).is_ok());
+        assert!(checked_positions([4096u16.to_le_bytes(); 6]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn calibration_resync_keeps_fragmented_reply_and_fault_without_reissuing() {
+        for (fault, truncated_length) in [(false, 4), (true, 4), (true, 26)] {
+            let (mut source, port) = pair();
+            let peer = std::thread::spawn(move || {
+                let mut request = [0; 8];
+                for id in 1..=6 {
+                    source.read_exact(&mut request).unwrap();
+                    assert_eq!(&request[2..7], &[id, 4, 2, 55, 1]);
+                    let mut buf = [0; 32];
+                    if id == 1 {
+                        source.write_all(&[0x81, 255, 3, 255]).unwrap();
+                        let n = packet(6, 0, &[0], &mut buf);
+                        source.write_all(&buf[..n]).unwrap();
+                        let bad = packet(id, 0, &[0], &mut buf);
+                        buf[bad - 1] ^= 1;
+                        source.write_all(&buf[..bad]).unwrap();
+                        // A truncated packet overlaps the beginning of the next reply.
+                        let ack = packet(id, 0, &[], &mut buf);
+                        source.write_all(&buf[..ack]).unwrap();
+                        source
+                            .write_all(&[255, 255, id, truncated_length, 0, 1])
+                            .unwrap();
+                    }
+                    let n = if fault {
+                        packet(id, 8, &[], &mut buf)
+                    } else {
+                        packet(id, 0, &[1], &mut buf)
+                    };
+                    source.write_all(&buf[..3]).unwrap();
+                    source.write_all(&buf[3..n]).unwrap();
+                    if fault {
+                        break;
+                    }
+                }
+                assert!(source.read_exact(&mut request).is_err());
+            });
+            let mut arm = Arm {
+                side: Side::Left,
+                port,
+                enabled: None,
+                calibration_reads: true,
+            };
+            let r = arm.read_all::<1>(55);
+            drop(arm);
+            peer.join().unwrap();
+            if fault {
+                assert!(r.unwrap_err().to_string().contains("servo fault 0x08"));
+            } else {
+                assert_eq!(r.unwrap(), [[1]; 6]);
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn simulated_pan(
+        stop: u16,
+        missing_goal: bool,
+        torque: bool,
+    ) -> (Arm, std::thread::JoinHandle<Vec<u16>>) {
+        pan_bus(2047, stop, missing_goal, torque)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn simulated_pan_return() -> (Arm, std::thread::JoinHandle<Vec<u16>>) {
+        pan_bus(3093, 2059, false, true)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pan_bus(
+        initial: u16,
         stop: u16,
         missing_goal: bool,
         torque: bool,
@@ -337,6 +483,7 @@ mod tests {
         let mut pose = [2047; 6];
         pose[1] = 3800;
         let cal = ArmCalibration::from_fixture(Side::Left, pose, [(1, 4094, 0); 6]).unwrap();
+        pose[0] = initial;
         let peer = std::thread::spawn(move || {
             let mut goals = pose;
             let mut commands = vec![];
@@ -361,7 +508,13 @@ mod tests {
                                 commands.push(goal);
                             }
                             goals[i] = goal;
-                            pose[i] = if i == 0 { goal.min(stop) } else { goal };
+                            pose[i] = if i != 0 {
+                                goal
+                            } else if initial > stop {
+                                goal.max(stop)
+                            } else {
+                                goal.min(stop)
+                            };
                         }
                     }
                     continue;
@@ -374,7 +527,7 @@ mod tests {
                     42 if missing_goal && i == 0 => 2047,
                     42 => goals[i],
                     56 => pose[i],
-                    69 => 5,
+                    69 => 2,
                     _ => panic!("unexpected read {reg}"),
                 };
                 let mut buf = [0; 32];
@@ -396,7 +549,129 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn pair() -> (File, File) {
+    pub(crate) fn simulated_follower(side: Side) -> (Arm, std::thread::JoinHandle<()>) {
+        let (mut source, port) = pair();
+        let peer = std::thread::spawn(move || {
+            let mut pose = [2047; 6];
+            pose[1] = if side == Side::Left { 3800 } else { 296 };
+            let mut frame = ArmCalibration::homed(side, pose, [(1, 4094, 0); 6])
+                .unwrap()
+                .envelope();
+            // Pan already has a negative homing offset at fixture start.
+            let mut old = [(1, 4094, 0); 6];
+            old[0].2 = -1902;
+            frame[0].2 = old[0].2;
+            let mut encoders = crate::calibration::homing::translated(pose, old, frame);
+            if side == Side::Left {
+                encoders[1] += 2;
+            }
+            let mut regs = [[0u8; 72]; 6];
+            for (i, r) in regs.iter_mut().enumerate() {
+                let (lo, hi, offset) = frame[i];
+                for (reg, val) in [
+                    (3, MODEL[i]),
+                    (9, lo),
+                    (11, hi),
+                    (16, 1),
+                    (28, 1),
+                    (31, homing::offset_word(offset)),
+                    (56, encoders[i]),
+                    (69, 2),
+                ] {
+                    r[reg..reg + 2].copy_from_slice(&val.to_le_bytes());
+                }
+                r[36] = 1;
+                r[55] = 1;
+            }
+            let mut hdr = [0; 4];
+            while source.read_exact(&mut hdr).is_ok() {
+                let mut body = vec![0; hdr[3] as usize];
+                source.read_exact(&mut body).unwrap();
+                let reg = body[1] as usize;
+                let n = body[2] as usize;
+                match body[0] {
+                    2 => {
+                        let id = hdr[2];
+                        let r = &regs[(id - side.first()) as usize];
+                        let mut buf = [0; 44];
+                        let size = packet(id, 0, &r[reg..reg + n], &mut buf);
+                        source.write_all(&buf[..size]).unwrap();
+                    }
+                    0x83 => {
+                        for entry in body[3..body.len() - 1].chunks_exact(n + 1) {
+                            let i = (entry[0] - side.first()) as usize;
+                            let r = &mut regs[i];
+                            let word = |i: usize| u16::from_le_bytes([r[i], r[i + 1]]);
+                            match reg {
+                                40 => {
+                                    assert_eq!(r[55], 1);
+                                    if side == Side::Right && i == 1 && r[40] == 1 && entry[1] == 0
+                                    {
+                                        let rest = word(9) - 1;
+                                        r[56..58].copy_from_slice(&rest.to_le_bytes());
+                                    }
+                                }
+                                42 => {
+                                    let goal = u16::from_le_bytes([entry[1], entry[2]]);
+                                    assert!((word(9)..=word(11)).contains(&goal));
+                                    if r[40] == 0 {
+                                        assert!(word(56).abs_diff(goal) <= 8);
+                                        r[42..44].copy_from_slice(&goal.to_le_bytes());
+                                        continue;
+                                    }
+                                    // Stops just short of commanded travel. Keep the
+                                    // unswept home side free on lift and gripper.
+                                    let (mut low, mut high, _) = frame[i];
+                                    if (i != 1 || side == Side::Left)
+                                        && (i != 5 || side == Side::Right)
+                                    {
+                                        low += 10;
+                                    }
+                                    if (i != 1 || side == Side::Right)
+                                        && (i != 5 || side == Side::Left)
+                                    {
+                                        high -= 10;
+                                    }
+                                    let actual = goal.clamp(low, high);
+                                    r[56..58].copy_from_slice(&actual.to_le_bytes());
+                                }
+                                55 => assert_eq!(r[40], 0),
+                                9 | 31 => {
+                                    assert_eq!((r[40], r[55]), (0, 0));
+                                    if reg == 31 {
+                                        let signed = |v: u16| {
+                                            i32::from(v & 2047) * if v & 2048 != 0 { -1 } else { 1 }
+                                        };
+                                        let shifted = (i32::from(word(56)) + signed(word(31))
+                                            - signed(u16::from_le_bytes([entry[1], entry[2]])))
+                                        .rem_euclid(4096)
+                                            as u16;
+                                        r[56..58].copy_from_slice(&shifted.to_le_bytes());
+                                    }
+                                }
+                                _ => panic!("unexpected register {reg}"),
+                            }
+                            r[reg..reg + n].copy_from_slice(&entry[1..]);
+                        }
+                    }
+                    _ => panic!("unexpected operation"),
+                }
+            }
+            assert!(regs.iter().all(|r| r[40] == 0 && r[55] == 1));
+        });
+        (
+            Arm {
+                side,
+                port,
+                enabled: None,
+                calibration_reads: true,
+            },
+            peer,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn pair() -> (File, File) {
         use std::os::fd::FromRawFd;
         let (mut master, mut slave) = (-1, -1);
         // SAFETY: openpty creates two descriptors; configure the slave as
@@ -496,11 +771,14 @@ mod tests {
         assert_eq!(arm.raw().unwrap(), pose);
         let cal = ArmCalibration::from_fixture(Side::Left, pose, envelope).unwrap();
         arm.enable(&cal).unwrap();
-        arm.step(0, 2097).unwrap();
+        assert!(arm
+            .step(0, 2097, &mut || Err(io::Error::other("cancelled")))
+            .is_err());
+        arm.step(0, 2097, &mut || Ok(())).unwrap();
         assert_eq!(arm.raw().unwrap()[0], 2097);
         assert_eq!(arm.current(0).unwrap(), 0);
         arm.verify_step(0, 2097).unwrap();
-        arm.step(0, 2047).unwrap();
+        arm.step(0, 2047, &mut || Ok(())).unwrap();
         assert_eq!(arm.raw().unwrap(), pose);
         arm.release().unwrap();
         drop(arm);
@@ -508,6 +786,84 @@ mod tests {
             peer.join().unwrap(),
             [(40, 0), (42, 255), (40, 1), (42, 49), (42, 255), (40, 0)]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn startup_recovers_timeout_and_failed_release_clears_enable() {
+        let (mut source, port) = pair();
+        let peer = std::thread::spawn(move || {
+            let mut req = [0; 14];
+            for (i, reg) in [3, 3, 56].into_iter().enumerate() {
+                source.read_exact(&mut req).unwrap();
+                assert_eq!(&req[4..7], &[0x82, reg, 2]);
+                if i == 0 {
+                    continue;
+                }
+                let mut buf = [0; 48];
+                for (j, model) in MODEL.into_iter().enumerate() {
+                    let val = if reg == 3 { model } else { 2047 };
+                    packet(1 + j as u8, 0, &val.to_le_bytes(), &mut buf[j * 8..]);
+                }
+                source.write_all(&buf).unwrap();
+            }
+            let mut write = [0; 20];
+            source.read_exact(&mut write).unwrap();
+            assert_eq!(&write[4..9], &[0x83, 40, 1, 1, 0]);
+            source.read_exact(&mut req).unwrap();
+            assert_eq!(&req[4..7], &[0x82, 40, 1]);
+            assert!(source.read_exact(&mut req).is_err());
+        });
+        let mut arm = Arm {
+            side: Side::Left,
+            port,
+            enabled: None,
+            calibration_reads: false,
+        };
+        assert_eq!(arm.startup_pose().unwrap(), [2047; 6]);
+        arm.enabled = Some(
+            ArmCalibration::from_fixture(
+                Side::Left,
+                [2047, 3800, 2047, 2047, 2047, 2047],
+                [(1, 4094, 0); 6],
+            )
+            .unwrap(),
+        );
+        assert!(arm.release().is_err());
+        assert!(!arm.enabled());
+        assert!(arm.hold().is_err());
+        drop(arm);
+        peer.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn short_runtime_fault_is_reported_before_the_rest_of_the_batch() {
+        let (mut source, port) = pair();
+        let peer = std::thread::spawn(move || {
+            let mut req = [0; 14];
+            source.read_exact(&mut req).unwrap();
+            assert_eq!(&req[4..7], &[0x82, 56, 2]);
+            let mut buf = [0; 32];
+            let n = packet(1, 0, &[1, 8], &mut buf);
+            source.write_all(&buf[..n]).unwrap();
+            let n = packet(2, 8, &[], &mut buf);
+            source.write_all(&buf[..n]).unwrap();
+            assert!(source.read_exact(&mut req).is_err());
+        });
+        let mut arm = Arm {
+            side: Side::Left,
+            port,
+            enabled: None,
+            calibration_reads: false,
+        };
+        assert!(arm
+            .raw()
+            .unwrap_err()
+            .to_string()
+            .contains("motor 2, register 56: servo fault 0x08"));
+        drop(arm);
+        peer.join().unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -563,6 +919,41 @@ mod tests {
                 assert!((1..6).contains(&count));
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancellation_after_unlock_relocks_and_preserves_the_frame() {
+        let (mut arm, peer) = simulated_follower(Side::Left);
+        let old = arm.envelope().unwrap();
+        assert_eq!(old[0].2, -1902);
+        arm.check_sweep_feedback(old).unwrap();
+        let mut changed = old;
+        changed[0].2 = -1901;
+        assert!(arm.check_sweep_feedback(changed).is_err());
+        let mut unlocked = false;
+        let mut checks = 0;
+        let err = arm
+            .write_home(old, changed, &mut || {
+                checks += 1;
+                if checks == 3 {
+                    unlocked = true;
+                    return Err(io::Error::other("cancelled"));
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(unlocked);
+        assert_eq!(err.to_string(), "cancelled");
+        assert_eq!(arm.check_home_settings(old, changed).unwrap(), [[1]; 6]);
+        // Change just the coordinate frame across the 4095/0 encoder seam.
+        changed[0].2 = 200;
+        arm.write_home(old, changed, &mut || Ok(())).unwrap();
+        assert_eq!(arm.raw().unwrap()[0], 4041);
+        arm.write_home(changed, old, &mut || Ok(())).unwrap();
+        assert_eq!(arm.raw().unwrap()[0], 2047);
+        drop(arm);
+        peer.join().unwrap();
     }
 
     #[cfg(target_os = "linux")]
