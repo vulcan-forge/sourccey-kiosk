@@ -64,6 +64,7 @@ fn shutdown_on_unix_signals() {
 static LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static COMMANDS: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+static CALIBRATING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub fn reply(input: &Value) -> Result<Value, String> {
     Ok(match input["op"].as_str().unwrap_or_default() {
         "status" => {
@@ -71,8 +72,14 @@ pub fn reply(input: &Value) -> Result<Value, String> {
             let blocker = LOCKED
                 .load(std::sync::atomic::Ordering::SeqCst)
                 .then_some("Motion disabled");
-            json!({"protocol":1,"mode":if active{"remote"}else{"observe"},"epoch":"test-only","runtime":{"implementation":"native"},
-                "sample":{"pid":1,"control":{"actions_enabled":active,"studio_enabled":false,"start_blocker":blocker},"cameras":{"front_left":true},"capabilities":{"base_ready":true,
+            let job = CALIBRATING.load(std::sync::atomic::Ordering::SeqCst);
+            let maintenance = if job == 0 {
+                json!({"job":"homeCalibration","result":"failed","error":"outside saved range"})
+            } else {
+                json!({"job":if job==1 {"homeCalibration"} else {"homeFull"},"result":"running","stage":"Calibrating…"})
+            };
+            json!({"protocol":1,"maintenance":maintenance,"mode":if active{"remote"}else{"observe"},"epoch":"test-only","runtime":{"implementation":"native"},
+                "maintenance_available":true,"maintenance_handoff":true,"untorque_available":true,"lift_configured":true,"homing_calibration":true,"passive_calibration":true,"sample":{"pid":1,"control":{"actions_enabled":active,"studio_enabled":false,"start_blocker":blocker},"cameras":{"front_left":true},"capabilities":{"base_ready":true,
                     "connector":{"version":1,"boot":"test","device":"fixture","revision":"rev1","parts":["base"]}}}})
         }
         "remote" | "disarm" => {
@@ -90,6 +97,23 @@ pub fn reply(input: &Value) -> Result<Value, String> {
                 return Err("Wrong session".into());
             }
             COMMANDS.lock().unwrap().push(input.clone());
+            json!({})
+        }
+        "homeCalibration" | "homeFull" => {
+            assert_eq!(input["writeHome"], true);
+            let full = input["op"] == "homeFull";
+            if full {
+                assert_eq!(input["motionReady"], true);
+            }
+            CALIBRATING.store(
+                if full { 2 } else { 1 },
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            json!({"session":"fixture-only"})
+        }
+        "maintenancePulse" => json!({}),
+        "stop" => {
+            CALIBRATING.store(0, std::sync::atomic::Ordering::SeqCst);
             json!({})
         }
         "audioStatus" => json!({"playback_enabled":false,"microphone_enabled":false}),
@@ -191,20 +215,29 @@ fn touchscreen() {
                 .is_some_and(|l| l.text().as_str() == name)
         })
     };
-    assert!(shown("Motion disabled").is_some());
+    let diagnostics = || {
+        find(root, &|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().contains("Motion disabled"))
+        })
+    };
+    assert!(diagnostics().is_none());
+    tap(root, "Logs");
+    assert!(diagnostics().is_some());
+    tap(root, "Logs");
     assert!(shown("Studio access").is_none());
-    assert!(!shown("Steering locked").unwrap().is_sensitive());
+    assert!(!shown("Control Robot").unwrap().is_sensitive());
     assert!(shown("↑ Forward").is_none());
     assert!(!robot::key(gdk::Key::w, true));
     LOCKED.store(false, std::sync::atomic::Ordering::SeqCst);
     for _ in 0..40 {
         settle();
-        if shown("Start Robot").is_some_and(|l| l.is_sensitive()) {
+        if shown("Control Robot").is_some_and(|l| l.is_sensitive()) {
             break;
         }
     }
     assert!(shown("↑ Forward").is_none());
-    tap(root, "Start Robot");
+    tap(root, "Control Robot");
     assert!(COMMANDS.lock().unwrap().is_empty());
     assert!(shown("↑ Forward").unwrap().is_sensitive());
     assert!(ACTIVE.load(std::sync::atomic::Ordering::SeqCst));
@@ -231,10 +264,32 @@ fn touchscreen() {
     assert!(shown("↑ Forward").is_none());
     tap(root, "Calibrate");
     assert_eq!(shell::route(), "calibrate");
-    tap(root, "Advanced   ›");
+    tap(root, "Advanced");
     assert!(shown("Advanced calibration").is_some());
     assert!(!ACTIVE.load(std::sync::atomic::Ordering::SeqCst));
-    tap(root, "Close");
+    tap(root, "Cancel");
+    assert!(shown("outside saved range").is_none());
+    tap(root, "Calibrate");
+    assert_eq!(CALIBRATING.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(shown("Calibrating…").is_some());
+    assert!(find(root, &|w| w.is::<gtk::Spinner>()).is_some());
+    tap(root, "Stop now");
+    assert_eq!(CALIBRATING.load(std::sync::atomic::Ordering::SeqCst), 0);
+    for _ in 0..12 {
+        settle();
+    }
+    tap(root, "Advanced");
+    let consent = find(root, &|w| w.is_sensitive() && w.is::<gtk::CheckButton>())
+        .unwrap()
+        .downcast::<gtk::CheckButton>()
+        .unwrap();
+    consent.set_active(true);
+    for _ in 0..4 {
+        settle();
+    }
+    tap(root, "Calibrate");
+    assert_eq!(CALIBRATING.load(std::sync::atomic::Ordering::SeqCst), 2);
+    tap(root, "Stop now");
     tap(root, "Settings");
     tap(root, "Calibration");
     assert_eq!(shell::route(), "calibrate");

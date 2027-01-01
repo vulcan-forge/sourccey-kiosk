@@ -23,8 +23,6 @@ pub(super) struct Controls {
     limits: Label,
     grants: Vec<gtk::CheckButton>,
     summary: Label,
-    check: Label,
-    incomplete: Cell<bool>,
     pad: Rc<Pad>,
 }
 
@@ -39,7 +37,7 @@ impl Controls {
         update.set_sensitive(false);
         update.set_hexpand(true);
         let start = row(10);
-        let start_text = Label::new(Some("Start Robot"));
+        let start_text = Label::new(Some("Control Robot"));
         start.append(&glyph("play", 20, "#ffffff"));
         start.append(&start_text);
         let stop = row(10);
@@ -56,20 +54,7 @@ impl Controls {
         let calibrate = Button::new();
         let link = row(8);
         link.append(&glyph("tools", 20, "#fb923c"));
-        let labels = column(1);
-        labels.set_valign(gtk::Align::Center);
-        labels.append(&Label::new(Some("Calibrate")));
-        let check = Label::new(Some("Check calibration"));
-        check.add_css_class("rk-check");
-        let link_button = calibrate.downgrade();
-        check.connect_visible_notify(move |l| {
-            if let Some(b) = link_button.upgrade() {
-                style(&b, "rk-check-link", l.get_visible());
-            }
-        });
-        check.set_visible(false);
-        labels.append(&check);
-        link.append(&labels);
+        link.append(&Label::new(Some("Calibrate")));
         calibrate.set_child(Some(&link));
         calibrate.connect_clicked(|_| navigate("calibrate"));
         bar.append(&calibrate);
@@ -85,7 +70,6 @@ impl Controls {
 
         let limits = label("", "rk-warn");
         limits.set_visible(false);
-        card.append(&limits);
 
         let status = Rc::new(RefCell::new(Status::default()));
         let pad = Pad::new(root, status.clone());
@@ -93,10 +77,14 @@ impl Controls {
         details.add_css_class("card");
         details.add_css_class("rk-controls");
         root.append(&details);
+        let extra = column(8);
+        details.append(&disclosure("Logs", &extra));
+        details.append(&extra);
+        extra.append(&limits);
         let studio = column(6);
         let studio_toggle = disclosure("Studio access", &studio);
         studio_toggle.set_visible(false);
-        details.append(&studio_toggle);
+        extra.append(&studio_toggle);
         let chooser = column(4);
         chooser.append(&label("Allow Studio control on next start", "rk-small"));
         let checks = row(12);
@@ -112,8 +100,9 @@ impl Controls {
         studio.append(&chooser);
         let summary = label("", "rk-caption");
         studio.append(&summary);
-        details.append(&studio);
-        logs(&details);
+        extra.append(&studio);
+        logs(&extra);
+        super::maintenance::saved_values(&extra);
         let c = Rc::new(Self {
             status,
             busy: Cell::new(false),
@@ -132,8 +121,6 @@ impl Controls {
             limits,
             grants,
             summary,
-            check,
-            incomplete: Cell::new(false),
             pad,
         });
         let weak = Rc::downgrade(&c);
@@ -145,20 +132,18 @@ impl Controls {
             }
         });
         let weak = Rc::downgrade(&c);
-        c.update.connect_clicked(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.change();
+        extra.connect_visible_notify(move |p| {
+            if !p.is_visible() {
+                if let Some(c) = weak.upgrade() {
+                    c.studio.set_visible(false);
+                    c.clear_parts();
+                }
             }
         });
         let weak = Rc::downgrade(&c);
-        bridge::poll(root, 10000, json!({"op":"calibration"}), move |result| {
+        c.update.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
-                c.incomplete.set(result.is_ok_and(|saved| {
-                    ["left", "right"]
-                        .iter()
-                        .any(|side| saved[*side]["saved"] == false)
-                }));
-                c.render();
+                c.change();
             }
         });
         let weak = Rc::downgrade(&c);
@@ -334,14 +319,10 @@ impl Controls {
         let locked = !control(s)["start_blocker"].is_null() && !remote;
         self.start_text.set_text(if s["mode"] == "disarming" {
             "Stopping Robot…"
-        } else if calibration_needed(s) {
-            "Start Robot · Check pose"
-        } else if locked {
-            "Steering locked"
         } else if self.busy.get() || matches!(self.target.get(), Some((true, _))) {
             "Starting…"
         } else {
-            "Start Robot"
+            "Control Robot"
         });
         style(
             &self.update,
@@ -363,9 +344,9 @@ impl Controls {
             if s.is_null() {
                 "Robot service unavailable."
             } else if calibration_needed(s) {
-                "Start opens calibration. After saving a valid pose, return here to start the robot."
-            } else if locked && text(&s["message"]).is_empty() {
-                text(&control(s)["start_blocker"])
+                ""
+            } else if locked {
+                "Robot unavailable. See Logs."
             } else if parts(s).is_none() {
                 "Unsupported robot profile."
             } else {
@@ -373,31 +354,16 @@ impl Controls {
             },
         );
         let cap = caps(s);
-        self.check.set_visible(
-            self.incomplete.get()
-                || actions(s)
-                    && ["left", "right"]
-                        .iter()
-                        .any(|side| cap["arms"][*side]["ready"] == false),
-        );
-        let faults = s["sample"]["motors"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(_, motor)| motor["outside_travel"].is_object())
-            .map(|(name, _)| name.replace('_', " "))
-            .collect::<Vec<_>>();
-        notice(
-            &self.limits,
-            &if faults.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "Outside saved range · {}. Calibration is available with steering off.",
-                    faults.join(", ")
-                )
-            },
-        );
+        let diagnostics = [
+            text(&control(s)["start_blocker"]),
+            text(&s["maintenance"]["error"]),
+            &travel_report(s),
+        ]
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+        notice(&self.limits, &diagnostics);
         let list = parts(s);
         let studio = control(s)["studio_enabled"] == true
             && list.is_some()
@@ -407,7 +373,7 @@ impl Controls {
             self.studio.set_visible(false);
         }
         self.chooser.set_visible(s["mode"] == "observe");
-        self.chooser.set_sensitive(self.allowed(s) && !remote);
+        self.chooser.set_sensitive(self.allowed(s) && can_start(s));
         self.summary.set_visible(remote);
         if let Some(list) = list.filter(|_| studio) {
             let summary = PARTS
@@ -427,10 +393,7 @@ impl Controls {
 }
 
 fn logs(card: &Panel) {
-    let panel = column(8);
-    let open = disclosure("Logs", &panel);
-    card.append(&open);
-    card.append(&panel);
+    let panel = card;
     let clear = Button::with_label("Clear logs");
     clear.set_halign(gtk::Align::End);
     clear.set_sensitive(false);
@@ -457,7 +420,7 @@ fn logs(card: &Panel) {
         view.set_text("No new logs");
         btn.set_sensitive(false);
     });
-    bridge::poll(&panel, 2500, json!({"op":"logs"}), move |result| {
+    bridge::poll(panel, 2500, json!({"op":"logs"}), move |result| {
         let Ok(data) = result else {
             tail.set_text("Could not read logs.");
             clear.set_sensitive(false);

@@ -141,7 +141,7 @@ mod station {
             if motion
                 && !matches!(
                     job,
-                    "untorque" | "captureCalibration" | "inspectCalibration"
+                    "untorque" | "captureCalibration" | "inspectCalibration" | "checkHoming"
                 )
             {
                 if r["poseReady"] != true {
@@ -168,7 +168,7 @@ mod station {
             let deadline = now
                 + Duration::from_secs(match job {
                     "homeCalibration" | "calibrate" | "captureCalibration"
-                    | "inspectCalibration" => 120,
+                    | "inspectCalibration" | "checkHoming" => 120,
                     "untorque" => 10,
                     _ => 600,
                 });
@@ -479,7 +479,7 @@ mod station {
                     jobs.pulse(r["session"].as_str().ok_or("Missing session")?, ready)
                 }
                 "qa" | "qaSection" | "calibrate" | "full" | "untorque" | "captureCalibration"
-                | "inspectCalibration" | "homeCalibration" | "homeFull" => {
+                | "checkHoming" | "inspectCalibration" | "homeCalibration" | "homeFull" => {
                     if !ready || r["confirmed"] != true || r["epoch"] != self.epoch {
                         return Err("Confirm the current session with actions off.");
                     }
@@ -774,6 +774,20 @@ mod tests {
         );
         assert_eq!(view["sample"], json!({}));
         assert!(!s.jobs.lock().unwrap().alive("new"));
+    }
+    #[test]
+    fn homing_check_needs_live_session_but_no_write_or_motion_consent() {
+        let mut s = watching();
+        s.motion_allowed = true;
+        s.lift_configured = true;
+        let mut r = json!({"op":"checkHoming","epoch":"stale","confirmed":true});
+        assert!(s.request(&r, 10., 0, token).is_err());
+        r["epoch"] = json!("first");
+        assert!(s.request(&r, 10., 0, token).unwrap().1.is_none());
+        assert_eq!(
+            s.request(&pulse(), 10., 0, token).unwrap().1.unwrap()["maintenance"],
+            "checkHoming"
+        );
     }
     #[test]
     fn home_writes_require_explicit_local_request_and_powered_consent_is_separate() {
@@ -1426,6 +1440,7 @@ mod linux {
                                         | "calibrate"
                                         | "captureCalibration"
                                         | "inspectCalibration"
+                                        | "checkHoming"
                                         | "homeCalibration"
                                         | "homeFull"
                                         | "full"

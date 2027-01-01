@@ -65,6 +65,7 @@ impl Bench<'_> {
             ));
         }
         match job {
+            "checkHoming" => return homing::check_home(self.root, report),
             "homeCalibration" => return homing::home(self.root, report),
             "homeFull" => {
                 if self.chip.is_none() {

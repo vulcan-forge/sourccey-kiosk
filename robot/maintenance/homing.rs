@@ -160,9 +160,12 @@ fn commit<P: Port>(
     File::open(root)?.sync_all()
 }
 
-pub(super) fn home(root: &Path, report: &mut Report<'_>) -> io::Result<()> {
+fn prepare(root: &Path, report: &mut Report<'_>) -> io::Result<([Arm; 2], Frames, Pose, Profile)> {
     checkpoint(report)?;
-    let mut ports = [Arm::open(Side::Left)?, Arm::open(Side::Right)?];
+    let mut ports = [
+        Arm::open_for_homing(Side::Left)?,
+        Arm::open_for_homing(Side::Right)?,
+    ];
     let old = [ports[0].frame()?, ports[1].frame()?];
     let first = [ports[0].pose()?, ports[1].pose()?];
     report(
@@ -190,6 +193,23 @@ pub(super) fn home(root: &Path, report: &mut Report<'_>) -> io::Result<()> {
         ],
         lift,
     };
+    Ok((ports, old, first, profile))
+}
+
+pub(super) fn check_home(root: &Path, report: &mut Report<'_>) -> io::Result<()> {
+    let (mut ports, old, first, profile) = prepare(root, report)?;
+    let target = profile.arms.each_ref().map(|arm| arm.envelope());
+    let predicted = std::array::from_fn(|i| translated(first[i], old[i], target[i]));
+    verify(predicted, predicted, &profile)?;
+    for i in 0..2 {
+        checkpoint(report)?;
+        ports[i].check_home_settings(old[i], target[i])?;
+    }
+    Ok(())
+}
+
+pub(super) fn home(root: &Path, report: &mut Report<'_>) -> io::Result<()> {
+    let (mut ports, old, first, profile) = prepare(root, report)?;
     commit(root, &mut ports, old, first, &profile, report)
 }
 
@@ -198,7 +218,10 @@ pub(super) fn save_measured(
     profile: &mut Profile,
     report: &mut Report<'_>,
 ) -> io::Result<()> {
-    let mut ports = [Arm::open(Side::Left)?, Arm::open(Side::Right)?];
+    let mut ports = [
+        Arm::open_for_homing(Side::Left)?,
+        Arm::open_for_homing(Side::Right)?,
+    ];
     let old = [ports[0].frame()?, ports[1].frame()?];
     let pose = [ports[0].pose()?, ports[1].pose()?];
     for (arm, frame) in profile.arms.iter_mut().zip(old) {

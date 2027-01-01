@@ -109,6 +109,7 @@ pub struct Arm {
     side: Side,
     port: File,
     enabled: Option<ArmCalibration>,
+    homing_reads: bool,
 }
 impl Arm {
     pub fn open(side: Side) -> io::Result<Self> {
@@ -116,7 +117,13 @@ impl Arm {
             side,
             port: serial(side)?,
             enabled: None,
+            homing_reads: false,
         })
+    }
+    pub(crate) fn open_for_homing(side: Side) -> io::Result<Self> {
+        let mut arm = Self::open(side)?;
+        arm.homing_reads = true;
+        Ok(arm)
     }
     fn send(&mut self, id: u8, op: u8, args: &[u8]) -> io::Result<()> {
         let mut msg = [0; 32];
@@ -142,7 +149,28 @@ impl Arm {
         let mut data = [0; 6 * 44];
         let mut values = [[0; N]; 6];
         let bytes = &mut data[..6 * (N + 6)];
-        read_reply(&mut self.port, bytes)?;
+        match read_reply(&mut self.port, bytes) {
+            // Only the stationary, torque-off commissioning path can afford
+            // a longer transaction. Never replay a write or a servo fault.
+            Err(e) if self.homing_reads && e.kind() == ErrorKind::TimedOut => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                for (i, value) in values.iter_mut().enumerate() {
+                    let id = first + i as u8;
+                    self.send(id, 2, &[register, N as u8])?;
+                    let reply = &mut bytes[..N + 6];
+                    read_reply(&mut self.port, reply).map_err(|err| {
+                        Error::new(
+                            err.kind(),
+                            format!("Motor {id}, register {register}: {err}"),
+                        )
+                    })?;
+                    validate_reply(reply, id, N)?;
+                    value.copy_from_slice(&reply[5..5 + N]);
+                }
+                return Ok(values);
+            }
+            result => result?,
+        }
         for (i, reply) in bytes.chunks_exact(N + 6).enumerate() {
             validate_reply(reply, first + i as u8, N)?;
             values[i].copy_from_slice(&reply[5..5 + N]);
@@ -324,6 +352,139 @@ impl Arm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    fn pair() -> (File, File) {
+        use std::os::fd::FromRawFd;
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: openpty creates two descriptors; configure the slave as
+        // raw and nonblocking and transfer each to one owning File.
+        unsafe {
+            assert_eq!(
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null()
+                ),
+                0
+            );
+            let mut cfg = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(slave, &mut cfg), 0);
+            libc::cfmakeraw(&mut cfg);
+            assert_eq!(libc::tcsetattr(slave, libc::TCSANOW, &cfg), 0);
+            assert_eq!(libc::fcntl(slave, libc::F_SETFL, libc::O_NONBLOCK), 0);
+            (File::from_raw_fd(master), File::from_raw_fd(slave))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn homing_survives_dropped_lock_readback_without_replaying_writes() {
+        let (mut source, port) = pair();
+        let peer = std::thread::spawn(move || {
+            let mut regs = [[0u8; 64]; 6];
+            for (i, r) in regs.iter_mut().enumerate() {
+                r[3..5].copy_from_slice(&MODEL[i].to_le_bytes());
+                r[9] = 1;
+                r[11..13].copy_from_slice(&4094u16.to_le_bytes());
+                r[55] = 1;
+            }
+            let mut writes = Vec::new();
+            let mut dropped = false;
+            let mut singles = 0;
+            loop {
+                let mut hdr = [0; 4];
+                if source.read_exact(&mut hdr).is_err() {
+                    break;
+                }
+                let mut body = vec![0; hdr[3] as usize];
+                source.read_exact(&mut body).unwrap();
+                let reg = body[1] as usize;
+                let n = body[2] as usize;
+                match body[0] {
+                    0x83 => {
+                        assert_eq!(body[3], 2);
+                        assert!(matches!(reg, 9 | 31 | 55));
+                        writes.push(reg);
+                        regs[1][reg..reg + n].copy_from_slice(&body[4..4 + n]);
+                        continue;
+                    }
+                    0x82 if reg == 55 && writes.len() == 4 && !dropped => {
+                        dropped = true;
+                        continue;
+                    }
+                    0x82 => {}
+                    2 => {
+                        singles += 1;
+                    }
+                    _ => panic!(),
+                }
+                let ids = if hdr[2] == 254 {
+                    &body[3..body.len() - 1]
+                } else {
+                    &hdr[2..3]
+                };
+                let mut out = vec![];
+                for &id in ids {
+                    let mut buf = [0; 32];
+                    let size = packet(id, 0, &regs[(id - 1) as usize][reg..reg + n], &mut buf);
+                    out.extend_from_slice(&buf[..size]);
+                }
+                source.write_all(&out).unwrap();
+            }
+            (writes, singles)
+        });
+        let mut arm = Arm {
+            side: Side::Left,
+            port,
+            enabled: None,
+            homing_reads: true,
+        };
+        let old = [(1, 4094, 0); 6];
+        let mut new = old;
+        new[1] = (53, 3800, -443);
+        arm.check_home_settings(old, new).unwrap();
+        arm.write_home(old, new, &mut || Ok(())).unwrap();
+        assert_eq!(arm.envelope().unwrap(), new);
+        arm.write_home(new, new, &mut || Ok(())).unwrap();
+        drop(arm);
+        let (writes, singles) = peer.join().unwrap();
+        assert_eq!(writes, [55, 31, 9, 55]);
+        assert!(singles >= 6);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn missing_homing_reply_falls_back_to_individual_reads_only() {
+        let (mut source, port) = pair();
+        let peer = std::thread::spawn(move || {
+            let mut group = [0; 14];
+            source.read_exact(&mut group).unwrap();
+            assert_eq!(&group[4..7], &[0x82, 55, 1]);
+            // Drop the group response entirely. Only READ_DATA may follow.
+            for id in 1..=6 {
+                let mut one = [0; 8];
+                source.read_exact(&mut one).unwrap();
+                assert_eq!(&one[2..7], &[id, 4, 2, 55, 1]);
+                let mut buf = [0; 32];
+                let n = packet(id, 0, &[id % 2], &mut buf);
+                source.write_all(&buf[..n]).unwrap();
+            }
+            source
+        });
+        let mut arm = Arm {
+            side: Side::Left,
+            port,
+            enabled: None,
+            homing_reads: true,
+        };
+        assert_eq!(
+            arm.read_all::<1>(55).unwrap(),
+            [[1], [0], [1], [0], [1], [0]]
+        );
+        drop(peer.join().unwrap());
+    }
     #[test]
     fn serial_frames() {
         let mut b = [0; 32];

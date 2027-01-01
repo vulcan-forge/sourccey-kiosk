@@ -28,7 +28,7 @@ pub(super) struct Guide {
     detail: Label,
     stop: Button,
     error: Label,
-    saved: Option<Panel>,
+    spinner: gtk::Spinner,
     tests: Option<Tests>,
 }
 
@@ -86,7 +86,7 @@ impl Guide {
         });
         for (i, step) in [
             shoulder,
-            label("Both arms resting straight down.", "rk-step"),
+            label("Let both arms hang straight down.", "rk-step"),
             label("Align each gripper with its arm.", "rk-step"),
         ]
         .iter()
@@ -96,7 +96,7 @@ impl Guide {
         }
         if !qa {
             idle.append(&label(
-                "Support both arms in this exact pose. Set home writes offsets and default limits to all 12 servos. Torque must be off.",
+                "Support both arms. With torque off, hold still and tap Calibrate.",
                 "rk-caption",
             ));
         }
@@ -106,12 +106,12 @@ impl Guide {
         let start = if qa {
             icon_button("play", "Run QA", "#160d05")
         } else {
-            icon_button("tools", "Set home & save", "#160d05")
+            icon_button("tools", "Calibrate", "#160d05")
         };
         start.add_css_class("primary");
         start.set_sensitive(false);
         idle.append(&start);
-        let advanced = Button::with_label("Advanced   ›");
+        let advanced = Button::with_label("Advanced");
         advanced.add_css_class("rk-options");
         advanced.set_sensitive(false);
         if !qa {
@@ -134,6 +134,10 @@ impl Guide {
         let name = label("", "rk-warn");
         let stage = label("", "rk-pose-title");
         let detail = label("", "rk-caption");
+        let spinner = gtk::Spinner::new();
+        spinner.set_size_request(32, 32);
+        spinner.set_halign(gtk::Align::Center);
+        live.append(&spinner);
         live.append(&name);
         live.append(&stage);
         live.append(&detail);
@@ -147,7 +151,7 @@ impl Guide {
         let error = label("", "rk-error");
         error.set_visible(false);
         body.append(&error);
-        let saved = (!qa).then(|| saved_values(root));
+
         let tests = qa.then(|| Tests::new(root, route));
         let guide = Rc::new(Self {
             qa,
@@ -173,14 +177,14 @@ impl Guide {
             detail,
             stop,
             error,
-            saved,
+            spinner,
             tests,
         });
         guide.bind(&guide.start, if qa { Job::Qa } else { Job::Standard });
         let weak = Rc::downgrade(&guide);
         guide.advanced.connect_clicked(move |_| {
             if let Some(g) = weak.upgrade().filter(|g| g.ready()) {
-                g.inspect();
+                g.advanced_dialog();
             }
         });
         let weak = Rc::downgrade(&guide);
@@ -235,6 +239,7 @@ impl Guide {
     }
 
     pub(super) fn interrupt(&self) {
+        self.started.borrow_mut().clear();
         // Never cancel someone else's work on a passive page. On focus loss
         // cancel only this screen's local job and also stop lease renewal.
         let token = self.lease.take();
@@ -257,65 +262,19 @@ impl Guide {
         self.preview.clear();
     }
 
-    // Opening Advanced only reads the current snapshot. Never start a job
-    // from the act of opening the panel or from a stale confirmation.
-    fn inspect(self: &Rc<Self>) {
-        let status = self.status.borrow();
-        let s = status.fresh();
-        let view = column(12);
-        view.append(&label(
-            "Snapshot only. No motors have been commanded.",
-            "rk-caption",
-        ));
-        let rows = travel_report(s);
-        if !rows.is_empty() {
-            view.append(&label("Outside the saved profile", "rk-warn"));
-            view.append(&label(&rows, "rk-step"));
+    fn advanced_dialog(self: &Rc<Self>) {
+        let state = self.status.borrow();
+        let s = state.fresh();
+        if !Job::Full.allowed(s) {
+            notice(
+                &self.error,
+                "Advanced calibration needs an idle robot and configured lift.",
+            );
+            return;
         }
-        let scan = capture_request(Job::Full, s).is_some();
-        if scan || Job::Full.allowed(s) {
-            let next = Button::with_label(if scan {
-                "Measure both arms"
-            } else {
-                "Review powered calibration"
-            });
-            let epoch = s["epoch"].clone();
-            let weak = Rc::downgrade(self);
-            next.connect_clicked(move |b| {
-                if !b.is_mapped() {
-                    return;
-                }
-                b.set_sensitive(false);
-                navigate("close");
-                if let Some(g) = weak.upgrade().filter(|g| g.ready()) {
-                    let state = g.status.borrow();
-                    let s = state.fresh();
-                    if s["epoch"] != epoch || scan != capture_request(Job::Full, s).is_some() {
-                        notice(&g.error, "Robot state changed. Open Advanced again.");
-                        return;
-                    }
-                    if let Some(request) = capture_request(Job::Full, s) {
-                        g.started.replace(text(&epoch).to_owned());
-                        drop(state);
-                        scroll_to(&g.card, false);
-                        g.dispatch(request, false);
-                    } else if Job::Full.allowed(s) {
-                        drop(state);
-                        g.confirm(Job::Full, text(&epoch).to_owned());
-                    }
-                }
-            });
-            view.append(&next);
-        } else {
-            view.append(&label(
-                "Powered calibration is unavailable. Check motor maintenance and lift GPIO setup.",
-                "rk-warn",
-            ));
-        }
-        let close = Button::with_label("Close");
-        close.connect_clicked(|_| navigate("close"));
-        view.append(&close);
-        modal("Advanced calibration", 565, view.upcast());
+        let epoch = text(&s["epoch"]).to_owned();
+        drop(state);
+        self.confirm(Job::Full, epoch);
     }
 
     fn bind(self: &Rc<Self>, button: &Button, job: Job) {
@@ -358,8 +317,8 @@ impl Guide {
     fn confirm(self: &Rc<Self>, job: Job, epoch: String) {
         let view = column(12);
         let (headline,warning,action)=match job {
-            Job::Full=>("Full calibration · Experts only".to_owned(),
-                "Only use this if you know how to recover a miscalibrated robot. The lift moves to its limits. The left arm calibrates first, then the right. This overwrites saved ranges.".to_owned(),"Reset and calibrate"),
+            Job::Full=>("Advanced calibration".to_owned(),
+                "Use this when standard calibration doesn’t restore full travel. Start in the pictured pose with torque off. The lift moves first, then each arm. This replaces the saved motor settings.".to_owned(),"Calibrate"),
             Job::Qa=>("Run robot QA?".to_owned(),
                 "Full reset included. Standard calibration, full reset one arm at a time, then standard calibration again. The last pass verifies the pose and keeps the measured ranges.".to_owned(),"Start QA"),
             Job::Section(key)=>{
@@ -379,7 +338,7 @@ impl Guide {
         check.add_css_class("rk-consent");
         let consent=match job {
             Job::Standard=>"Both arms are supported in the calibration pose and the area is clear.",
-            Job::Full=>"I understand the reset, the robot is posed and the full travel area is clear.",
+            Job::Full=>"The robot is supported and the full movement area is clear.",
             Job::Qa|Job::Section("calibration")=>"I accept the reset. The robot is posed on a secure stand with wheels and travel paths clear.",
             _=>"The robot is posed on a secure stand with wheels and travel paths clear.",
         };
@@ -392,7 +351,11 @@ impl Guide {
         cancel.connect_clicked(|_| navigate("close"));
         line.append(&cancel);
         let start = Button::with_label(action);
-        start.add_css_class("rk-stop");
+        start.add_css_class(if job == Job::Full {
+            "primary"
+        } else {
+            "rk-stop"
+        });
         start.set_sensitive(false);
         line.append(&start);
         modal(&headline, 565, view.upcast());
@@ -491,7 +454,19 @@ impl Guide {
                     }
                 }
                 Ok(_) => (),
-                Err(e) => notice(&g.error, &e),
+                Err(e) => {
+                    g.started.borrow_mut().clear();
+                    notice(
+                        &g.error,
+                        if g.qa {
+                            &e
+                        } else if stopping {
+                            "Stop unconfirmed. Keep clear and use the power cutoff."
+                        } else {
+                            "Couldn’t start calibration. Check the robot and try again."
+                        },
+                    );
+                }
             }
             g.render();
         };
@@ -547,12 +522,13 @@ impl Guide {
         let status = self.status.borrow();
         let s = status.fresh();
         let report = &s["maintenance"];
-        let busy = running(s) || self.active();
+        let busy = self.pending.get() || running(s) || self.active();
+        self.spinner.set_spinning(busy);
         self.idle.set_visible(!busy);
         self.live.set_visible(busy);
         let title = match text(&report["job"]) {
             "inspectCalibration" => "Advanced measurement",
-            "homeCalibration" => "Set home",
+            "homeCalibration" => "Calibration",
             "homeFull" | "full" => "Full calibration",
             "untorque" => "Arm torque release",
             "qa" => "Robot QA",
@@ -562,20 +538,32 @@ impl Guide {
         let part = section(key).map(|(name, _)| name);
         let name = part.unwrap_or(title);
         if busy {
-            self.name.set_text(&name.to_uppercase());
+            let title = if !self.qa && !running(s) {
+                "Calibration"
+            } else {
+                name
+            };
+            self.name.set_text(&title.to_uppercase());
             self.stage
                 .set_text(if s["stopping"] == true && s["mode"] != "observe" {
                     "Stopping…"
+                } else if !self.qa && (!running(s) || report["job"] == "homeCalibration") {
+                    "Calibrating…"
                 } else if running(s) {
                     text(&report["stage"])
                 } else {
                     "Preparing hardware…"
                 });
-            notice(&self.detail, text(&report["detail"]));
+            notice(
+                &self.detail,
+                if self.qa { text(&report["detail"]) } else { "" },
+            );
             self.stop
                 .set_sensitive(bridge::interactive() && !self.pending.get());
         } else {
-            let relevant = report["result"].is_string()
+            let relevant = (self.qa
+                || (!self.started.borrow().is_empty() && s["epoch"] != *self.started.borrow()))
+                && report["result"].is_string()
                 && report["job"] != "untorque"
                 && self.qa == (report["job"] == "qa");
             let passed = relevant && report["result"] == "passed";
@@ -599,10 +587,9 @@ impl Guide {
             };
             self.heading.set_text(&heading);
             let result = if inspected {
-                format!(
-                    "Read only. Align both arms, then use Set home & save before the powered sweep.\n{}",
-                    text(&report["detail"])
-                )
+                "Inspection complete. Align both arms and tap Calibrate.".to_owned()
+            } else if !self.qa && relevant && !passed && !measured {
+                calibration_message(report).to_owned()
             } else if measured {
                 "Measurement only. Calibration has not been saved.".to_owned()
             } else if passed && self.qa && key == "wheels" {
@@ -633,7 +620,7 @@ impl Guide {
                 "rk-error",
                 relevant && !passed && !measured && !inspected,
             );
-            let next = measured_job(s).filter(|_| !self.qa && self.ready());
+            let next = measured_job(s).filter(|_| relevant && !self.qa && self.ready());
             self.consent.set_visible(next.is_some());
             self.proceed.set_visible(next.is_some());
             let epoch = text(&s["epoch"]);
@@ -660,7 +647,7 @@ impl Guide {
             } else if !available(s) {
                 "Stop the active robot session first."
             } else if !self.qa && s["lift_configured"] == false {
-                "Advanced can inspect readings. Powered calibration requires verified lift GPIO setup."
+                "Advanced requires lift setup."
             } else if motion_allowed(s) && s["lift_configured"] == false {
                 "Advanced calibration and lift or wheel tests require verified GPIO setup."
             } else if !motion_allowed(s) && self.qa {
@@ -675,9 +662,6 @@ impl Guide {
             self.start.set_sensitive(self.ready() && job.allowed(s));
             self.advanced
                 .set_sensitive(self.ready() && current(s) && available(s) && s["stopping"] != true);
-        }
-        if let Some(saved) = &self.saved {
-            saved.set_visible(!busy);
         }
         if let Some(tests) = &self.tests {
             tests.render(s, self.ready());
@@ -705,7 +689,25 @@ fn numbered(i: usize, child: &impl IsA<gtk::Widget>) -> Panel {
     line
 }
 
-fn saved_values(root: &Panel) -> Panel {
+fn calibration_message(report: &Value) -> &'static str {
+    if report["result"] == "cancelled" {
+        return "Calibration stopped.";
+    }
+    let error = text(&report["error"]).to_lowercase();
+    if error.contains("recovery") || error.contains("pending") {
+        "Recovery needed. Keep motors off and check Logs."
+    } else if error.contains("torque") {
+        "Support both arms and check that torque is off."
+    } else if error.contains("timed out") || error.contains("timeout") {
+        "A motor didn’t respond. Check connections and retry."
+    } else if error.contains("pose") || error.contains("fixture") || error.contains("alignment") {
+        "Match the picture and hold both arms still."
+    } else {
+        "Calibration stopped. Check Robot → Logs."
+    }
+}
+
+pub(super) fn saved_values(root: &Panel) -> Panel {
     let wrapper = column(8);
     wrapper.add_css_class("card");
     let table = column(10);

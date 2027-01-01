@@ -119,7 +119,7 @@ Base velocities report commands, not measured odometry. The connector can
 open an observation-only session using clocked telemetry while cameras and
 joint feedback are starting. No synthetic joint data is published.
 Each LAN motion packet requires a matching device, boot and mapping revision,
-a fresh 16-byte ID and a deadline within 300 ms. Before Start Robot, grant
+a fresh 16-byte ID and a deadline within 300 ms. Before Control Robot, grant
 Studio only the parts you intend to use. Stopping clears all grants. A
 previous Studio build can observe but its unbound commands cannot move the robot.
 
@@ -167,7 +167,7 @@ Remove these overrides and restart the idle service after testing.
 
 1. From **Settings > QA** test the IMU, battery, audio connections, LiDAR
    and five cameras individually. Confirm live images and actual sound separately.
-2. **Robot > Calibrate > Set home & save** is local commissioning. Support
+2. **Robot > Calibrate > Calibrate** is local commissioning. Support
    both arms in the pictured pose and verify torque is off before tapping.
    This writes both arms' homing offsets and default limits to servo EEPROM.
    An incorrect but stable pose can misalign the entire travel range.
@@ -175,9 +175,12 @@ Remove these overrides and restart the idle service after testing.
    encoder coordinate from the old offset without first clearing limits.
    It verifies the saved profile and reads back the settings before completion.
    The existing lift calibration is retained. No powered movement is requested.
-3. **Advanced** performs read-only inspection first. A diagnostic result does
-   not authorize motion. After successful measurement, the separate powered
-   confirmation re-homes the arms, saves defaults, moves the lift and sweeps
+   During stationary homing a timed-out group read falls back to one read
+   per servo. Failed writes are never replayed by that fallback.
+   Check **Robot > Logs** for motor readings and the last job error.
+3. **Advanced** opens the powered calibration dialog. Verify the pose,
+   support and clearance, then tap **Calibrate**. The host checks torque
+   and stability, re-homes the arms, saves defaults, moves the lift and sweeps
    each arm in turn. It commits verified measured limits and centers the
    right shoulder encoder frame. A failed sweep can leave the verified home
    defaults in place. Do not use the robot until calibration is verified.
@@ -482,3 +485,5 @@ and `STUDIO_PYTHON` to its interpreter with pyzmq and protobuf. The Windows
 fixture also needs `VULCAN_TEST_ZMQ` pointing to a trusted libzmq DLL.
 Run `cargo test --locked --all-features studio_ -- --include-ignored`.
 The opt-in manual ARM64 workflow exercises the native service without hardware.
+
+The local host operation `checkHoming` uses the same confirmed maintenance session and heartbeat as standard calibration. It checks both arms at rest, servo settings, lift feedback and proposed home offsets without writing a profile or servo registers. It cannot verify the physical pose, EEPROM writes or powered travel.

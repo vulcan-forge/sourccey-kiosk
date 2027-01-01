@@ -21,12 +21,11 @@ impl Arm {
         Ok(())
     }
 
-    pub(crate) fn write_home(
+    pub(crate) fn check_home_settings(
         &mut self,
         from: Envelope,
         to: Envelope,
-        check: &mut dyn FnMut() -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<[[u8; 1]; 6]> {
         if self.enabled.is_some()
             || !self.released()?
             || self.envelope()? != from
@@ -45,6 +44,16 @@ impl Arm {
         if locks.iter().any(|v| v[0] > 1) {
             return Err(invalid("Unknown EEPROM lock state"));
         }
+        Ok(locks)
+    }
+
+    pub(crate) fn write_home(
+        &mut self,
+        from: Envelope,
+        to: Envelope,
+        check: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let locks = self.check_home_settings(from, to)?;
         let mut expected = from;
         for i in 0..6 {
             if from[i] == to[i] {
