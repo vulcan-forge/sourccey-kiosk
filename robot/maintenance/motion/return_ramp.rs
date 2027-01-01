@@ -11,7 +11,7 @@ use std::{
 const FIXTURE_TOLERANCE: u16 = 45;
 
 // Python _move_calibration_slow interpolates 30 intervals at 10 Hz.
-// Long returns need more intervals to keep the 50-tick command bound.
+// Extend long returns only when they exceed the joint search step.
 struct ReturnRamp {
     from: u16,
     target: u16,
@@ -25,13 +25,16 @@ struct ReturnRamp {
 }
 
 impl ReturnRamp {
-    fn new(from: u16, target: u16) -> Self {
+    fn new(from: u16, target: u16, joint: usize) -> Self {
         Self {
             from,
             target,
             actual: from,
             interval: 0,
-            intervals: from.abs_diff(target).div_ceil(50).max(30),
+            intervals: from
+                .abs_diff(target)
+                .div_ceil(super::joint_step(joint))
+                .max(30),
             stalled: 0,
             settling: 0,
             low: u16::MAX,
@@ -106,9 +109,11 @@ pub(super) fn return_to_fixture(
 ) -> io::Result<[u16; 6]> {
     let started = Instant::now();
     let raw = arm.raw()?[i];
-    // Keep raw feedback separate from the first legal return command.
-    let mut ramp = ReturnRamp::new(arm.calibration_goal(i, raw)?, origin[i]);
-    ramp.actual = raw;
+    // Python interpolates from the encoder. At a stop the servo can coast
+    // past the last legal goal. Interval zero checks the measured starting
+    // pose so a stationary motor can receive its first inward command.
+    let mut ramp = ReturnRamp::new(raw, origin[i], i);
+    let mut samples = 0;
     let threshold = current_limit(i);
     let mut last_goal = None;
     loop {
@@ -116,22 +121,26 @@ pub(super) fn return_to_fixture(
         if started.elapsed() > Duration::from_secs(12) {
             return Err(io::Error::other("Joint return timed out"));
         }
-        let goal = ramp.goal();
+        let goal = arm.calibration_goal(i, ramp.goal())?;
         if last_goal != Some(goal) {
             arm.step(i, goal, &mut || checkpoint(report))?;
             last_goal = Some(goal);
         }
         sample_wait(report, 100)?;
+        samples += 1;
         let pose = arm.raw()?;
         let current = moving_current(i, arm.currents()?)?;
         arm.verify_step(i, goal)?;
         if ramp.observe(pose[i], current, threshold).map_err(|err| {
             io::Error::other(format!(
-                "{err} (from {}, now {}, goal {goal}, target {}, current {current}/{threshold})",
-                ramp.from, pose[i], ramp.target
+                "{err} (from {}, now {}, goal {goal}, target {}, current {current}/{threshold}, {samples} samples in {} ms)",
+                ramp.from, pose[i], ramp.target, started.elapsed().as_millis()
             ))
         })? {
             return_verified(origin, pose)?;
+            if i == 1 {
+                eprintln!("Shoulder lift return {raw} to {} took {samples} samples in {} ms", pose[i], started.elapsed().as_millis());
+            }
             return Ok(pose);
         }
     }
@@ -162,7 +171,7 @@ mod tests {
             2605, 2570, 2535, 2500, 2465, 2431, 2396, 2361, 2326, 2291, 2256, 2221, 2186, 2152,
             2117, 2082, 2047,
         ];
-        let mut ramp = ReturnRamp::new(3093, 2047);
+        let mut ramp = ReturnRamp::new(3093, 2047, 0);
         for goal in &goals[..30] {
             assert_eq!(ramp.goal(), *goal);
             assert!(!ramp.observe(*goal, 2, 75).unwrap());
@@ -175,17 +184,17 @@ mod tests {
 
     #[test]
     fn returns_reject_obstructions_overcurrent_bad_travel_and_unstable_feedback() {
-        let mut stalled = ReturnRamp::new(3093, 2047);
+        let mut stalled = ReturnRamp::new(3093, 2047, 0);
         assert!(!stalled.observe(3093, 2, 75).unwrap());
         for _ in 0..2 {
             assert!(!stalled.observe(3093, 2, 75).unwrap());
             assert_eq!(stalled.goal(), 3058);
         }
         assert!(stalled.observe(3093, 2, 75).is_err());
-        assert!(ReturnRamp::new(3093, 2047).observe(3110, 2, 75).is_err());
+        assert!(ReturnRamp::new(3093, 2047, 0).observe(3110, 2, 75).is_err());
 
         let final_goal = || {
-            let mut r = ReturnRamp::new(3093, 2047);
+            let mut r = ReturnRamp::new(3093, 2047, 0);
             for _ in 0..30 {
                 assert!(!r.observe(r.goal(), 2, 75).unwrap());
             }
@@ -207,7 +216,7 @@ mod tests {
     #[test]
     fn lagging_return_waits_for_encoder_in_both_directions() {
         for (from, to) in [(53, 3800), (3800, 53)] {
-            let mut ramp = ReturnRamp::new(from, to);
+            let mut ramp = ReturnRamp::new(from, to, 0);
             for i in 0..4 {
                 let sample = if from < to {
                     from + i * 20
@@ -223,9 +232,39 @@ mod tests {
     }
 
     #[test]
-    fn long_returns_never_skip_or_exceed_50_ticks() {
+    fn shoulder_returns_from_raw_stop_in_30_intervals_and_still_detects_stalls() {
+        for (raw, home, first) in [(43, 2304, 118), (3931, 1669, 3856)] {
+            let new = || ReturnRamp::new(raw, home, 1);
+            let mut ramp = new();
+            assert_eq!(ramp.intervals, 30);
+            assert!(!ramp.observe(raw, 2, 375).unwrap());
+            assert_eq!(ramp.goal(), first);
+            let mut last = raw;
+            for _ in 1..30 {
+                let next = ramp.goal();
+                assert!(next.abs_diff(last) <= 100);
+                assert!(!ramp.observe(next, 2, 375).unwrap());
+                last = next;
+            }
+            assert_eq!(ramp.goal(), home);
+            for n in 1..=5 {
+                assert_eq!(ramp.observe(home, 2, 375).unwrap(), n == 5);
+            }
+
+            let mut frozen = new();
+            for _ in 0..3 {
+                assert!(!frozen.observe(raw, 2, 375).unwrap());
+                assert_eq!(frozen.goal(), first);
+            }
+            assert!(frozen.observe(raw, 2, 375).is_err());
+            assert!(new().observe(raw, 376, 375).is_err());
+        }
+    }
+
+    #[test]
+    fn other_joint_returns_never_skip_or_exceed_50_ticks() {
         for (from, to) in [(4094, 1), (1, 4094), (3800, 53), (173, 3921), (2047, 2100)] {
-            let mut ramp = ReturnRamp::new(from, to);
+            let mut ramp = ReturnRamp::new(from, to, 0);
             let mut last = from;
             for _ in 0..=ramp.intervals {
                 let goal = ramp.goal();

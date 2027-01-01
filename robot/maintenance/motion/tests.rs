@@ -172,20 +172,47 @@ fn recorded_left_pan_round_trips_through_feetech_bus() {
 #[test]
 #[cfg(target_os = "linux")]
 fn both_arms_sweep_recenter_and_commit_on_simulated_buses() {
-    check_follower_limits(false);
+    check_follower_limits(false, false);
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn both_arms_sweep_matches_python_on_current_trips() {
-    check_follower_limits(true);
+    check_follower_limits(true, false);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "real-time shoulder timing on a simulated Feetech bus"]
+fn timed_rc48_shoulder_climb_and_return() {
+    let (mut arm, peer) = crate::drivers::motors::simulated_follower(Side::Left, false, true);
+    let envelope = arm.envelope().unwrap();
+    arm.release().unwrap();
+    let raw = arm.raw().unwrap();
+    let cal = arm_fixture(Side::Left, raw, envelope).unwrap();
+    let mut working = cal.hold_targets(raw).unwrap();
+    working[1] = 2304;
+    arm.enable(&cal).unwrap();
+    let stop = search_limit(&mut arm, 1, 53, &mut |_| Ok(()), wait).unwrap();
+    assert_eq!(stop, 43);
+    let returned = return_to_fixture(&mut arm, 1, working, &mut |_| Ok(()), wait).unwrap();
+    assert_eq!(returned, working);
+    arm.release().unwrap();
+    drop(arm);
+    peer.join().unwrap();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn recorded_rc48_shoulder_overshoot_returns_and_saves_both_arms() {
+    check_follower_limits(false, true);
 }
 
 #[cfg(target_os = "linux")]
-fn check_follower_limits(trip_at_stop: bool) {
+fn check_follower_limits(trip_at_stop: bool, shoulder_overshoot: bool) {
     use crate::drivers::motors::simulated_follower;
-    let (left, lp) = simulated_follower(Side::Left, trip_at_stop);
-    let (right, rp) = simulated_follower(Side::Right, trip_at_stop);
+    let (left, lp) = simulated_follower(Side::Left, trip_at_stop, shoulder_overshoot);
+    let (right, rp) = simulated_follower(Side::Right, trip_at_stop, shoulder_overshoot);
     let mut ports = [left, right];
     let mut stages = Vec::new();
     let mut sweep = |index: usize| {
@@ -222,7 +249,7 @@ fn check_follower_limits(trip_at_stop: bool) {
         ranges(&left),
         [
             (1048, 3093),
-            (63, 3800),
+            (if shoulder_overshoot { 53 } else { 63 }, 3800),
             (527, 3648),
             (876, 3223),
             (860, 3219),
@@ -233,7 +260,7 @@ fn check_follower_limits(trip_at_stop: bool) {
         right_ranges,
         [
             (990, 3098),
-            (296, 4034),
+            (296, if shoulder_overshoot { 4044 } else { 4034 }),
             (486, 3546),
             (903, 3219),
             (864, 3224),

@@ -218,9 +218,24 @@ impl Arm {
                     // Allow stale traffic to settle before send flushes input.
                     std::thread::sleep(pause);
                 }
+                Ok(_) if budget.is_some_and(|end| Instant::now() >= end) => {
+                    return Err(context(
+                        id,
+                        register,
+                        Error::new(ErrorKind::TimedOut, "powered sample timed out"),
+                    ));
+                }
                 result => return result.map_err(|e| context(id, register, e)),
             }
         }
+    }
+
+    // Only the moving motor needs a fresh pre-command position and
+    // goal echo. Keep the powered deadline and retry policy for each.
+    pub(super) fn step_word(&mut self, index: usize, register: u8) -> io::Result<u16> {
+        let id = self.side.first() + index as u8;
+        self.read_motor(id, register, Some(Instant::now() + READ_TIMEOUT))
+            .map(u16::from_le_bytes)
     }
 
     pub(super) fn read_calibration<const N: usize>(
@@ -234,13 +249,6 @@ impl Arm {
         for (i, value) in values.iter_mut().enumerate() {
             let id = first + i as u8;
             *value = self.read_motor(id, register, budget)?;
-            if budget.is_some_and(|end| Instant::now() >= end) {
-                return Err(context(
-                    id,
-                    register,
-                    Error::new(ErrorKind::TimedOut, "powered sample timed out"),
-                ));
-            }
         }
         Ok(values)
     }

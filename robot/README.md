@@ -270,8 +270,13 @@ Remove these overrides and restart the idle service after testing.
    goal aborts the sweep. Review new limits before operating the robot.
 
    Returns follow the Python linear ramp over 30 intervals at 100 ms
-   each, using more intervals on long moves to keep each step at most
-   50 ticks. If feedback lags, the ramp waits before advancing more than
+   each, starting at the raw encoder reading even if the motor coasted
+   past the last legal command. Only the transmitted goal is clipped.
+   Longer moves use extra intervals to keep each step within 100 ticks
+   for shoulder lift and 50 for other joints. Each moving step reads the
+   active motor's position before writing and its goal after the wait.
+   Feedback still checks all six positions, currents and torque states.
+   If feedback lags, the ramp waits before advancing more than
    100 ticks ahead. Reverse drift does not count toward travel. After the
    final command the host monitors 500 ms of settling.
    The last three readings must stay within 45 ticks of home and span at

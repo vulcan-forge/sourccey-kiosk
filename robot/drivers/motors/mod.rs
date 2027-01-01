@@ -163,7 +163,11 @@ impl Arm {
             return Err(invalid("arm disabled"));
         };
         let m = c.motors[index];
-        if goal < m.range_min || goal > m.range_max || self.raw()?[index].abs_diff(goal) > 110 {
+        if !self.calibration_reads || goal < m.range_min || goal > m.range_max {
+            return Err(invalid("invalid calibration step"));
+        }
+        let position = self.step_word(index, 56)?;
+        if position > 4095 || position.abs_diff(goal) > 110 {
             return Err(invalid("invalid calibration step"));
         }
         let mut targets = [None; 6];
@@ -230,7 +234,7 @@ impl Arm {
         Ok(())
     }
     pub(crate) fn verify_step(&mut self, index: usize, goal: u16) -> io::Result<()> {
-        let saved = u16::from_le_bytes(self.read_all::<2>(42)?[index]);
+        let saved = self.step_word(index, 42)?;
         let torque = self.read_all::<1>(40)?;
         if saved != goal || torque != [[1]; 6] {
             return Err(io::Error::other(format!(

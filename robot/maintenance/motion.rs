@@ -21,6 +21,14 @@ use std::{
 };
 use sweep::search_limit;
 
+fn joint_step(joint: usize) -> u16 {
+    if joint == 1 {
+        100
+    } else {
+        50
+    }
+}
+
 const SIDES: [Side; 2] = [Side::Left, Side::Right];
 fn name(side: Side) -> &'static str {
     if side == Side::Left {

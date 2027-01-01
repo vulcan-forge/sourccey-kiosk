@@ -21,11 +21,12 @@ impl Search {
     fn new(joint: usize, start: u16, bound: u16) -> Self {
         // SourcceyFollowerCalibrator._detect_mechanical_limits performs
         // range // step whole requests. Respect the programmed travel too.
-        let (range, step) = match joint {
-            1 => (3800, 100),
-            3 | 4 => (1280, 50),
-            5 => (1664, 50),
-            _ => (2048, 50),
+        let step = super::joint_step(joint);
+        let range = match joint {
+            1 => 3800,
+            3 | 4 => 1280,
+            5 => 1664,
+            _ => 2048,
         };
         let target = next_step(start, bound, (range / step) * step);
         Self {
@@ -116,6 +117,8 @@ pub(super) fn search_limit(
     let search = Search::new(i, actual, bound);
     let mut previous = actual;
     let started = Instant::now();
+    let mut samples = 0;
+    let mut writes = 0;
     let mut stalled = 0;
     let mut plateau = Plateau::default();
     let threshold = current_limit(i);
@@ -130,15 +133,17 @@ pub(super) fn search_limit(
         let goal = search.goal(actual, previous, stalled);
         if goal != previous {
             arm.step(i, goal, &mut || checkpoint(report))?;
+            writes += 1;
             previous = goal;
         }
         sample_wait(report, 100)?;
+        samples += 1;
         let current = moving_current(i, arm.currents()?)?;
         let after = arm.raw()?[i];
         let context = |err: io::Error| {
             let Search { start, target, .. } = search;
             io::Error::other(format!(
-                "{err} (from {start}, now {after}, goal {goal}, target {target}, current {current}/{threshold})"
+                "{err} (from {start}, now {after}, goal {goal}, target {target}, current {current}/{threshold}, {writes} commands, {samples} samples in {} ms)", started.elapsed().as_millis()
             ))
         };
         arm.verify_step(i, goal).map_err(context)?;
@@ -158,6 +163,9 @@ pub(super) fn search_limit(
             if after != goal || state == Feedback::CurrentLimit {
                 let hold = arm.calibration_goal(i, after)?;
                 arm.step(i, hold, &mut || checkpoint(report))?;
+            }
+            if i == 1 {
+                eprintln!("Shoulder lift search {} to {after} took {writes} commands, {samples} samples in {} ms, goal {goal}, current {current}/{threshold}, {state:?}", search.start, started.elapsed().as_millis());
             }
             return Ok(after);
         }

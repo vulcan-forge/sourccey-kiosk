@@ -167,6 +167,7 @@ pub(crate) fn pan_bus(
 pub(crate) fn simulated_follower(
     side: Side,
     trip_at_stop: bool,
+    shoulder_overshoot: bool,
 ) -> (Arm, std::thread::JoinHandle<()>) {
     let (mut source, port) = pair();
     let peer = std::thread::spawn(move || {
@@ -267,7 +268,24 @@ pub(crate) fn simulated_follower(
                                     // .141 RC47 stopped at 1048 with raw current 42/75.
                                     low = 1048;
                                 }
-                                let actual = goal.clamp(low, high);
+                                // RC48 on .141 held goal 53 with the encoder at 43.
+                                // Mirror the same overshoot on the recentered right side.
+                                let actual = if shoulder_overshoot && i == 1 {
+                                    let (bound, stop, first) = match side {
+                                        Side::Left => (53, 43, 118),
+                                        Side::Right => (3921, 3931, 3856),
+                                    };
+                                    if goal == bound {
+                                        stop
+                                    } else {
+                                        if word(56) == stop {
+                                            assert_eq!(goal, first);
+                                        }
+                                        goal
+                                    }
+                                } else {
+                                    goal.clamp(low, high)
+                                };
                                 let current: u16 = if trip_at_stop && actual != goal {
                                     if i == 1 {
                                         376
@@ -396,7 +414,9 @@ fn calibration_recovers_fixture_enable_sweep_return_and_release_reads() {
             }
             assert_eq!(body[0], 2);
             let id = hdr[2];
-            if id == 2 && pending.first() == Some(&(writes.len(), reg)) {
+            // The sweep echoes only the commanded motor's goal.
+            let drop_id = if (writes.len(), reg) == (4, 42) { 1 } else { 2 };
+            if id == drop_id && pending.first() == Some(&(writes.len(), reg)) {
                 pending.remove(0);
                 continue;
             }
@@ -571,7 +591,7 @@ fn powered_read_aborts_on_fault_or_deadline_and_runtime_does_not_retry() {
 #[cfg(target_os = "linux")]
 #[test]
 fn cancellation_after_unlock_relocks_and_preserves_the_frame() {
-    let (mut arm, peer) = simulated_follower(Side::Left, false);
+    let (mut arm, peer) = simulated_follower(Side::Left, false, false);
     let old = arm.envelope().unwrap();
     assert_eq!(old[0].2, -1902);
     arm.check_sweep_feedback(old).unwrap();
