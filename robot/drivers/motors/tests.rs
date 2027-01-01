@@ -164,13 +164,23 @@ pub(crate) fn pan_bus(
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum FollowerScenario {
+    Quiet,
+    CurrentTrip,
+    Rc48,
+    Rc49,
+    FrozenReturn,
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn simulated_follower(
     side: Side,
-    trip_at_stop: bool,
-    shoulder_overshoot: bool,
+    scenario: FollowerScenario,
 ) -> (Arm, std::thread::JoinHandle<()>) {
     let (mut source, port) = pair();
     let peer = std::thread::spawn(move || {
+        let mut edge_writes = 0;
         let mut pose = [2047; 6];
         pose[1] = if side == Side::Left { 3800 } else { 296 };
         let mut frame = ArmCalibration::homed(side, pose, [(1, 4094, 0); 6])
@@ -268,35 +278,59 @@ pub(crate) fn simulated_follower(
                                     // .141 RC47 stopped at 1048 with raw current 42/75.
                                     low = 1048;
                                 }
-                                // RC48 on .141 held goal 53 with the encoder at 43.
-                                // Mirror the same overshoot on the recentered right side.
-                                let actual = if shoulder_overshoot && i == 1 {
-                                    let (bound, stop, first) = match side {
-                                        Side::Left => (53, 43, 118),
-                                        Side::Right => (3921, 3931, 3856),
-                                    };
-                                    if goal == bound {
-                                        stop
-                                    } else {
-                                        if word(56) == stop {
+                                use FollowerScenario::*;
+                                let actual =
+                                    if i == 1 && matches!(scenario, Rc48 | Rc49 | FrozenReturn) {
+                                        // The search, hold and interval zero all request the same
+                                        // edge, but RC49's encoder continued coasting on .141.
+                                        let (bound, readings, first) = match (side, scenario) {
+                                            (Side::Left, Rc48) => (53, [43; 3], 118),
+                                            (Side::Right, Rc48) => (3921, [3931; 3], 3856),
+                                            (Side::Left, _) => (53, [52, 51, 42], 126),
+                                            (Side::Right, _) => (3921, [3922, 3923, 3932], 3848),
+                                        };
+                                        if goal == bound {
+                                            edge_writes += 1;
+                                            readings[(edge_writes - 1).min(2)]
+                                        } else if word(56) == readings[2] {
+                                            assert_eq!(edge_writes, 3);
                                             assert_eq!(goal, first);
+                                            if scenario == FrozenReturn {
+                                                word(56)
+                                            } else {
+                                                goal
+                                            }
+                                        } else if edge_writes == 0 && scenario != Rc48 {
+                                            // Delayed tracking before the stop exercises partial
+                                            // commands and the early feedback path on both buses.
+                                            goal.clamp(
+                                                word(56).saturating_sub(48),
+                                                word(56).saturating_add(48),
+                                            )
+                                        } else {
+                                            goal
                                         }
-                                        goal
-                                    }
-                                } else {
-                                    goal.clamp(low, high)
-                                };
-                                let current: u16 = if trip_at_stop && actual != goal {
-                                    if i == 1 {
-                                        376
                                     } else {
-                                        76
-                                    }
-                                } else if side == Side::Left && i == 0 && actual == 1048 {
-                                    42
-                                } else {
-                                    2
-                                };
+                                        goal.clamp(low, high)
+                                    };
+                                let current: u16 =
+                                    if i == 1 && matches!(scenario, Rc49 | FrozenReturn) {
+                                        if edge_writes == 1 {
+                                            0
+                                        } else {
+                                            3
+                                        }
+                                    } else if scenario == CurrentTrip && actual != goal {
+                                        if i == 1 {
+                                            376
+                                        } else {
+                                            76
+                                        }
+                                    } else if side == Side::Left && i == 0 && actual == 1048 {
+                                        42
+                                    } else {
+                                        2
+                                    };
                                 r[69..71].copy_from_slice(&current.to_le_bytes());
                                 r[56..58].copy_from_slice(&actual.to_le_bytes());
                             }
@@ -591,7 +625,7 @@ fn powered_read_aborts_on_fault_or_deadline_and_runtime_does_not_retry() {
 #[cfg(target_os = "linux")]
 #[test]
 fn cancellation_after_unlock_relocks_and_preserves_the_frame() {
-    let (mut arm, peer) = simulated_follower(Side::Left, false, false);
+    let (mut arm, peer) = simulated_follower(Side::Left, FollowerScenario::Quiet);
     let old = arm.envelope().unwrap();
     assert_eq!(old[0].2, -1902);
     arm.check_sweep_feedback(old).unwrap();

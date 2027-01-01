@@ -258,9 +258,15 @@ Remove these overrides and restart the idle service after testing.
    The shoulder stays partway raised during elbow, wrist and jaw searches,
    then returns to the supported start before torque release.
 
-   Each direction uses the Python step budget at 100 ms intervals. Pan and
-   elbow use 40 steps of 50 ticks, wrists 25 of 50, jaw 33 of 50, and shoulder
-   lift 38 of 100. Commands stop at the programmed bound if reached first.
+   Each direction uses the Python travel budget. At the normal 100 ms cadence,
+   pan and elbow use 40 steps of 50 ticks, wrists 25 of 50, jaw 33 of 50,
+   and shoulder lift 38 of 100. Commands stop at the programmed bound if
+   reached first. If the shoulder lags during the climb, the host checks
+   feedback after 50 ms and can advance up to 50 ticks on that update.
+   It still checks current, position, torque and goal echo on every sample.
+   A missed half-step gets the rest of the 100 ms before counting a stall.
+   The host logs shoulder controller settings before enabling torque, plus
+   command count, sample timing and peak current for completed searches.
    A current reading above 75 (375 for shoulder lift) ends the active search.
    The measured position sets the endpoint, clipped to the programmed range.
    A stable stop on the last available step also counts. For example, a pan
@@ -276,9 +282,12 @@ Remove these overrides and restart the idle service after testing.
    for shoulder lift and 50 for other joints. Each moving step reads the
    active motor's position before writing and its goal after the wait.
    Feedback still checks all six positions, currents and torque states.
-   If feedback lags, the ramp waits before advancing more than
-   100 ticks ahead. Reverse drift does not count toward travel. After the
-   final command the host monitors 500 ms of settling.
+   The first hold at the stop checks current and travel. Stall counting
+   starts after the first inward command. If feedback lags, the ramp
+   issues partial steps to stay within 100 ticks of the encoder. Reverse
+   drift does not count toward travel. The host monitors at least 500 ms
+   of settling after sending the final target. A joint still approaching
+   that pose can take up to 300 ms more to meet the same stability check.
    The last three readings must stay within 45 ticks of home and span at
    most eight ticks. The host also verifies the final pose of all six
    joints, the commanded goal, holding torque and current. An early stall,

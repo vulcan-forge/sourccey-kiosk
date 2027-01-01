@@ -167,7 +167,7 @@ impl Arm {
         }
     }
 
-    fn read_motor<const N: usize>(
+    pub(super) fn read_motor<const N: usize>(
         &mut self,
         id: u8,
         register: u8,

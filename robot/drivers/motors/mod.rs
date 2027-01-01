@@ -206,6 +206,18 @@ impl Arm {
                 ));
             }
         }
+        if self.calibration_reads {
+            // Read once before torque enable. Do not change the installed
+            // controller tune or add register reads to the motion loop.
+            let id = self.side.first() + 1;
+            let [accel, _, _, t0, t1, v0, v1] = self.read_motor(id, 41, None)?;
+            let b = settings[1];
+            eprintln!(
+                "Shoulder {id} P/I/D {}/{}/{}, dead zones {}/{}, acceleration {accel}, goal time {}, velocity {}",
+                b[21 - 9], b[23 - 9], b[22 - 9], b[26 - 9], b[27 - 9],
+                u16::from_le_bytes([t0, t1]), u16::from_le_bytes([v0, v1])
+            );
+        }
         Ok(())
     }
 
@@ -402,7 +414,9 @@ impl Arm {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use tests::{pan_bus, simulated_follower, simulated_pan, simulated_pan_return};
+pub(crate) use tests::{
+    pan_bus, simulated_follower, simulated_pan, simulated_pan_return, FollowerScenario,
+};
 
 #[cfg(test)]
 mod tests;

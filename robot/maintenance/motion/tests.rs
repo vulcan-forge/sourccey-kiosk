@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::drivers::motors::{simulated_follower, FollowerScenario};
 fn shoulder_fixture(side: Side, ticks: u16) -> io::Result<ArmCalibration> {
     let mut pose = [2047; 6];
     pose[1] = ticks;
@@ -172,20 +174,20 @@ fn recorded_left_pan_round_trips_through_feetech_bus() {
 #[test]
 #[cfg(target_os = "linux")]
 fn both_arms_sweep_recenter_and_commit_on_simulated_buses() {
-    check_follower_limits(false, false);
+    check_follower_limits(FollowerScenario::Quiet);
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn both_arms_sweep_matches_python_on_current_trips() {
-    check_follower_limits(true, false);
+    check_follower_limits(FollowerScenario::CurrentTrip);
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 #[ignore = "real-time shoulder timing on a simulated Feetech bus"]
 fn timed_rc48_shoulder_climb_and_return() {
-    let (mut arm, peer) = crate::drivers::motors::simulated_follower(Side::Left, false, true);
+    let (mut arm, peer) = simulated_follower(Side::Left, FollowerScenario::Rc48);
     let envelope = arm.envelope().unwrap();
     arm.release().unwrap();
     let raw = arm.raw().unwrap();
@@ -205,14 +207,44 @@ fn timed_rc48_shoulder_climb_and_return() {
 #[test]
 #[cfg(target_os = "linux")]
 fn recorded_rc48_shoulder_overshoot_returns_and_saves_both_arms() {
-    check_follower_limits(false, true);
+    check_follower_limits(FollowerScenario::Rc48);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn recorded_rc49_coasting_shoulder_returns_and_saves_both_arms() {
+    check_follower_limits(FollowerScenario::Rc49);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn recorded_rc49_frozen_after_retreat_still_releases_torque() {
+    let (mut arm, peer) = simulated_follower(Side::Left, FollowerScenario::FrozenReturn);
+    let err = calibrate_open_arm(
+        &mut arm,
+        Side::Left,
+        true,
+        true,
+        &mut |_| Ok(()),
+        |report, _| checkpoint(report),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(
+        err.contains("No encoder progress on return") && err.contains("goal 126"),
+        "{err}"
+    );
+    assert!(arm.released().unwrap());
+    drop(arm);
+    peer.join().unwrap();
 }
 
 #[cfg(target_os = "linux")]
-fn check_follower_limits(trip_at_stop: bool, shoulder_overshoot: bool) {
-    use crate::drivers::motors::simulated_follower;
-    let (left, lp) = simulated_follower(Side::Left, trip_at_stop, shoulder_overshoot);
-    let (right, rp) = simulated_follower(Side::Right, trip_at_stop, shoulder_overshoot);
+fn check_follower_limits(scenario: FollowerScenario) {
+    let shoulder_overshoot = matches!(scenario, FollowerScenario::Rc48 | FollowerScenario::Rc49);
+    let (left, lp) = simulated_follower(Side::Left, scenario);
+    let (right, rp) = simulated_follower(Side::Right, scenario);
     let mut ports = [left, right];
     let mut stages = Vec::new();
     let mut sweep = |index: usize| {

@@ -20,8 +20,9 @@ struct ReturnRamp {
     intervals: u16,
     stalled: u8,
     settling: u8,
-    low: u16,
-    high: u16,
+    recent: [u16; 3],
+    request: u16,
+    step: u16,
 }
 
 impl ReturnRamp {
@@ -37,13 +38,14 @@ impl ReturnRamp {
                 .max(30),
             stalled: 0,
             settling: 0,
-            low: u16::MAX,
-            high: 0,
+            recent: [0; 3],
+            request: from,
+            step: super::joint_step(joint),
         }
     }
 
     fn goal(&self) -> u16 {
-        self.goal_at(self.interval)
+        self.request
     }
 
     fn goal_at(&self, interval: u16) -> u16 {
@@ -67,36 +69,53 @@ impl ReturnRamp {
             return Err(io::Error::other("Excess current on return"));
         }
         self.actual = after;
-        if self.interval < self.intervals {
-            // Hold the last request on a missed step. An obstruction partway
-            // through the ramp cannot be classified as a settled endpoint.
-            if goal.abs_diff(after) <= HOME_STABILITY_TICKS {
+        if self.interval < self.intervals || goal != self.target {
+            // Interval zero only holds the stop. The encoder can still coast
+            // while the command is clipped to the servo's programmed edge.
+            // Start counting missed moves after requesting the first retreat.
+            if self.interval == 0 || goal.abs_diff(after) <= HOME_STABILITY_TICKS {
                 self.stalled = 0;
             } else if state == Feedback::Stationary {
                 return Err(io::Error::other("No encoder progress on return"));
             }
-            // Allow slow tracking without outrunning the driver's 110 tick guard.
-            if self.stalled == 0 && self.goal_at(self.interval + 1).abs_diff(after) <= 100 {
-                self.interval += 1;
+            if self.stalled == 0 {
+                self.interval = (self.interval + 1).min(self.intervals);
+                // Track the Python schedule, but issue a partial step when a
+                // full waypoint would outrun the motor. Never build up a jump.
+                let nominal = self.goal_at(self.interval);
+                let next = nominal.clamp(
+                    goal.saturating_sub(self.step),
+                    goal.saturating_add(self.step),
+                );
+                self.request = next.clamp(after.saturating_sub(100), after.saturating_add(100));
             }
             return Ok(false);
         }
 
-        // Leave the final target in place throughout Python's 500 ms dwell.
-        // Check stability over the last three samples before accepting the
-        // same fixture window applied to all six joints.
+        // Only start the dwell once the final target was actually sent.
+        // A lagging shoulder can still be converging after 500 ms. Require
+        // the same three stable readings, with at most three extra samples.
         self.settling += 1;
-        if self.settling >= 3 {
-            if after.abs_diff(self.target) > FIXTURE_TOLERANCE {
-                return Err(io::Error::other("Arm did not return to fixture"));
-            }
-            self.low = self.low.min(after);
-            self.high = self.high.max(after);
-            if self.high - self.low > HOME_STABILITY_TICKS {
-                return Err(io::Error::other("Arm did not settle at fixture"));
-            }
+        if self.settling < 3 {
+            return Ok(false);
         }
-        Ok(self.settling == 5)
+        if after.abs_diff(self.target) > FIXTURE_TOLERANCE {
+            return Err(io::Error::other("Arm did not return to fixture"));
+        }
+        self.recent.rotate_left(1);
+        self.recent[2] = after;
+        if self.settling == 3 {
+            return Ok(false);
+        }
+        let window = &self.recent[5_usize.saturating_sub(self.settling as usize)..];
+        let span = window.iter().max().unwrap() - window.iter().min().unwrap();
+        if span <= HOME_STABILITY_TICKS {
+            return Ok(self.settling >= 5);
+        }
+        if self.settling >= 8 || after.abs_diff(self.target) >= window[0].abs_diff(self.target) {
+            return Err(io::Error::other("Arm did not settle at fixture"));
+        }
+        Ok(false)
     }
 }
 
@@ -214,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn lagging_return_waits_for_encoder_in_both_directions() {
+    fn lagging_return_uses_partial_steps_in_both_directions() {
         for (from, to) in [(53, 3800), (3800, 53)] {
             let mut ramp = ReturnRamp::new(from, to, 0);
             for i in 0..4 {
@@ -226,8 +245,51 @@ mod tests {
                 assert!(!ramp.observe(sample, 2, 75).unwrap());
                 assert!(ramp.goal().abs_diff(sample) <= 100);
             }
-            assert_eq!(ramp.interval, 3);
+            assert_eq!(ramp.goal().abs_diff(from), 160);
             assert!((0..90).any(|_| ramp.observe(ramp.goal(), 2, 75).unwrap()));
+        }
+    }
+
+    #[test]
+    fn rc49_coasting_hold_is_followed_by_a_real_inward_command() {
+        for (from, coast, home, first) in [(51, 42, 2304, 126), (3923, 3932, 1669, 3848)] {
+            let new = || ReturnRamp::new(from, home, 1);
+            let mut r = new();
+            assert!(!r.observe(coast, 3, 375).unwrap());
+            assert_eq!(r.goal(), first);
+            for _ in 0..2 {
+                assert!(!r.observe(coast, 3, 375).unwrap());
+                assert_eq!(r.goal(), first);
+            }
+            assert!(r.observe(coast, 3, 375).is_err());
+            assert!(new().observe(coast, 376, 375).is_err());
+            let reverse = if from < home { from - 13 } else { from + 13 };
+            assert!(new().observe(reverse, 3, 375).is_err());
+        }
+    }
+
+    #[test]
+    fn rc49_lagging_shoulder_can_follow_and_settle_without_a_command_jump() {
+        for (from, coast, home) in [(51, 42, 2304), (3923, 3932, 1669)] {
+            for percent in [40, 45, 48, 55, 75, 100] {
+                let mut r = ReturnRamp::new(from, home, 1);
+                let mut pos = coast;
+                assert!(!r.observe(pos, 3, 375).unwrap());
+                let mut last = from;
+                assert!((0..95).any(|_| {
+                    let goal = r.goal();
+                    assert!(goal.abs_diff(last) <= 100 && goal.abs_diff(pos) <= 100);
+                    assert!(goal.abs_diff(home) <= last.abs_diff(home));
+                    last = goal;
+                    // First-order tracking model, separate from the recorded coast.
+                    pos = (i32::from(pos)
+                        + ((f64::from(goal) - f64::from(pos)) * f64::from(percent) / 100.).round()
+                            as i32) as u16;
+                    r.observe(pos, 3, 375).unwrap()
+                }));
+                assert_eq!(last, home);
+                assert!((5..=8).contains(&r.settling));
+            }
         }
     }
 
