@@ -214,21 +214,9 @@ fn publish(
             &snapshot.travel_faults,
             now - snapshot.at,
         );
-        if sending {
-            data["cameras"] = cameras.status();
-        }
+
         if now >= next_sample || changed {
-            let map = if sending {
-                let mut map = json!({});
-                if let Some(items) = data["cameras"].as_object() {
-                    for (name, state) in items {
-                        map[name] = state["healthy"].clone()
-                    }
-                }
-                map
-            } else {
-                cameras.health()
-            };
+            let map = cameras.health();
             let mut report = json!({"at":snapshot.at as f64/1000.,"pid":std::process::id(),"native_version":env!("CARGO_PKG_VERSION"),
                 "control":data["control"],"capabilities":data["capabilities"],"cameras":map,"motors":data["motors"],
                 "events":audio.as_ref().map_or_else(||json!({}),Audio::status),"imu":data["imu"]["healthy"],"lidar":data["lidar"]["healthy"],
@@ -249,11 +237,8 @@ fn publish(
         // Keep the relay's packet free of LAN-only capability fields.
         let routed =
             !cloud_ready && lan_ready && native.as_ref().is_some_and(|c| c.advertise(&mut data));
-        let captured: Vec<_> = if routed {
-            Vec::new()
-        } else {
-            cameras.captured().collect()
-        };
+        let (camera_status, captured) = cameras.snapshot(!routed);
+        data["cameras"] = camera_status;
         let mut borrowed = [("", &[][..]); 5];
         for (slot, ((name, bytes), _)) in borrowed.iter_mut().zip(&captured) {
             *slot = (*name, bytes.as_slice());

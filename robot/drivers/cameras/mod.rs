@@ -31,8 +31,79 @@ pub(crate) mod dma;
 pub(crate) mod events;
 pub mod yuyv;
 pub type Frame = (&'static str, Arc<Vec<u8>>);
+// Reset on each STREAMON. Count USB deliveries before idle sampling, and
+// measure them on the host monotonic clock, independently of driver timestamps.
+#[derive(Default, Clone, Copy)]
+struct CaptureStats {
+    interval: Option<(u32, u32)>,
+    auto_priority: Option<bool>,
+
+    fps: Option<f64>,
+    delivered: u64,
+    missed: u64,
+    rejected: u64,
+    superseded: u64,
+    driver_age_ms: Option<f64>,
+}
+
+#[cfg(any(test, all(target_os = "linux", target_pointer_width = "64")))]
+#[derive(Default)]
+struct CaptureMeter {
+    previous: Option<u32>,
+    start: Option<Instant>,
+    frames: u32,
+}
+
+#[cfg(any(test, all(target_os = "linux", target_pointer_width = "64")))]
+impl CaptureStats {
+    fn negotiated(numerator: u32, denominator: u32) -> Option<(u32, u32)> {
+        (numerator != 0 && denominator != 0).then_some((numerator, denominator))
+    }
+
+    fn dequeue(&mut self, meter: &mut CaptureMeter, now: Instant, seq: u32) {
+        if let Some(prev) = meter.previous.replace(seq) {
+            let delta = seq.wrapping_sub(prev);
+            if delta > 1 && delta < (1 << 31) {
+                self.missed += u64::from(delta - 1);
+            }
+        }
+        self.delivered += 1;
+        let Some(start) = meter.start else {
+            meter.start = Some(now);
+            return;
+        };
+        meter.frames += 1;
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed >= Duration::from_secs(1) {
+            self.fps = Some(f64::from(meter.frames) / elapsed.as_secs_f64());
+            meter.start = Some(now);
+            meter.frames = 0;
+        }
+    }
+
+    fn select_jpeg(
+        &mut self,
+        pending: &mut Option<(Instant, usize)>,
+        candidate: Option<(Instant, usize)>,
+    ) -> bool {
+        let Some((stamp, _)) = candidate else {
+            self.rejected += 1;
+            return false;
+        };
+        if let Some((old, _)) = pending {
+            self.superseded += 1;
+            if stamp <= *old {
+                return false;
+            }
+        }
+        *pending = candidate;
+        true
+    }
+}
+
 #[derive(Default)]
 struct Slot {
+    stats: CaptureStats,
     last: Option<(Instant, Arc<Vec<u8>>)>,
     // Only present for direct raw capture. In that case last stores
     // the capture timestamp and an empty scheduling handle, never pixels.
@@ -147,6 +218,7 @@ impl Slot {
         self.last = None;
         self.retired = None;
         self.error = Some(error.to_string());
+        self.stats = CaptureStats::default();
     }
 }
 pub struct Cameras {
@@ -172,8 +244,9 @@ impl Cameras {
                 let mut can_try_raw = true;
                 while !quit.load(Ordering::Relaxed) {
                     let raw = can_try_raw && slot.lock().unwrap().wants_yuyv(Instant::now());
-                    let res = capture(path, raw, &quit, |at, frame, mapped| {
+                    let res = capture(path, raw, &quit, |at, frame, mapped, stats| {
                         let mut current = slot.lock().unwrap();
+                        current.stats = stats;
                         if current.is_yuyv != raw {
                             current.mapped = None;
                             current.last = None;
@@ -248,11 +321,22 @@ impl Cameras {
             .into()
     }
     pub fn status(&self) -> Value {
+        self.snapshot(false).0
+    }
+    /// Capture metadata and the exact corresponding original under one lock.
+    /// A native-only subscriber must never trigger a fallback JPEG request.
+    pub fn snapshot(&self, originals: bool) -> (Value, Vec<(Frame, Instant)>) {
+        let mut frames = Vec::with_capacity(if originals { self.slots.len() } else { 0 });
         let now = Instant::now();
         let mut result = json!({});
         for (slot, (name, _)) in self.slots.iter().zip(CAMERAS) {
-            let (age, healthy, error, sequence) = {
-                let s = slot.lock().unwrap();
+            let (age, healthy, error, sequence, stats) = {
+                let mut s = slot.lock().unwrap();
+                if originals {
+                    if let Some(frame) = s.request(now) {
+                        frames.push(((name, frame), s.last.as_ref().unwrap().0));
+                    }
+                }
                 (
                     s.last
                         .as_ref()
@@ -260,11 +344,17 @@ impl Cameras {
                     s.fresh(now).is_some(),
                     s.error.clone(),
                     s.sequence,
+                    s.stats,
                 )
             };
-            result[name] = json!({"healthy":healthy,"age_s":age,"error":error,"sequence":sequence});
+            result[name] = json!({"healthy":healthy,"age_s":age,"error":error,"sequence":sequence,
+                "interval":stats.interval,"capture_fps":stats.fps,
+                "exposure_auto_priority":stats.auto_priority,
+                "dequeued":stats.delivered,"driver_gaps":stats.missed,
+                "invalid":stats.rejected,"superseded":stats.superseded,
+                "driver_age_ms":stats.driver_age_ms});
         }
-        result
+        (result, frames)
     }
 }
 impl Drop for Cameras {
@@ -294,7 +384,7 @@ fn capture(
     _: &str,
     _: bool,
     _: &AtomicBool,
-    _: impl FnMut(Instant, &[u8], Option<dma::Lease>) -> bool,
+    _: impl FnMut(Instant, &[u8], Option<dma::Lease>, CaptureStats) -> bool,
 ) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -413,11 +503,29 @@ mod v4l2 {
             "UVC 320x240 capture unavailable",
         )
     }
+    // Only for a dequeued buffer. The borrow must end before QBUF.
+    fn buffer_bytes<'a>(b: &'a Buffer, regions: &'a [Region]) -> io::Result<&'a [u8]> {
+        let region = regions.get(b.index as usize).ok_or_else(invalid)?;
+        if b.used as usize > region.1 {
+            return Err(invalid());
+        }
+        Ok(unsafe { std::slice::from_raw_parts(region.0.cast::<u8>(), b.used as usize) })
+    }
+    fn jpeg_candidate(
+        b: &Buffer,
+        regions: &[Region],
+        stamp: Option<Instant>,
+    ) -> io::Result<Option<(Instant, usize)>> {
+        if b.flags & 0x40 != 0 || stamp.is_none() {
+            return Ok(None);
+        }
+        Ok(stamp.zip(jpeg(buffer_bytes(b, regions)?).map(<[u8]>::len)))
+    }
     pub(super) fn capture(
         path: &str,
         raw: bool,
         quit: &AtomicBool,
-        mut publish: impl FnMut(Instant, &[u8], Option<dma::Lease>) -> bool,
+        mut publish: impl FnMut(Instant, &[u8], Option<dma::Lease>, CaptureStats) -> bool,
     ) -> io::Result<()> {
         let file = OpenOptions::new()
             .read(true)
@@ -450,7 +558,23 @@ mod v4l2 {
         rate[0] = VIDEO;
         rate[3] = 1;
         rate[4] = 30;
-        let _ = call(fd, 22, &mut rate); // S_PARM, optional on fixed-rate devices
+        // Fixed-rate devices can reject S_PARM. Never report the request as a measurement.
+        let _ = call(fd, 22, &mut rate);
+        rate = [0; 51];
+        rate[0] = VIDEO;
+        let mut stats = CaptureStats::default();
+        let mut meter = CaptureMeter::default();
+        if call(fd, 21, &mut rate).is_ok() {
+            stats.interval = CaptureStats::negotiated(rate[3], rate[4]);
+        }
+
+        // VIDIOC_G_CTRL, V4L2_CID_EXPOSURE_AUTO_PRIORITY. Some webcams
+        // permit variable cadence in automatic exposure modes. Query once
+        // per open and leave unsupported controls unknown.
+        let mut priority = [0x009a_0903u32, 0];
+        if call(fd, 27, &mut priority).is_ok() {
+            stats.auto_priority = Some(priority[1] != 0);
+        }
 
         // Only opt-in raw streams can lend exported buffers. Keep the
         // standard MMAP path ready if export fails or the pool is busy.
@@ -550,7 +674,53 @@ mod v4l2 {
                 }
                 return Err(e);
             }
-            let at = b.captured_at(Instant::now());
+            let now = Instant::now();
+            stats.dequeue(&mut meter, now, b.sequence);
+            let at = b.captured_at(now);
+            stats.driver_age_ms = at
+                .filter(|_| b.flags & 0xe000 == 0x2000)
+                .map(|at| now.duration_since(at).as_secs_f64() * 1000.);
+            // Under load both MJPEG buffers may already be complete. Keep the
+            // first dequeued until we know the replacement is valid. At most
+            // one extra nonblocking dequeue, never drain a live stream forever.
+            if !raw {
+                let mut pending = jpeg_candidate(&b, &regions, at)?;
+                if pending.is_none() {
+                    stats.rejected += 1;
+                }
+                if pending
+                    .is_none_or(|(stamp, _)| now.duration_since(stamp) >= Duration::from_millis(50))
+                {
+                    let mut next = Buffer::new(0);
+                    match call(fd, 17, &mut next) {
+                        Ok(()) => {
+                            let later = Instant::now();
+                            stats.dequeue(&mut meter, later, next.sequence);
+                            let newer = jpeg_candidate(&next, &regions, next.captured_at(later))?;
+                            if stats.select_jpeg(&mut pending, newer) {
+                                std::mem::swap(&mut b, &mut next);
+                                stats.driver_age_ms = pending
+                                    .filter(|_| b.flags & 0xe000 == 0x2000)
+                                    .map(|(stamp, _)| {
+                                        later.duration_since(stamp).as_secs_f64() * 1000.
+                                    });
+                            }
+                            call(fd, 15, &mut next)?;
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+                        Err(e) => return Err(e),
+                    }
+                }
+                if let Some((stamp, len)) = pending {
+                    let frame = &buffer_bytes(&b, &regions)?[..len];
+                    if !publish(stamp, frame, None, stats) {
+                        return Ok(());
+                    }
+                    last = stamp;
+                }
+                call(fd, 15, &mut b)?;
+                continue;
+            }
             let region = regions.get(b.index as usize).ok_or_else(invalid)?;
             if b.used as usize > region.1 {
                 return Err(invalid());
@@ -563,7 +733,7 @@ mod v4l2 {
                     .as_mut()
                     .and_then(|p| unsafe { p.lease(b.index as usize) })
                 {
-                    if !publish(stamp, &[], Some(lease)) {
+                    if !publish(stamp, &[], Some(lease), stats) {
                         return Ok(());
                     }
                     last = stamp;
@@ -576,17 +746,16 @@ mod v4l2 {
             let data =
                 unsafe { std::slice::from_raw_parts(region.0.cast::<u8>(), b.used as usize) };
             if let Some(at) = at.filter(|_| b.flags & 0x40 == 0) {
-                let valid = if raw {
-                    (data.len() == yuyv::SIZE).then_some(data)
-                } else {
-                    jpeg(data)
-                };
-                if let Some(frame) = valid {
-                    if !publish(at, frame, None) {
+                if data.len() == yuyv::SIZE {
+                    if !publish(at, data, None, stats) {
                         return Ok(());
                     }
                     last = at;
+                } else {
+                    stats.rejected += 1;
                 }
+            } else {
+                stats.rejected += 1;
             }
             call(fd, 15, &mut b)?;
         }
@@ -597,6 +766,69 @@ mod v4l2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn camera_stats_track_dequeues_before_idle_sampling() {
+        let mut stats = CaptureStats::default();
+        let mut meter = CaptureMeter::default();
+        let mut slot = Slot::default();
+        let start = Instant::now();
+        for n in 0..=30u32 {
+            let now = start + Duration::from_micros(u64::from(n) * 1_000_000 / 30);
+            stats.dequeue(&mut meter, now, (u32::MAX - 1).wrapping_add(n));
+            slot.capture(now, &[1]);
+        }
+        assert_eq!(stats.fps, Some(30.));
+        assert_eq!(stats.delivered, 31);
+        assert_eq!(slot.sequence, 6);
+        assert_eq!(stats.missed, 0);
+        stats.dequeue(&mut meter, start + Duration::from_millis(1100), 31);
+        assert_eq!(stats.missed, 2);
+        assert_eq!(CaptureStats::negotiated(0, 30), None);
+        assert_eq!(CaptureStats::negotiated(1, 0), None);
+        assert_eq!(CaptureStats::negotiated(1001, 30000), Some((1001, 30000)));
+    }
+    #[test]
+    fn snapshot_does_not_request_jpeg_until_needed() {
+        let slot = Arc::new(Mutex::new(Slot::default()));
+        let cameras = Cameras {
+            slots: vec![slot.clone()],
+            quit: Arc::default(),
+            workers: vec![],
+        };
+        let now = Instant::now();
+        slot.lock().unwrap().capture(now, &[1]);
+        let (status, empty) = cameras.snapshot(false);
+        assert!(empty.is_empty());
+        assert!(status["front_left"]["interval"].is_null());
+        assert!(status["front_left"]["exposure_auto_priority"].is_null());
+        assert!(slot.lock().unwrap().reader_until.is_none());
+        let (status, frames) = cameras.snapshot(true);
+        slot.lock()
+            .unwrap()
+            .capture(now + Duration::from_millis(33), &[2]);
+        assert_eq!(status["front_left"]["sequence"], 1);
+        let ((name, bytes), timestamp) = frames.into_iter().next().unwrap();
+        assert_eq!(
+            (name, bytes.as_slice(), timestamp),
+            ("front_left", &[1][..], now)
+        );
+        assert_eq!(cameras.status()["front_left"]["sequence"], 2);
+    }
+    #[test]
+    fn delayed_preview_uses_newest_valid_buffer() {
+        let mut stats = CaptureStats::default();
+        let start = Instant::now();
+        let mut pending = Some((start, 100));
+        assert!(!stats.select_jpeg(&mut pending, None));
+        assert_eq!(pending, Some((start, 100)));
+        let fresh = Some((start + Duration::from_millis(33), 200));
+        assert!(stats.select_jpeg(&mut pending, fresh));
+        assert!(!stats.select_jpeg(&mut pending, Some((start, 300))));
+        assert_eq!(pending, fresh);
+        assert_eq!((stats.rejected, stats.superseded), (1, 2));
+        let now = start + Duration::from_millis(78);
+        assert_eq!(now.duration_since(pending.unwrap().0).as_millis(), 45);
+    }
     #[test]
     fn idle_sampling_resumes_on_read_and_expires() {
         let mut slot = Slot::default();
