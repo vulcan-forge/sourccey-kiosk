@@ -132,6 +132,8 @@ mod tests {
             "calibrate",
             "captureCalibration",
             "inspectCalibration",
+            "homeCalibration",
+            "homeFull",
             "untorque",
             "maintenancePulse",
             "hotspotSecret",

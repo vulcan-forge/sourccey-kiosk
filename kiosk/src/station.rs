@@ -17,9 +17,9 @@ pub(crate) fn request(input: Value) -> Result<Value, String> {
     );
     match input["op"].as_str().unwrap_or_default() {
         "status" | "calibration" | "observe" | "disarm" | "remote" | "local" | "stop" | "drive"
-        | "calibrate" | "captureCalibration" | "inspectCalibration" | "full" | "qa"
-        | "qaSection" | "maintenancePulse" | "untorque" | "audioStatus" | "audioDirection"
-        | "audioVolume" | "audioTest" => {
+        | "calibrate" | "captureCalibration" | "inspectCalibration" | "homeCalibration"
+        | "homeFull" | "full" | "qa" | "qaSection" | "maintenancePulse" | "untorque"
+        | "audioStatus" | "audioDirection" | "audioVolume" | "audioTest" => {
             let mut socket = UnixStream::connect(if audio {
                 "/run/sourccey-host/audio-control"
             } else {

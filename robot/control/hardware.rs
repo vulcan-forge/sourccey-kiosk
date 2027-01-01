@@ -33,6 +33,12 @@ impl Hardware {
                 (Side::Right, "right")
             };
             let load = || -> io::Result<JointBus> {
+                if root
+                    .join(crate::calibration::homing::PENDING)
+                    .try_exists()?
+                {
+                    return Err(io::Error::other("Homing recovery required"));
+                }
                 let cal = if native {
                     saved
                         .as_ref()

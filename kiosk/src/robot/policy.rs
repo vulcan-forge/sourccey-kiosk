@@ -273,6 +273,10 @@ impl Job {
         let mut request = json!({"op":op,"epoch":epoch,"confirmed":true,
             "motionReady":self.moving(),"poseReady":self.moving()||self==Self::Standard,
             "resetAcknowledged":reset});
+        if self == Self::Full && s["homing_calibration"] == true {
+            request["op"] = json!("homeFull");
+            request["writeHome"] = json!(true);
+        }
         if let Self::Section(id) = self {
             request["section"] = json!(id);
         }
@@ -284,6 +288,11 @@ impl Job {
 pub(super) fn capture_request(job: Job, s: &Value) -> Option<Value> {
     if s["passive_calibration"] != true || !Job::Standard.allowed(s) {
         return None;
+    }
+    if job == Job::Standard && s["homing_calibration"] == true {
+        return Some(
+            json!({"op":"homeCalibration","confirmed":true,"epoch":s["epoch"],"poseReady":true,"writeHome":true}),
+        );
     }
     let op = match job {
         Job::Standard => "captureCalibration",
@@ -394,6 +403,10 @@ mod tests {
             assert_eq!(req, json!({"op":op,"epoch":"A","confirmed":true}));
             s["maintenance"] = json!({"job":op,"result":"failed"});
             assert!(measured_job(&s).is_none());
+            s["maintenance"]["result"] = json!("inspected");
+            s["lift_configured"] = json!(true);
+            assert!(measured_job(&s).is_none());
+            s["lift_configured"] = json!(false);
             s["maintenance"]["result"] = json!("measured");
             assert_eq!(measured_job(&s).is_some(), job == Job::Standard);
             s["lift_configured"] = json!(true);
@@ -405,6 +418,21 @@ mod tests {
         assert!(capture_request(Job::Full, &s).is_none());
     }
 
+    #[test]
+    fn homing_is_explicit_and_inspection_remains_read_only() {
+        let mut s = host();
+        s["passive_calibration"] = json!(true);
+        s["homing_calibration"] = json!(true);
+        let set = capture_request(Job::Standard, &s).unwrap();
+        assert_eq!(set["op"], "homeCalibration");
+        assert_eq!(set["writeHome"], true);
+        assert_ne!(set["motionReady"], true);
+        let inspect = capture_request(Job::Full, &s).unwrap();
+        assert_eq!(inspect["op"], "inspectCalibration");
+        assert!(inspect["writeHome"].is_null());
+        assert!(Job::Full.request(&s, "A", false).is_none());
+        assert_eq!(Job::Full.request(&s, "A", true).unwrap()["op"], "homeFull");
+    }
     #[test]
     fn standard_requires_confirmation_but_no_lift_gpio() {
         let mut s = host();

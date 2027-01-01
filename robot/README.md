@@ -167,16 +167,24 @@ Remove these overrides and restart the idle service after testing.
 
 1. From **Settings > QA** test the IMU, battery, audio connections, LiDAR
    and five cameras individually. Confirm live images and actual sound separately.
-2. From **Robot > Calibrate** follow the pose guide. Standard calibration
-   checks both arms. With torque already off, it samples both arms for up to
-   90 seconds without motor writes. Out-of-range samples show live feedback
-   and restart the one-second stability check. Stop cancels the session.
-   With holding torque active the original fixture checks precede release.
-   Neither path widens the programmed limits or authorizes motion.
-   It retains previous lift limits or uses the initial ADC range if absent.
-3. Advanced calibration moves the lift and sweeps each arm in turn. It rejects
-   incompatible servo settings, encoder wrap, early stops and failed returns.
-   It never reprograms servo EEPROM. Commission incompatible motors separately.
+2. **Robot > Calibrate > Set home & save** is local commissioning. Support
+   both arms in the pictured pose and verify torque is off before tapping.
+   This writes both arms' homing offsets and default limits to servo EEPROM.
+   An incorrect but stable pose can misalign the entire travel range.
+   The host checks stability for one second and derives the original physical
+   encoder coordinate from the old offset without first clearing limits.
+   It verifies the saved profile and reads back the settings before completion.
+   The existing lift calibration is retained. No powered movement is requested.
+3. **Advanced** performs read-only inspection first. A diagnostic result does
+   not authorize motion. After successful measurement, the separate powered
+   confirmation re-homes the arms, saves defaults, moves the lift and sweeps
+   each arm in turn. It commits verified measured limits and centers the
+   right shoulder encoder frame. A failed sweep can leave the verified home
+   defaults in place. Do not use the robot until calibration is verified.
+   If homing-pending.json remains in the calibration folder, keep motion off.
+   Preserve that journal and profile.json for supervised recovery. Compare
+   both arms' hardware settings with the journal before restoring a matched
+   profile. Removing the journal alone cannot repair a partial write.
 4. Full QA checks the IMU, repeats standard, advanced and standard calibration,
    retains the measured ranges, jogs twelve joints and tests lift feedback.
    Confirm all six wheel directions visually. A pass means commands completed.

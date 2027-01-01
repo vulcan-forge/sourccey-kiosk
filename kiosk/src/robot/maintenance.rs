@@ -96,7 +96,7 @@ impl Guide {
         }
         if !qa {
             idle.append(&label(
-                "Support both arms. Standard saves a stable, verified pose with torque off.",
+                "Support both arms in this exact pose. Set home writes offsets and default limits to all 12 servos. Torque must be off.",
                 "rk-caption",
             ));
         }
@@ -106,7 +106,7 @@ impl Guide {
         let start = if qa {
             icon_button("play", "Run QA", "#160d05")
         } else {
-            icon_button("tools", "Calibrate & save", "#160d05")
+            icon_button("tools", "Set home & save", "#160d05")
         };
         start.add_css_class("primary");
         start.set_sensitive(false);
@@ -552,7 +552,8 @@ impl Guide {
         self.live.set_visible(busy);
         let title = match text(&report["job"]) {
             "inspectCalibration" => "Advanced measurement",
-            "full" => "Full calibration",
+            "homeCalibration" => "Set home",
+            "homeFull" | "full" => "Full calibration",
             "untorque" => "Arm torque release",
             "qa" => "Robot QA",
             _ => "Calibration",
@@ -580,7 +581,10 @@ impl Guide {
             let passed = relevant && report["result"] == "passed";
             style(&self.heading, "rk-good", passed);
             let measured = relevant && report["result"] == "measured";
-            let heading = if measured {
+            let inspected = relevant && report["result"] == "inspected";
+            let heading = if inspected {
+                "Inspection complete".to_owned()
+            } else if measured {
                 "Pose measured".to_owned()
             } else if passed {
                 if let Some(name) = part {
@@ -594,7 +598,12 @@ impl Guide {
                 "Match this pose".to_owned()
             };
             self.heading.set_text(&heading);
-            let result = if measured {
+            let result = if inspected {
+                format!(
+                    "Read only. Align both arms, then use Set home & save before the powered sweep.\n{}",
+                    text(&report["detail"])
+                )
+            } else if measured {
                 "Measurement only. Calibration has not been saved.".to_owned()
             } else if passed && self.qa && key == "wheels" {
                 "Commands sent. Verify wheel rotation visually.".to_owned()
@@ -619,7 +628,11 @@ impl Guide {
                 String::new()
             };
             notice(&self.result, &result);
-            style(&self.result, "rk-error", relevant && !passed && !measured);
+            style(
+                &self.result,
+                "rk-error",
+                relevant && !passed && !measured && !inspected,
+            );
             let next = measured_job(s).filter(|_| !self.qa && self.ready());
             self.consent.set_visible(next.is_some());
             self.proceed.set_visible(next.is_some());
@@ -630,7 +643,7 @@ impl Guide {
                 if let Some(job) = next {
                     self.consent_epoch.replace(epoch.to_owned());
                     let (notice, action) = if job == Job::Full {
-                        ("I accept replacing the saved ranges. Arms supported, base secured, wheels and full travel clear, cutoff within reach.", "Move lift and arms, then save")
+                        ("I confirm the home pose and servo writes. Arms supported, base secured, wheels and full travel clear, cutoff within reach.", "Move lift and arms, then save")
                     } else {
                         ("Both arms are supported for torque release. The area is clear and cutoff within reach.", "Release torque & calibrate")
                     };

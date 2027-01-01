@@ -240,7 +240,7 @@ fn seek(
     }
     Ok(endpoint)
 }
-fn calibrate_lift(
+pub(super) fn calibrate_lift(
     root: &Path,
     chip: Option<i32>,
     full: bool,
@@ -326,6 +326,12 @@ impl Capture {
                     .join(". "));
             }
         };
+        Ok(self.stable(pose, elapsed).then_some(arms))
+    }
+
+    // Encoder stability is meaningful even when the pose cannot be used
+    // for motion. A diagnostic sample never changes the validated anchor.
+    fn stable(&mut self, pose: Pose, elapsed: Duration) -> bool {
         if let Some((anchor, since)) = self.anchor {
             let stable = anchor
                 .iter()
@@ -333,13 +339,11 @@ impl Capture {
                 .zip(pose.iter().flatten())
                 .all(|(a, b)| a.abs_diff(*b) <= 8);
             if stable {
-                return Ok(
-                    (elapsed.saturating_sub(since) >= Duration::from_secs(1)).then_some(arms)
-                );
+                return elapsed.saturating_sub(since) >= Duration::from_secs(1);
             }
         }
         self.anchor = Some((pose, elapsed));
-        Ok(None)
+        false
     }
 }
 
@@ -350,10 +354,16 @@ enum CaptureMode {
     Supervised,
 }
 
+enum Reading {
+    Profile(Profile),
+    NeedsConsent,
+    Diagnostic(String),
+}
+
 // A first tap can measure with either torque state. A scan cannot fall
 // through to a torque release or powered sweep, even after a retry.
 pub(super) fn measure(root: &Path, save: bool, report: &mut Report<'_>) -> io::Result<()> {
-    if let Some(profile) = passive_capture(
+    match passive_capture(
         root,
         report,
         if save {
@@ -362,23 +372,30 @@ pub(super) fn measure(root: &Path, save: bool, report: &mut Report<'_>) -> io::R
             CaptureMode::Inspect
         },
     )? {
-        report(json!({"stage":"Saving verified calibration"}))?;
-        return profile.save(root, &mut || checkpoint(report));
+        Reading::Profile(profile) => {
+            report(json!({"stage":"Saving verified calibration"}))?;
+            profile.save(root, &mut || checkpoint(report))
+        }
+        Reading::NeedsConsent => {
+            report(json!({"stage":"Measurement complete","result":"measured"}))
+        }
+        Reading::Diagnostic(detail) => {
+            report(json!({"stage":"Inspection complete","result":"inspected","detail":detail}))
+        }
     }
-    report(json!({"stage":"Measurement complete","result":"measured"}))
 }
 
 // None is possible only at entry, before sampling, when a supported
 // torque release still requires the original supervised procedure.
 fn passive_standard(root: &Path, report: &mut Report<'_>) -> io::Result<Option<Profile>> {
-    passive_capture(root, report, CaptureMode::Supervised)
+    match passive_capture(root, report, CaptureMode::Supervised)? {
+        Reading::Profile(profile) => Ok(Some(profile)),
+        Reading::NeedsConsent => Ok(None),
+        Reading::Diagnostic(detail) => Err(io::Error::other(detail)),
+    }
 }
 
-fn passive_capture(
-    root: &Path,
-    report: &mut Report<'_>,
-    mode: CaptureMode,
-) -> io::Result<Option<Profile>> {
+fn passive_capture(root: &Path, report: &mut Report<'_>, mode: CaptureMode) -> io::Result<Reading> {
     checkpoint(report)?;
     let mut left = Arm::open(Side::Left)?;
     let mut right = Arm::open(Side::Right)?;
@@ -386,9 +403,10 @@ fn passive_capture(
     let torque_off = [left.released()?, right.released()?];
     let released = torque_off == [true, true];
     if !released && mode == CaptureMode::Supervised {
-        return Ok(None);
+        return Ok(Reading::NeedsConsent);
     }
     let mut capture = Capture::default();
+    let mut inspection = Capture::default();
     let started = Instant::now();
     loop {
         checkpoint(report)?;
@@ -398,8 +416,16 @@ fn passive_capture(
             ));
         }
         let pose = [left.raw()?, right.raw()?];
-        match capture.sample(pose, limits, started.elapsed()) {
+        let elapsed = started.elapsed();
+        let sample = capture.sample(pose, limits, elapsed);
+        if sample.is_ok() {
+            inspection.anchor = None;
+        }
+        match sample {
             Err(detail) => {
+                if mode == CaptureMode::Inspect && inspection.stable(pose, elapsed) {
+                    return Ok(Reading::Diagnostic(detail));
+                }
                 let stage = if released {
                     "Waiting for alignment · torque off"
                 } else {
@@ -415,7 +441,7 @@ fn passive_capture(
             }
             Ok(Some(arms)) => {
                 if !released || mode == CaptureMode::Inspect {
-                    return Ok(None);
+                    return Ok(Reading::NeedsConsent);
                 }
                 let lift = calibrate_lift(root, None, false, report)?;
                 if [left.envelope()?, right.envelope()?] != limits
@@ -433,7 +459,7 @@ fn passive_capture(
                     .zip(last)
                     .all(|(arm, raw)| arm.observation(raw).iter().all(Option::is_some));
                 if valid && matches!(capture.sample(last, limits, started.elapsed()), Ok(Some(_))) {
-                    return Ok(Some(Profile { arms, lift }));
+                    return Ok(Reading::Profile(Profile { arms, lift }));
                 }
                 capture.anchor = None;
             }
@@ -456,7 +482,7 @@ pub fn calibrate(
     let mut reference = None;
     let modes: &[bool] = match job {
         "qa" => &[false, true, false],
-        "full" => &[true],
+        "full" | "homeFull" => &[true],
         "calibrate" => &[false],
         _ => return Err(io::Error::other("Unknown calibration")),
     };
@@ -501,9 +527,12 @@ pub fn calibrate(
         }
     }
     report(json!({"stage":"Committing verified calibration"}))?;
-    result
-        .ok_or_else(|| io::Error::other("No calibration"))?
-        .save(root, &mut || checkpoint(report))
+    let mut profile = result.ok_or_else(|| io::Error::other("No calibration"))?;
+    if job == "homeFull" {
+        super::homing::save_measured(root, &mut profile, report)
+    } else {
+        profile.save(root, &mut || checkpoint(report))
+    }
 }
 fn outputs(chip: Option<i32>) -> io::Result<Base> {
     Base::open(
@@ -629,6 +658,18 @@ mod tests {
             Side::Right => (173, 3921, 541),
         };
         ArmCalibration::from_fixture(side, pose, limits)
+    }
+
+    #[test]
+    fn raw_inspection_can_finish_while_arming_is_invalid() {
+        let mut pose = [[2047; 6]; 2];
+        pose[0][1] = 3813;
+        pose[1][1] = 172;
+        let mut inspection = Capture::default();
+        assert!(!inspection.stable(pose, Duration::ZERO));
+        assert!(inspection.stable(pose, Duration::from_secs(1)));
+        assert!(shoulder_fixture(Side::Left, pose[0][1]).is_err());
+        assert!(shoulder_fixture(Side::Right, pose[1][1]).is_err());
     }
 
     #[test]

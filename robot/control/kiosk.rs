@@ -132,6 +132,9 @@ mod station {
                 (op, None)
             };
             let motion = section.is_none_or(|s| SECTIONS[..4].contains(&s));
+            if matches!(job, "homeCalibration" | "homeFull") && r["writeHome"] != true {
+                return Err("Explicit local homing request required.");
+            }
             if motion && !motion_allowed {
                 return Err("Motor maintenance requires the installed Kiosk host.");
             }
@@ -144,7 +147,7 @@ mod station {
                 if r["poseReady"] != true {
                     return Err("Confirm the calibration pose.");
                 }
-                if job != "calibrate"
+                if !matches!(job, "calibrate" | "homeCalibration")
                     && (r["motionReady"] != true
                         || (matches!(section, None | Some("calibration"))
                             && r["resetAcknowledged"] != true))
@@ -164,7 +167,8 @@ mod station {
             let now = Instant::now();
             let deadline = now
                 + Duration::from_secs(match job {
-                    "calibrate" | "captureCalibration" | "inspectCalibration" => 120,
+                    "homeCalibration" | "calibrate" | "captureCalibration"
+                    | "inspectCalibration" => 120,
                     "untorque" => 10,
                     _ => 600,
                 });
@@ -286,6 +290,10 @@ mod station {
                 }) {
                     self.preview = json!({"stage":self.status["stage"],"points":points});
                 }
+            }
+            if update["result"] == "inspected" && self.status["job"] == "inspectCalibration" {
+                self.finish("inspected", "");
+                return;
             }
             if update["result"] == "measured"
                 && matches!(
@@ -471,12 +479,12 @@ mod station {
                     jobs.pulse(r["session"].as_str().ok_or("Missing session")?, ready)
                 }
                 "qa" | "qaSection" | "calibrate" | "full" | "untorque" | "captureCalibration"
-                | "inspectCalibration" => {
+                | "inspectCalibration" | "homeCalibration" | "homeFull" => {
                     if !ready || r["confirmed"] != true || r["epoch"] != self.epoch {
                         return Err("Confirm the current session with actions off.");
                     }
                     if !self.lift_configured
-                        && (matches!(op, "full" | "qa")
+                        && (matches!(op, "full" | "homeFull" | "qa")
                             || (op == "qaSection"
                                 && matches!(
                                     r["section"].as_str(),
@@ -521,7 +529,7 @@ mod station {
                     Ok((
                         json!({"protocol":1,"epoch":self.epoch,"mode":mode,"stopping":stopping,
                             "message":message,"sample":if fresh{self.sample.clone()}else{json!({})},
-                            "passive_calibration":true,"lift_configured":self.lift_configured,"maintenance_available":!self.paused,"maintenance_handoff":true,
+                            "homing_calibration":self.motion_allowed,"passive_calibration":true,"lift_configured":self.lift_configured,"maintenance_available":!self.paused,"maintenance_handoff":true,
                             "untorque_available":ready && !running && self.motion_allowed,
                             "maintenance":jobs.status,"qa_sections":SECTIONS,"qa_results":jobs.results,
                             "pair_prompt":self.prompt.as_ref().filter(|(_,until)|ready && !running && Instant::now()<*until).map(|(s,_)|s),
@@ -768,8 +776,33 @@ mod tests {
         assert!(!s.jobs.lock().unwrap().alive("new"));
     }
     #[test]
+    fn home_writes_require_explicit_local_request_and_powered_consent_is_separate() {
+        for op in ["homeCalibration", "homeFull"] {
+            let mut s = watching();
+            s.motion_allowed = true;
+            s.lift_configured = true;
+            let mut r = json!({"op":op,"epoch":"first","confirmed":true,"poseReady":true});
+            assert!(s.request(&r, 10., 0, token).is_err());
+            r["writeHome"] = json!(true);
+            if op == "homeFull" {
+                assert!(s.request(&r, 10., 0, token).is_err());
+                r["motionReady"] = json!(true);
+                r["resetAcknowledged"] = json!(true);
+            }
+            assert!(s.request(&r, 10., 0, token).unwrap().1.is_none());
+            assert_eq!(
+                s.request(&pulse(), 10., 0, token).unwrap().1.unwrap()["maintenance"],
+                op
+            );
+        }
+    }
+    #[test]
     fn passive_measurement_never_promotes_to_a_powered_job() {
-        for op in ["captureCalibration", "inspectCalibration"] {
+        for (op, result) in [
+            ("captureCalibration", "measured"),
+            ("inspectCalibration", "measured"),
+            ("inspectCalibration", "inspected"),
+        ] {
             let mut s = watching();
             s.motion_allowed = true;
             let req = json!({"op":op,"epoch":"first","confirmed":true});
@@ -777,12 +810,16 @@ mod tests {
             let packet = s.request(&pulse(), 10., 0, token).unwrap().1.unwrap();
             assert_eq!(packet["maintenance"], op);
             let mut jobs = s.jobs.lock().unwrap();
-            jobs.report("new", json!({"result":"measured"}));
+            jobs.report(
+                "new",
+                json!({"result":result,"stage":"Inspection complete","detail":"3813 ticks"}),
+            );
             jobs.report("new", json!({"result":"passed"}));
             assert!(!jobs.alive("new"));
             drop(jobs);
             let status = s.request(&json!({"op":"status"}), 10., 0, token).unwrap().0;
-            assert_eq!(status["maintenance"]["result"], "measured");
+            assert_eq!(status["maintenance"]["result"], result);
+            assert_eq!(status["maintenance"]["detail"], "3813 ticks");
         }
     }
 
@@ -1389,6 +1426,8 @@ mod linux {
                                         | "calibrate"
                                         | "captureCalibration"
                                         | "inspectCalibration"
+                                        | "homeCalibration"
+                                        | "homeFull"
                                         | "full"
                                         | "qa"
                                         | "qaSection"

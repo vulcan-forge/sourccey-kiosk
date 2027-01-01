@@ -1,5 +1,6 @@
 //! Exclusive jobs run on the hardware owner. The independent kiosk socket
 //! worker renews or invalidates the lease, even during a long measurement.
+mod homing;
 mod motion;
 mod sensors;
 use crate::{drivers::cameras::Cameras, telemetry::Sensors};
@@ -53,7 +54,26 @@ impl Bench<'_> {
         if section.is_some_and(|n| job != "qa" || !CHECKS.contains(&n)) {
             return Err(io::Error::other("Unknown QA section"));
         }
+        if self
+            .root
+            .join(crate::calibration::homing::PENDING)
+            .try_exists()?
+            && !matches!(job, "untorque" | "inspectCalibration")
+        {
+            return Err(io::Error::other(
+                "Homing recovery required. Check homing-pending.json before use.",
+            ));
+        }
         match job {
+            "homeCalibration" => return homing::home(self.root, report),
+            "homeFull" => {
+                if self.chip.is_none() {
+                    return Err(io::Error::other("Verify lift GPIO before calibration"));
+                }
+                homing::home(self.root, report)?;
+                checkpoint(report)?;
+                return motion::calibrate(self.root, self.chip, "homeFull", report);
+            }
             "captureCalibration" | "inspectCalibration" => {
                 return motion::measure(self.root, job == "captureCalibration", report)
             }

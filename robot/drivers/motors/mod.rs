@@ -8,6 +8,7 @@ use std::{
     time::Instant,
 };
 mod base;
+mod homing;
 pub use base::{body_velocity, wheels, Base, LiftSensor};
 
 const MODEL: [u16; 6] = [777, 2825, 2825, 777, 777, 777];

@@ -1,6 +1,7 @@
 //! Read calibrated positions in the current servo encoder frame. No motion,
 //! guessed endpoints or changes to servo EEPROM during a host connection.
 use serde::{Deserialize, Serialize};
+pub(crate) mod homing;
 pub mod profile;
 use std::{
     collections::BTreeMap,
