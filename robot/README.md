@@ -89,7 +89,7 @@ no Python dependency.
   For one second after the last request, the host retains every frame. It
   then keeps at most one JPEG per 100 ms for four seconds to support quick
   reconnects. At startup and after five seconds with no reader, the interval
-  is 200 ms. The first cached frame can therefore be older after a long idle.
+  is 300 ms. The first cached frame can therefore be older after a long idle.
   Health checks never raise the rate. Skipped frames do not change timestamps
   or sequence numbers, and the 500 ms freshness limit still applies. All five
   cameras on the test Pi offered only 30 FPS at 320 × 240 MJPEG. Capture and

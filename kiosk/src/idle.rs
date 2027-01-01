@@ -8,6 +8,10 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+static QUIET: AtomicBool = AtomicBool::new(false);
+pub fn quiet() -> bool {
+    QUIET.load(Ordering::Relaxed)
+}
 static SLEEP: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static LAST:Cell<Instant>=Cell::new(Instant::now());
@@ -44,6 +48,9 @@ pub fn set_delay(seconds: u64) {
 }
 fn arm() {
     LAST.with(|t| t.set(Instant::now()));
+    if quiet() && QUIET.swap(false, Ordering::Relaxed) {
+        crate::refresh();
+    }
 }
 pub fn sleeping() -> bool {
     SLEEP.load(Ordering::Relaxed)
@@ -55,6 +62,7 @@ pub(crate) fn wake() {
     if sleeping() && restore() {
         SLEEP.store(false, Ordering::Relaxed);
         crate::ui::visible(crate::ui::get("cover").unwrap(), false);
+        QUIET.store(false, Ordering::Relaxed);
         arm();
         crate::refresh();
     }
@@ -148,6 +156,7 @@ pub fn install(win: &gtk::Window, container: &gtk::Overlay) {
                 arm();
                 stopped.set(false)
             } else {
+                QUIET.store(elapsed >= 30, Ordering::Relaxed);
                 if elapsed < 180 {
                     stopped.set(false)
                 } else if !stopped.replace(true) {

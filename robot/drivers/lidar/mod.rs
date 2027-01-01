@@ -148,6 +148,10 @@ pub(crate) mod serial {
             .read(true)
             .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
             .open("/dev/lidarFront")?;
+        configure(&file)?;
+        Ok(file)
+    }
+    fn configure(file: &File) -> io::Result<()> {
         let fd = file.as_raw_fd();
         // SAFETY: fd is live and the termios buffer is initialized before use.
         unsafe {
@@ -162,12 +166,65 @@ pub(crate) mod serial {
             t.c_cc[libc::VMIN] = 94;
             t.c_cc[libc::VTIME] = 0;
             if libc::cfsetspeed(&mut t, libc::B230400) < 0
-                || libc::tcsetattr(fd, libc::TCSAFLUSH, &t) < 0
+                // This is a receive-only link. TCSAFLUSH first drains output,
+                // which can block indefinitely in the CP210x driver even on
+                // O_NONBLOCK. Drop only input collected under the old settings.
+                || libc::tcsetattr(fd, libc::TCSANOW, &t) < 0
+                || libc::tcflush(fd, libc::TCIFLUSH) < 0
             {
                 return Err(io::Error::last_os_error());
             }
         }
-        Ok(file)
+        Ok(())
+    }
+
+    #[test]
+    fn receive_only_setup_flushes_stale_input_then_accepts_new_bytes() {
+        use std::{io::Write, os::fd::FromRawFd, ptr};
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: openpty returns two new owned descriptors on success.
+        let (mut source, port) = unsafe {
+            assert_eq!(
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    ptr::null_mut(),
+                    ptr::null(),
+                    ptr::null()
+                ),
+                0
+            );
+            (File::from_raw_fd(master), File::from_raw_fd(slave))
+        };
+        let mut reader = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+            .open(format!("/proc/self/fd/{}", port.as_raw_fd()))
+            .unwrap();
+        configure(&reader).unwrap();
+        source.write_all(&[0x55; 94]).unwrap();
+        let mut ready = libc::pollfd {
+            fd: reader.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: reader remains open for this bounded wait.
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 500) }, 1);
+        configure(&reader).unwrap();
+        let mut bytes = [0; 188];
+        assert_eq!(read(&mut reader, &mut bytes).unwrap(), 0);
+        // A nonblocking read can return just one USB-sized fragment.
+        source.write_all(&[0x54; 188]).unwrap();
+        let mut received = 0;
+        for _ in 0..8 {
+            let n = read(&mut reader, &mut bytes).unwrap();
+            assert!(bytes[..n].iter().all(|&b| b == 0x54));
+            received += n;
+            if received >= 94 {
+                break;
+            }
+        }
+        assert!(received >= 94);
     }
     pub(crate) fn read(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
         let mut fd = libc::pollfd {

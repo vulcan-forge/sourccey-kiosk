@@ -121,7 +121,7 @@ fn publish(
     let audio = Audio::standalone()
         .map_err(|e| eprintln!("Audio unavailable: {e}"))
         .ok();
-    let socket = if !flag("SOURCCEY_NATIVE_LAN") {
+    let mut socket = if !flag("SOURCCEY_NATIVE_LAN") {
         None
     } else {
         Some(Socket::observations("tcp://*:5556")?)
@@ -174,8 +174,11 @@ fn publish(
         if sending {
             idle_since = None;
         } else {
-            if now.saturating_sub(*idle_since.get_or_insert(now)) >= 2000 && packet.capacity() > 0 {
+            if now.saturating_sub(*idle_since.get_or_insert(now)) >= 2000 {
                 packet = Vec::new();
+                if let Some(s) = socket.as_mut() {
+                    s.release_spare();
+                }
             }
             if now < next_sample && !changed {
                 continue;
@@ -265,7 +268,7 @@ fn publish(
                 r.publish(&mut packet, &data, g);
             }
         }
-        if let Some(s) = socket.as_ref().filter(|_| lan_ready) {
+        if let Some(s) = socket.as_mut().filter(|_| lan_ready) {
             if redact {
                 data["control"]["actions_enabled"] = json!(false);
                 data["capabilities"]["motion_commands"] = json!(false);
@@ -284,10 +287,10 @@ fn publish(
                 data["motor_snapshot_ms"] = json!(camera.snapshot_ms(snapshot.sampled));
             }
             let paced = paced && !routed;
-            let selected = preview.as_mut().filter(|_| paced).map(|p| {
-                let frames: Vec<_> = captured.iter().map(|(f, _)| f.clone()).collect();
-                p.select(now, &frames, &mut data)
-            });
+            let selected = preview
+                .as_mut()
+                .filter(|_| paced)
+                .map(|p| p.select_iter(now, captured.iter().map(|(frame, _)| frame), &mut data));
             let mut partial = [("", &[][..]); 5];
             let lan_frames = if routed {
                 &borrowed[..0]
@@ -299,7 +302,7 @@ fn publish(
             } else {
                 borrowed
             };
-            let sent = encode_with_lidar(
+            let encoded = encode_with_lidar(
                 &mut packet,
                 &snapshot.state,
                 lan_frames,
@@ -307,10 +310,17 @@ fn publish(
                 paced,
                 lidar.as_deref(),
             )
-            .is_ok()
-                && s.send(&packet)?;
+            .is_ok();
+            let bytes = packet.len();
+            let sent = if !encoded {
+                false
+            } else if lan_frames.is_empty() {
+                s.send(&packet)?
+            } else {
+                s.send_camera(&mut packet)?
+            };
             if let Some(p) = preview.as_mut().filter(|_| paced) {
-                p.record(now, packet.len(), sent);
+                p.record(now, bytes, sent);
                 data.as_object_mut().unwrap().remove("video");
                 data.as_object_mut().unwrap().remove("preview_level");
             }

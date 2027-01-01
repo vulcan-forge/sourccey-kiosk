@@ -165,12 +165,30 @@ pub fn logo(n: i32) -> W {
 pub fn icon(name: &str, n: i32, color: &str) -> W {
     keep(glyph(name, n, color), "")
 }
-pub fn glyph(name: &str, n: i32, color: &str) -> gtk::Widget {
+// Share only immutable paintables. Page widgets and their control sessions
+// must still be rebuilt. Bound the cache even for dynamic colors.
+fn glyph_texture(name: &str, n: i32, color: &str) -> gtk::gdk::Texture {
+    type Icons = HashMap<(String, i32, String), gtk::gdk::Texture>;
+    thread_local! {static ICONS:RefCell<Icons> = RefCell::default();}
+    let key = (name.to_owned(), n, color.to_owned());
+    if let Some(hit) = ICONS.with_borrow(|cache| cache.get(&key).cloned()) {
+        return hit;
+    }
     let path = crate::icon_path(name);
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{n}" height="{n}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"#
     );
-    let widget = gtk::Image::from_paintable(Some(&texture(svg.as_bytes(), n, n)));
+    let icon = texture(svg.as_bytes(), n, n);
+    ICONS.with_borrow_mut(|cache| {
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, icon.clone());
+    });
+    icon
+}
+pub fn glyph(name: &str, n: i32, color: &str) -> gtk::Widget {
+    let widget = gtk::Image::from_paintable(Some(&glyph_texture(name, n, color)));
     widget.set_pixel_size(n);
     widget.upcast()
 }

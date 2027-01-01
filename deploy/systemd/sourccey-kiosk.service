@@ -3,6 +3,9 @@ Description=Sourccey Kiosk touchscreen interface
 
 [Service]
 Environment=GSK_RENDERER=cairo GDK_DISABLE=gl,vulkan GTK_THEME=Adwaita GDK_DEBUG=no-portals
+# Only the UI uses local GIO paths. Avoid activating desktop GVFS helpers
+# on a dedicated kiosk without changing system mounts or the audio session.
+Environment=GIO_USE_VFS=local GIO_USE_VOLUME_MONITOR=unix
 ExecStart=/usr/bin/sourccey-kiosk --kiosk
 ExecStopPost=/usr/bin/sourccey-kiosk --restore-screen
 Restart=on-failure

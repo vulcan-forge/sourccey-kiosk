@@ -5,15 +5,18 @@ use serde_json::Value;
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
-    sync::mpsc::{Receiver, RecvTimeoutError},
+    sync::{
+        mpsc::{Receiver, RecvTimeoutError},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
 pub struct Snapshot {
-    info: Value,
+    info: Arc<Value>,
     device: Option<Value>,
     state: Value,
-    audio: Value,
+    audio: Arc<Value>,
 }
 fn status(audio: bool) -> Option<Value> {
     let (path, line) = if audio {
@@ -41,35 +44,57 @@ fn status(audio: bool) -> Option<Value> {
     response.get_mut("data").map(Value::take)
 }
 
+// Only dashboard work backs off. Control, QA and maintenance keep their
+// independent deadlines. While awake keep checking pairing and stop events.
+fn cadence(sleeping: bool, quiet: bool, detail: bool) -> (Duration, Duration, Duration) {
+    let secs = Duration::from_secs;
+    match (sleeping, quiet, detail) {
+        (true, _, _) => (secs(5), secs(5), secs(10)),
+        (_, _, true) => (secs(1), secs(2), secs(2)),
+        (_, true, _) => (secs(1), secs(5), secs(10)),
+        _ => (secs(1), secs(2), secs(5)),
+    }
+}
+
+#[test]
+fn idle_cadence_preserves_live_status_and_device_detail() {
+    let active = cadence(false, false, false);
+    let quiet = cadence(false, true, false);
+    assert_eq!(active.0, quiet.0);
+    assert!(quiet.1 > active.1 && quiet.2 > active.2);
+    assert_eq!(cadence(false, true, true), cadence(false, false, true));
+    assert!(cadence(true, false, true).0 > active.0);
+}
+
 pub fn watch(rx: Receiver<bool>, tx: async_channel::Sender<Snapshot>) {
     let mut fast = false;
     let mut force = false;
     let mut next = Instant::now();
-    let mut info = Value::Null;
+    let mut info = Arc::new(Value::Null);
     let mut network = next;
-    let mut audio = Value::Null;
+    let mut audio = Arc::new(Value::Null);
     let mut sound = next;
     loop {
         let start = Instant::now();
-        if !crate::idle::sleeping() {
+        let sleeping = crate::idle::sleeping();
+        let (tick, audio_period, device_period) = cadence(sleeping, crate::idle::quiet(), fast);
+        if !sleeping {
             if let Some(v) = telemetry::SYSTEM.read(
                 Duration::from_secs(10),
                 force && !fast,
                 &mut network,
                 system::snapshot,
             ) {
-                info = v;
+                info = Arc::new(v);
             }
-            if let Some(v) =
-                telemetry::AUDIO.read(Duration::from_secs(2), force && !fast, &mut sound, || {
-                    status(true).unwrap_or_default()
-                })
-            {
-                audio = v;
+            if let Some(v) = telemetry::AUDIO.read(audio_period, force && !fast, &mut sound, || {
+                status(true).unwrap_or_default()
+            }) {
+                audio = Arc::new(v);
             }
         }
-        let device = if !crate::idle::sleeping() && start >= next {
-            next = start + Duration::from_secs(if fast { 2 } else { 5 });
+        let device = if !sleeping && (force || start >= next) {
+            next = start + device_period;
             Some(system::device::snapshot())
         } else {
             None
@@ -94,13 +119,10 @@ pub fn watch(rx: Receiver<bool>, tx: async_channel::Sender<Snapshot>) {
         {
             return;
         }
-        match rx.recv_timeout(Duration::from_secs(1).saturating_sub(start.elapsed())) {
+        match rx.recv_timeout(tick.saturating_sub(start.elapsed())) {
             Ok(detail) => {
                 force = true;
                 fast = rx.try_iter().last().unwrap_or(detail);
-                if fast {
-                    next = Instant::now()
-                }
             }
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
@@ -121,12 +143,24 @@ fn device(v: &Value) {
     let t = &v["thermal"];
     let temp = t["temperature_celsius"].as_f64();
     let degrees = format_or(temp, |n| format!("{n:.1} °C"));
-    update("temperature", &degrees);
+
     update("home-tile-temp", &degrees);
     update(
         "home-temp",
         &temp.map(|n| format!(" · {n:.0}°C")).unwrap_or_default(),
     );
+    let cpu = &v["cpu"];
+    let usage = cpu["percent"].as_f64();
+    let pct = |v: Option<f64>| v.map(|p| format!("{p:.0}%")).unwrap_or_else(|| "—".into());
+    let mem = capacity(&v["ram"]).and_then(ratio).map(|v| v * 100.);
+    update(
+        "home-usage",
+        &format!("CPU {} · RAM {}", pct(usage), pct(mem)),
+    );
+    if get("device").is_none() {
+        return;
+    }
+    update("temperature", &degrees);
     update(
         "critical",
         &t["critical_celsius"]
@@ -138,16 +172,8 @@ fn device(v: &Value) {
         "fan",
         &format_or(t["fan_speed_rpm"].as_f64(), |n| format!("{n:.0} RPM")),
     );
-    let cpu = &v["cpu"];
-    let usage = cpu["percent"].as_f64();
     update("cpu", &format_or(usage, |n| format!("{n:.1}% / 100%")));
     fraction("cpu", usage.map(|p| p / 100.));
-    let pct = |v: Option<f64>| v.map(|p| format!("{p:.0}%")).unwrap_or_else(|| "—".into());
-    let mem = capacity(&v["ram"]).and_then(ratio).map(|v| v * 100.);
-    update(
-        "home-usage",
-        &format!("CPU {} · RAM {}", pct(usage), pct(mem)),
-    );
     let cores = &cpu["cores"];
     visible(get("device-cores").unwrap(), cores[0].is_object());
     for i in 0..4 {
@@ -239,66 +265,6 @@ fn battery(b: &Value) {
         && (full.is_some_and(|v| v <= 0. || v > 12.)
             || left.is_some_and(|v| v < 0. || v > full.unwrap_or(12.)));
     let level = battery_level(b, approximate);
-    let estimate = left
-        .zip(full)
-        .filter(|_| valid && !approximate && !conflict)
-        .map(|(l, f)| format!("{l:.2} / {f:.2} Ah"));
-    let err = b["max_error"]
-        .as_f64()
-        .filter(|m| (0.0..=100.).contains(m))
-        .map(|n| format!("{n}%"));
-    let chem = b["chem_id"].as_u64().filter(|n| *n <= 65535).map(|id| {
-        format!(
-            "0x{id:04x}{}",
-            if id == 0x4203 {
-                ""
-            } else {
-                " · 4S default is 0x4203"
-            }
-        )
-    });
-    visible(get("gauge").unwrap(), err.is_some() || chem.is_some());
-    if !valid {
-        visible(get("diagnostics").unwrap(), true)
-    }
-    for (id, data) in [
-        ("estimate", estimate),
-        ("max-error", err),
-        ("chem-id", chem),
-    ] {
-        visible(get(id).unwrap(), data.is_some());
-        update(id, data.as_deref().unwrap_or(""));
-    }
-    let state = match current {
-        _ if connected && (conflict || !valid) => "Connected",
-        Some(_) if charging => "Charging",
-        Some(n) if n < 0. => "Discharging",
-        Some(_) => "Idle",
-        _ => "Unknown",
-    };
-    update("battery_status", state);
-    visible(get("voltage").unwrap(), connected);
-    visible(get("current").unwrap(), current.is_some());
-    let reported;
-    let note = if !connected {
-        "Waiting for fresh battery readings."
-    } else if !valid {
-        "Gauge connected. Check chemistry and gauge accuracy."
-    } else if conflict {
-        if let Some(soc) = b["filtered_state_of_charge"].as_u64().filter(|n| *n <= 100) {
-            reported =
-                format!("Gauge reports {soc}%. Capacity readings disagree. Charge is uncertain.");
-            &reported
-        } else {
-            "Gauge readings conflict. Charge is uncertain."
-        }
-    } else if value.is_none() {
-        "No valid charge percentage from the gauge."
-    } else {
-        ""
-    };
-    update("battery-note", note);
-    visible(get("battery-note").unwrap(), !note.is_empty());
     update(
         "home-battery-title",
         if charging { "Charging" } else { "Battery" },
@@ -313,27 +279,91 @@ fn battery(b: &Value) {
             "Battery Life"
         },
     );
-    update(
-        "voltage",
-        &format_or(b["voltage"].as_f64().filter(|_| connected), |v| {
-            format!("{v:.2} V")
-        }),
-    );
-    update(
-        "current",
-        &format_or(current, |v| format!("{:.3} A", v.abs())),
-    );
+    let mounted = get("battery").is_some();
+    if mounted {
+        let estimate = left
+            .zip(full)
+            .filter(|_| valid && !approximate && !conflict)
+            .map(|(l, f)| format!("{l:.2} / {f:.2} Ah"));
+        let err = b["max_error"]
+            .as_f64()
+            .filter(|m| (0.0..=100.).contains(m))
+            .map(|n| format!("{n}%"));
+        let chem = b["chem_id"].as_u64().filter(|n| *n <= 65535).map(|id| {
+            format!(
+                "0x{id:04x}{}",
+                if id == 0x4203 {
+                    ""
+                } else {
+                    " · 4S default is 0x4203"
+                }
+            )
+        });
+        visible(get("gauge").unwrap(), err.is_some() || chem.is_some());
+        if !valid {
+            visible(get("diagnostics").unwrap(), true)
+        }
+        for (id, data) in [
+            ("estimate", estimate),
+            ("max-error", err),
+            ("chem-id", chem),
+        ] {
+            visible(get(id).unwrap(), data.is_some());
+            update(id, data.as_deref().unwrap_or(""));
+        }
+        let state = match current {
+            _ if connected && (conflict || !valid) => "Connected",
+            Some(_) if charging => "Charging",
+            Some(n) if n < 0. => "Discharging",
+            Some(_) => "Idle",
+            _ => "Unknown",
+        };
+        update("battery_status", state);
+        visible(get("voltage").unwrap(), connected);
+        visible(get("current").unwrap(), current.is_some());
+        let reported;
+        let note = if !connected {
+            "Waiting for fresh battery readings."
+        } else if !valid {
+            "Gauge connected. Check chemistry and gauge accuracy."
+        } else if conflict {
+            if let Some(soc) = b["filtered_state_of_charge"].as_u64().filter(|n| *n <= 100) {
+                reported = format!(
+                    "Gauge reports {soc}%. Capacity readings disagree. Charge is uncertain."
+                );
+                &reported
+            } else {
+                "Gauge readings conflict. Charge is uncertain."
+            }
+        } else if value.is_none() {
+            "No valid charge percentage from the gauge."
+        } else {
+            ""
+        };
+        update("battery-note", note);
+        visible(get("battery-note").unwrap(), !note.is_empty());
+        update(
+            "voltage",
+            &format_or(b["voltage"].as_f64().filter(|_| connected), |v| {
+                format!("{v:.2} V")
+            }),
+        );
+        update(
+            "current",
+            &format_or(current, |v| format!("{:.3} A", v.abs())),
+        );
+    }
     let color = home::battery_color(value);
     // Voltage can change while the estimated percentage remains unavailable.
-    thread_local! {static PREV:std::cell::RefCell<Option<(String,bool)>>=const{std::cell::RefCell::new(None)};}
+    thread_local! {static PREV:std::cell::RefCell<Option<(String,bool,bool)>>=const{std::cell::RefCell::new(None)};}
     if PREV.with_borrow_mut(|prev| {
         if prev
             .as_ref()
-            .is_some_and(|(s, c)| s == &level && *c == charging)
+            .is_some_and(|(s, c, shown)| s == &level && *c == charging && *shown == mounted)
         {
             return true;
         }
-        *prev = Some((level.clone(), charging));
+        *prev = Some((level.clone(), charging, mounted));
         false
     }) {
         return;
@@ -353,6 +383,12 @@ fn battery(b: &Value) {
             );
         }
     }
+    // Voltage-only changes update the labels but leave the icon identical.
+    thread_local! {static ICON:std::cell::Cell<Option<(Option<u8>, bool, bool)>> = const {std::cell::Cell::new(None)};}
+    let icon = Some((value, charging, mounted));
+    if ICON.with(|prev| prev.replace(icon)) == icon {
+        return;
+    }
     let svg = home::battery_svg(value, charging);
     for (id, w, h) in [
         ("battery-icon", 24, 20),
@@ -360,7 +396,9 @@ fn battery(b: &Value) {
         ("panel-battery-icon", 42, 34),
         ("hardware-battery-icon", 16, 14),
     ] {
-        change_image(get(id).unwrap(), svg.as_bytes(), w, h)
+        if let Some(image) = get(id) {
+            change_image(image, svg.as_bytes(), w, h);
+        }
     }
 }
 thread_local! {
@@ -651,6 +689,21 @@ pub fn check_hardware_widgets() {
             text
         );
     }
+    // First open must populate a previously cached level and icon even
+    // when the next sample is identical.
+    assert!(get("battery").is_none());
+    let full = json!({"age_s":1,"voltage":13.1,"state_of_charge":100});
+    battery(&full);
+    crate::navigate("battery");
+    battery(&full);
+    assert_eq!(
+        get("panel-battery-level")
+            .unwrap()
+            .as_type::<gtk::Label>()
+            .text(),
+        "100%"
+    );
+    crate::navigate("close");
     for level in [100, 60, 20, 10, 0] {
         battery(&json!({"age_s":1, "voltage":13.1, "state_of_charge":level}));
         for id in [

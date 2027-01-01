@@ -3,7 +3,9 @@ set -eu
 xset s off -dpms || true
 xset s noblank || true
 # Do not run user desktop autostart programs in this dedicated session.
-openbox &
+# Avoid starting desktop filesystem helpers from the window manager.
+# Confine these settings to this process. External user sessions are untouched.
+GIO_USE_VFS=local GIO_USE_VOLUME_MONITOR=unix openbox &
 window_manager=$!
 trap 'systemctl --user stop sourccey-kiosk.service || true' EXIT
 systemctl --user import-environment DISPLAY XAUTHORITY

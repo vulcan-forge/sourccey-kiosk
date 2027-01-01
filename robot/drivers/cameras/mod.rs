@@ -23,7 +23,9 @@ const FRESH: Duration = Duration::from_millis(500);
 // Keep a recent first frame for a new stream. Demand comes from actual
 // readers (including QA), independently of control mode and transport.
 const WARM_PERIOD: Duration = Duration::from_millis(100);
-const IDLE_PERIOD: Duration = Duration::from_millis(200);
+// Leave 200 ms of headroom below FRESH for scheduling and UVC jitter.
+// Only the retained copy changes. Always drain and validate driver buffers.
+const IDLE_PERIOD: Duration = Duration::from_millis(300);
 const READER_GRACE: Duration = Duration::from_secs(1);
 const WARM_FOR: Duration = Duration::from_secs(4);
 
@@ -190,7 +192,12 @@ impl Slot {
         }
         let bytes = Arc::get_mut(frame).unwrap();
         bytes.clear();
-        if payload.len() > bytes.capacity() || bytes.capacity() > payload.len().max(64 * 1024) * 4 {
+        let ceiling = if streaming {
+            payload.len().max(64 * 1024) * 4
+        } else {
+            payload.len().next_multiple_of(4096) + 16384
+        };
+        if payload.len() > bytes.capacity() || bytes.capacity() > ceiling {
             // Page rounding avoids repeated growth as frame lengths vary.
             // Release exceptional, oversized allocations on the next normal frame.
             *bytes = Vec::with_capacity(payload.len().next_multiple_of(4096));
@@ -809,7 +816,9 @@ mod tests {
         }
         assert_eq!(stats.fps, Some(30.));
         assert_eq!(stats.delivered, 31);
-        assert_eq!(slot.sequence, 6);
+        // 0, 300, 600 and 900 ms. Delivery statistics still count every buffer.
+        assert_eq!(slot.sequence, 4);
+        assert_eq!(slot.last.unwrap().0, start + Duration::from_millis(900));
         assert_eq!(stats.missed, 0);
         stats.dequeue(&mut meter, start + Duration::from_millis(1100), 31);
         assert_eq!(stats.missed, 2);
@@ -867,19 +876,21 @@ mod tests {
         for n in 0..300 {
             slot.capture(at(n), &[n as u8]);
         }
-        assert_eq!(slot.sequence, 50);
+        // 30 fps, 10 s. Retain every ninth frame while cold.
+        assert_eq!(slot.sequence, 34);
+        assert!(at(300).duration_since(slot.last.as_ref().unwrap().0) < FRESH);
         let held = slot.request(at(300)).unwrap();
-        assert_eq!(&**held, &[294_u16 as u8]);
+        assert_eq!(&**held, &[297_u16 as u8]);
         for n in 300..600 {
             slot.capture(at(n), &[n as u8]);
             assert_eq!(&**slot.request(at(n)).unwrap(), &[n as u8]);
         }
-        assert_eq!(slot.sequence, 350);
-        assert_eq!(&**held, &[294_u16 as u8]);
+        assert_eq!(slot.sequence, 334);
+        assert_eq!(&**held, &[297_u16 as u8]);
         for n in 600..660 {
             slot.capture(at(n), &[n as u8]);
         }
-        assert_eq!(slot.sequence, 389);
+        assert_eq!(slot.sequence, 373);
         assert!(slot.request(at(675)).is_none());
         slot.capture(at(676), &[4]);
         slot.capture(at(677), &[5]);
@@ -999,6 +1010,21 @@ mod tests {
         assert!(slot.retired.is_some());
         drop(reader);
         slot.capture(at + Duration::from_secs(12), &pixels);
+        assert!(slot.retired.is_none());
+    }
+
+    #[test]
+    fn cold_camera_releases_stream_capacity_without_touching_reader() {
+        let mut slot = Slot::default();
+        let t = Instant::now();
+        slot.request(t);
+        slot.capture(t, &vec![1; 196608]);
+        let reader = slot.request(t).unwrap();
+        slot.capture(t + Duration::from_millis(50), &vec![2; 196608]);
+        slot.capture(t + Duration::from_secs(7), &[3; 4096]);
+        let latest = &slot.last.as_ref().unwrap().1;
+        assert!(latest.capacity() <= 20480);
+        assert_eq!(reader[0], 1);
         assert!(slot.retired.is_none());
     }
 

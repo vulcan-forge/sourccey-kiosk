@@ -161,9 +161,25 @@ fn touchscreen() {
     assert!(!bridge::enabled());
     let app = glib::MainLoop::new(None, false);
     let (win, frame) = window(&app, false);
+    let icon = |color| {
+        ui::glyph("robot", 20, color)
+            .downcast::<gtk::Image>()
+            .unwrap()
+            .paintable()
+            .unwrap()
+    };
+    assert_eq!(icon("#fdba74"), icon("#fdba74"));
+    assert_ne!(icon("#fdba74"), icon("#a6afbd"));
     win.present();
     settle();
     let root = frame.upcast_ref::<gtk::Widget>();
+    assert!(get("device").is_none() && get("battery").is_none());
+    action("device");
+    let first = get("device").unwrap().widget();
+    navigate("close");
+    action("device");
+    assert_eq!(get("device").unwrap().widget(), first);
+    navigate("close");
     tap(root, "Pair robot");
     assert!(shell::blocked());
     navigate("close");

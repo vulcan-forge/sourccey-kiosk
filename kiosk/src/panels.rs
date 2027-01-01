@@ -92,6 +92,7 @@ fn device() -> W {
     add(stats, meter("CPU usage", "cpu"));
     let cores = row(8, "");
     register(cores, "device-cores");
+    visible(cores, false);
     for i in 0..4 {
         let core = col(0, "");
         size(core, 113 + i % 2, -1);

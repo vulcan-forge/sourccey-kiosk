@@ -224,7 +224,16 @@ pub fn navigate(name: &str) {
         "pair" => return modal("Pair robot", 620, connect::page("pair")),
         "network-dialog" => return modal("Network Settings", 640, connect::page(name)),
         "battery" | "device" => {
-            push(&get(name).unwrap().widget());
+            // Build each passive dialog once. A new dialog has placeholders
+            // until refresh supplies its first reading.
+            let panel = get(name).unwrap_or_else(|| {
+                let panel = crate::panels::build(name);
+                crate::ui::align(panel, 3, 3);
+                crate::ui::register(panel, name);
+                visible(panel, false);
+                panel
+            });
+            push(&panel.widget());
             crate::refresh();
             return;
         }
@@ -265,6 +274,9 @@ pub fn navigate(name: &str) {
     for key in ["home", "robot", "settings"] {
         let w = get(&format!("nav-{key}")).unwrap().widget();
         let selected = key == name || key == "robot" && name == "calibrate";
+        if w.has_css_class("home-current") == selected {
+            continue;
+        }
         if selected {
             w.add_css_class("home-current")
         } else {
@@ -372,13 +384,4 @@ pub fn install(overlay: &gtk::Overlay) {
     gesture.connect_released(|_, _, _, _| navigate("close"));
     shade.widget().add_controller(gesture);
     overlay.add_overlay(&shade.widget());
-    for id in ["device", "battery"] {
-        let panel = crate::panels::build(id);
-        crate::ui::align(panel, 3, 3);
-        crate::ui::register(panel, id);
-        visible(panel, false);
-    }
-    if let Some(w) = get("device-cores") {
-        visible(w, false)
-    }
 }

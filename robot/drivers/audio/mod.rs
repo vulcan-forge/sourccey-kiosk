@@ -8,7 +8,7 @@ use std::io;
 #[cfg(target_os = "linux")]
 pub fn presence() -> io::Result<[bool; 2]> {
     let config: Value = serde_json::from_slice(&std::fs::read("/etc/sourccey-kiosk/events.json")?)?;
-    Ok([false, true].map(|mic| linux::route(&config, mic).is_some()))
+    Ok(linux::presence(&config))
 }
 #[cfg(not(target_os = "linux"))]
 pub fn presence() -> io::Result<[bool; 2]> {
@@ -141,8 +141,40 @@ mod linux {
     pub(super) struct Service {
         shared: Arc<Shared>,
         worker: Option<thread::JoinHandle<()>>,
+        shutdown: Option<UnixStream>,
         path: &'static str,
     }
+    // A closed peer wakes the listener even if shutdown races with poll.
+    // No periodic wakeups, and no synthetic request on the control socket.
+    fn wait_for_request(listener: &impl AsRawFd, shutdown: &UnixStream) -> bool {
+        let watch = |fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut fds = [watch(listener.as_raw_fd()), watch(shutdown.as_raw_fd())];
+        loop {
+            // SAFETY: both descriptors remain live throughout poll.
+            let result = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if result >= 0 {
+                return fds[1].revents == 0 && fds[0].revents & libc::POLLIN != 0;
+            }
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return false;
+            }
+        }
+    }
+
+    #[test]
+    fn listener_wakes_for_audio_and_prioritizes_shutdown() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let (stop, signal) = UnixStream::pair().unwrap();
+        b.write_all(b"status").unwrap();
+        assert!(wait_for_request(&a, &signal));
+        drop(stop);
+        assert!(!wait_for_request(&a, &signal));
+    }
+
     impl Service {
         pub fn start(direct: bool, id: &str) -> io::Result<Self> {
             let config: Value =
@@ -162,6 +194,7 @@ mod linux {
                     fs::remove_file(path)?;
                 }
             }
+            let (shutdown, signal) = UnixStream::pair()?;
             let server = UnixListener::bind(path)?;
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
             server.set_nonblocking(true)?;
@@ -189,15 +222,7 @@ mod linux {
                         }
                         Ok(_) => (),
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            let mut fd = libc::pollfd {
-                                fd: server.as_raw_fd(),
-                                events: libc::POLLIN,
-                                revents: 0,
-                            };
-                            // Wake immediately on UI input. The timeout only bounds shutdown.
-                            if unsafe { libc::poll(&mut fd, 1, 100) } < 0
-                                && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
-                            {
+                            if !wait_for_request(&server, &signal) {
                                 break;
                             }
                         }
@@ -212,6 +237,7 @@ mod linux {
             Ok(Self {
                 shared,
                 worker: Some(worker),
+                shutdown: Some(shutdown),
                 path,
             })
         }
@@ -222,6 +248,7 @@ mod linux {
     impl Drop for Service {
         fn drop(&mut self) {
             self.shared.quit.store(true, Ordering::Relaxed);
+            drop(self.shutdown.take());
             if let Some(j) = self.worker.take() {
                 let _ = j.join();
             }
@@ -260,21 +287,30 @@ mod linux {
             route(&self.config, mic)
         }
     }
-    pub(super) fn route(config: &Value, mic: bool) -> Option<String> {
+    pub(super) fn presence(config: &Value) -> [bool; 2] {
+        let Ok(pcms) = fs::read_to_string("/proc/asound/pcm") else {
+            return [false; 2];
+        };
+        [false, true].map(|mic| resolve(config, mic, &pcms).is_some())
+    }
+    fn route(config: &Value, mic: bool) -> Option<String> {
+        resolve(config, mic, &fs::read_to_string("/proc/asound/pcm").ok()?)
+    }
+    fn resolve(config: &Value, mic: bool, pcms: &str) -> Option<String> {
         let (devices, id, kind) = if mic {
             ("microphone_devices", "microphone", "capture")
         } else {
             ("speaker_devices", "speaker", "playback")
         };
         let route = config[devices][id].as_str()?;
-        let pcms = fs::read_to_string("/proc/asound/pcm").ok()?;
-        let entries: Vec<_> = pcms.lines().filter(|line| line.contains(kind)).collect();
-        for line in &entries {
+        let entries = pcms.lines().filter(|line| line.contains(kind));
+        let total = entries.clone().count();
+        for line in entries {
             let (n, d) = line.split(':').next()?.split_once('-')?;
             let index = n.parse::<u32>().ok()?;
             let device = d.parse::<u32>().ok()?;
             let card = fs::read_to_string(format!("/proc/asound/card{index}/id")).ok()?;
-            if policy::matches(route, card.trim(), device, entries.len()) {
+            if policy::matches(route, card.trim(), device, total) {
                 return Some(format!("plughw:CARD={},DEV={device}", card.trim()));
             }
         }
@@ -318,12 +354,13 @@ mod linux {
                 _ => return Err("Unsupported native audio operation"),
             }
             let p = &s.switches;
+            let [speaker, microphone] = presence(&self.config);
             let tools = std::path::Path::new("/usr/bin/aplay").is_file()
                 && (!p.mic_allowed || std::path::Path::new("/usr/bin/arecord").is_file());
             Ok(
                 json!({"session_id":self.session,"microphone_enabled":p.microphone,"playback_enabled":p.playback,
-                "microphone_allowed":p.mic_allowed,"playback_allowed":p.speaker_allowed,"speaker_connected":self.route(false).is_some(),
-                "microphone_connected":self.route(true).is_some(),"executor_available":tools,"execution_fenced":false,
+                "microphone_allowed":p.mic_allowed,"playback_allowed":p.speaker_allowed,"speaker_connected":speaker,
+                "microphone_connected":microphone,"executor_available":tools,"execution_fenced":false,
                 "volume_supported":false,"capturing":s.capturing,"playing":s.active.is_some()&&!s.capturing,
                 "capabilities":{"independent_switches":true,"continuous_listening":false}}),
             )

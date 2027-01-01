@@ -5,6 +5,7 @@ use libloading::Library;
 use std::{
     ffi::{c_char, c_int, c_void, CStr, CString},
     io, ptr,
+    sync::{Arc, Mutex},
 };
 
 type Handle = *mut c_void;
@@ -22,6 +23,26 @@ struct PollItem {
     events: i16,
     revents: i16,
 }
+// A transport worker can return at most one allocation. It never touches
+// the socket, host state or a driver lease, and never waits for the producer.
+type Spare = Arc<Mutex<Option<Vec<u8>>>>;
+struct Outgoing {
+    bytes: Vec<u8>,
+    spare: Spare,
+}
+
+unsafe extern "C" fn recycle(_: Handle, hint: Handle) {
+    // SAFETY: msg_init_data owns this Box after success and calls us once
+    // after the last reference is gone (including an unsent msg_close).
+    let Outgoing { mut bytes, spare } = *unsafe { Box::from_raw(hint.cast::<Outgoing>()) };
+    bytes.clear();
+    if let Ok(mut slot) = spare.try_lock() {
+        if slot.is_none() {
+            *slot = Some(bytes);
+        }
+    };
+}
+
 struct Api {
     poll: unsafe extern "C" fn(*mut PollItem, c_int, std::os::raw::c_long) -> c_int,
     _lib: Library,
@@ -33,6 +54,14 @@ struct Api {
     get: unsafe extern "C" fn(Handle, c_int, *mut c_void, *mut usize) -> c_int,
     bind: unsafe extern "C" fn(Handle, *const c_char) -> c_int,
     send: unsafe extern "C" fn(Handle, *const c_void, usize, c_int) -> c_int,
+    init_data: unsafe extern "C" fn(
+        *mut Message,
+        Handle,
+        usize,
+        unsafe extern "C" fn(Handle, Handle),
+        Handle,
+    ) -> c_int,
+    send_msg: unsafe extern "C" fn(*mut Message, Handle, c_int) -> c_int,
     init: unsafe extern "C" fn(*mut Message) -> c_int,
     recv: unsafe extern "C" fn(*mut Message, Handle, c_int) -> c_int,
     data: unsafe extern "C" fn(*mut Message) -> *const u8,
@@ -70,6 +99,8 @@ impl Api {
                 bind: sym!("bind"),
                 send: sym!("send"),
                 init: sym!("msg_init"),
+                init_data: sym!("msg_init_data"),
+                send_msg: sym!("msg_send"),
                 recv: sym!("msg_recv"),
                 data: sym!("msg_data"),
                 gets: sym!("msg_gets"),
@@ -99,6 +130,7 @@ pub struct Socket {
     api: Api,
     ctx: Handle,
     socket: Handle,
+    spare: Option<Spare>,
     draining: bool,
     input: bool,
 }
@@ -124,6 +156,7 @@ impl Socket {
                 api,
                 ctx,
                 socket: ptr::null_mut(),
+                spare: None,
                 draining: false,
                 input,
             };
@@ -195,6 +228,49 @@ impl Socket {
             Err(e)
         }
     }
+    /// Transfer the already encoded protocol-3 packet directly to libzmq.
+    /// The caller can immediately reuse the replacement, never the in-flight bytes.
+    pub fn send_camera(&mut self, packet: &mut Vec<u8>) -> io::Result<bool> {
+        assert!(!self.input);
+        if packet.len() < 4096 {
+            return self.send(packet);
+        }
+        let spare = self.spare.get_or_insert_with(Spare::default);
+        let available = spare
+            .try_lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .unwrap_or_default();
+        let mut outgoing = Box::new(Outgoing {
+            bytes: std::mem::replace(packet, available),
+            spare: spare.clone(),
+        });
+        let len = outgoing.bytes.len();
+        let data = outgoing.bytes.as_mut_ptr().cast();
+        let hint = Box::into_raw(outgoing);
+        let mut msg = Message([0; 64]);
+        // SAFETY: the allocation stays pinned by the owned Vec. On init failure
+        // ownership never transferred. On success always close the message,
+        // saving errno first because close can overwrite it.
+        unsafe {
+            if (self.api.init_data)(&mut msg, data, len, recycle, hint.cast()) != 0 {
+                let error = self.api.error();
+                *packet = Box::from_raw(hint).bytes;
+                return Err(error);
+            }
+            let result = (self.api.send_msg)(&mut msg, self.socket, 1);
+            let error = (result < 0).then(|| self.api.error());
+            (self.api.release)(&mut msg);
+            match error {
+                None => Ok(true),
+                Some(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+                Some(e) => Err(e),
+            }
+        }
+    }
+    pub fn release_spare(&mut self) {
+        self.spare = None;
+    }
     /// Never trust a driver id supplied by the payload. Treat multipart
     /// envelopes as one invalid command, including the trailing frame.
     pub fn receive(
@@ -242,6 +318,23 @@ impl Socket {
         }
     }
 }
+#[test]
+#[cfg(target_os = "linux")]
+fn backpressure_recycles_unsent_camera_storage() {
+    let mut socket = Socket::observations("inproc://no-camera-reader").unwrap();
+    let mut packet = vec![42; 131072];
+    let allocation = packet.as_ptr();
+    assert!(!socket.send_camera(&mut packet).unwrap());
+    assert!(packet.is_empty());
+    let spare = socket.spare.as_ref().unwrap().lock().unwrap();
+    let recycled = spare.as_ref().unwrap();
+    assert!(recycled.is_empty());
+    assert_eq!(recycled.as_ptr(), allocation);
+    drop(spare);
+    socket.release_spare();
+    assert!(socket.spare.is_none());
+}
+
 impl Drop for Socket {
     fn drop(&mut self) {
         unsafe {

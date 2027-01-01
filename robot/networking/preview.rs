@@ -176,6 +176,17 @@ impl Preview {
     /// Called only for the active LAN packet. Preserve full camera health on
     /// partial packets, and tag each resized JPEG with its own original age.
     pub fn select(&mut self, now: u64, frames: &[Frame], data: &mut Value) -> Vec<Frame> {
+        self.select_iter(now, frames.iter(), data)
+    }
+
+    /// Borrow directly from the timestamped capture list. Only selected
+    /// images need an owned reference for the duration of transmission.
+    pub fn select_iter<'a>(
+        &mut self,
+        now: u64,
+        frames: impl Iterator<Item = &'a Frame> + Clone,
+        data: &mut Value,
+    ) -> Vec<Frame> {
         let mut chosen = Vec::with_capacity(5);
         let mut video = json!({});
         for (name, status) in data["cameras"].as_object().into_iter().flatten() {
@@ -184,7 +195,7 @@ impl Preview {
         self.choose(
             now,
             false,
-            frames.iter().map(|frame| {
+            frames.map(|frame| {
                 let age = (data["cameras"][frame.0]["age_s"]
                     .as_f64()
                     .unwrap_or_default()

@@ -49,7 +49,7 @@ fn action(name: &str) {
     }
 }
 fn refresh() {
-    let fast = get("device").unwrap().widget().get_visible();
+    let fast = get("device").is_some_and(|p| p.widget().get_visible());
     REQUEST.with_borrow(|tx| {
         if let Some(tx) = tx {
             let _ = tx.send(fast);
@@ -70,7 +70,8 @@ fn snapshots<T: 'static>(
     apply: impl Fn(T) + 'static,
 ) -> async_channel::Sender<T> {
     let (tx, rx) = async_channel::bounded(1);
-    context.spawn_local(async move {
+    // Drain passive updates after ready input and frame-clock callbacks.
+    context.spawn_local_with_priority(glib::Priority::DEFAULT_IDLE, async move {
         while let Ok(snapshot) = rx.recv().await {
             apply(snapshot);
         }
@@ -248,10 +249,11 @@ fn exercise(app: glib::MainLoop, render: bool, frame: gtk::Overlay) {
                     }
                     "close" => navigate("close"),
                     "scroll" => {
-                        let adj = get("device-scroll")
-                            .unwrap()
-                            .as_type::<gtk::ScrolledWindow>()
-                            .vadjustment();
+                        let Some(scroll) = get("device-scroll") else {
+                            println!("done {cmd}");
+                            return;
+                        };
+                        let adj = scroll.as_type::<gtk::ScrolledWindow>().vadjustment();
                         adj.set_value(if adj.value() > 0. { 0. } else { adj.upper() });
                     }
                     s if s.starts_with("page ") => navigate(&s[5..]),
@@ -268,7 +270,7 @@ fn exercise(app: glib::MainLoop, render: bool, frame: gtk::Overlay) {
                             name.to_string()
                         } else if let Some(id) = ["battery", "device"]
                             .into_iter()
-                            .find(|id| get(id).unwrap().widget().get_visible())
+                            .find(|id| get(id).is_some_and(|p| p.widget().get_visible()))
                         {
                             id.into()
                         } else if shell::blocked() {

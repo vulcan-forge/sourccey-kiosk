@@ -92,6 +92,53 @@ ctx.term()
     assert_eq!(received, 2);
 }
 
+/// Real transport, synthetic data only. Refill the caller buffer immediately
+/// so an early return of an in-flight allocation corrupts the received bytes.
+#[test]
+#[ignore = "requires Python with pyzmq and libzmq"]
+fn camera_packet_ownership() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("tcp://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let mut socket = Socket::observations(&address).unwrap();
+    let mut packet = vec![0; 131072];
+    assert!(!socket.send_camera(&mut packet).unwrap());
+    assert!(packet.is_empty());
+    let mut reader = Command::new(std::env::var_os("STUDIO_PYTHON").unwrap())
+        .args([
+            "-B",
+            "-c",
+            r#"
+import zmq,sys
+with zmq.Context() as ctx, ctx.socket(zmq.PULL) as peer:
+    peer.rcvtimeo=5000
+    peer.connect(sys.argv[1])
+    for i in range(32):
+        assert peer.recv() == bytes([i])*(4095 if i==0 else 131072+i)
+"#,
+            &address,
+        ])
+        .spawn()
+        .unwrap();
+    for i in 0..32u8 {
+        packet.clear();
+        packet.resize(
+            if i == 0 {
+                4095
+            } else {
+                131072 + usize::from(i)
+            },
+            i,
+        );
+        assert!(socket.wait_writable(3000).unwrap());
+        assert!(socket.send_camera(&mut packet).unwrap());
+        packet.resize(131072, 255);
+        packet.fill(255);
+    }
+    assert!(reader.wait().unwrap().success());
+    socket.release_spare();
+}
+
 /// Compare a disarmed 66 ms publication timer with a wake on writable.
 /// Fresh sockets avoid measuring a previous peer. The warm Studio process
 /// measures connect through receipt, excluding its own startup and jitter
