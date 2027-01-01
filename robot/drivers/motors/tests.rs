@@ -170,6 +170,7 @@ pub(crate) enum FollowerScenario {
     CurrentTrip,
     Rc48,
     Rc49,
+    Rc51,
     FrozenReturn,
 }
 
@@ -195,8 +196,9 @@ pub(crate) struct LiftTrace {
 pub(crate) fn simulated_lift_arm(
     side: Side,
     trace: std::sync::Arc<LiftTrace>,
+    scenario: FollowerScenario,
 ) -> (Arm, std::thread::JoinHandle<()>) {
-    follower_bus(side, FollowerScenario::Rc49, Some(trace))
+    follower_bus(side, scenario, Some(trace))
 }
 
 #[cfg(target_os = "linux")]
@@ -227,6 +229,10 @@ fn follower_bus(
             };
             for (m, offset) in frame.iter_mut().zip(offsets) {
                 m.2 = offset;
+            }
+            if scenario == FollowerScenario::Rc51 {
+                // .141 immediately before the RC51 post-lift homing step.
+                frame[1].2 = if side == Side::Left { -465 } else { 536 };
             }
         } else if side == Side::Left {
             encoders[1] += 2;
@@ -277,6 +283,17 @@ fn follower_bus(
                     let mut buf = [0; 44];
                     let size = packet(id, 0, &r[reg..reg + n], &mut buf);
                     source.write_all(&buf[..size]).unwrap();
+                    // RC51 logged 3929 at goal 3921 and 3936 after stopping.
+                    // Model a preceding sample one tick short of the goal.
+                    // The encoder keeps moving without another goal write.
+                    if scenario == FollowerScenario::Rc51
+                        && side == Side::Right
+                        && edge_writes == 1
+                        && id == side.first() + 1
+                        && (reg, n) == (56, 2)
+                    {
+                        regs[1][56..58].copy_from_slice(&3929u16.to_le_bytes());
+                    }
                 }
                 0x83 => {
                     if let Some(trace) = &lift {
@@ -351,44 +368,46 @@ fn follower_bus(
                                     low = 1048;
                                 }
                                 use FollowerScenario::*;
-                                let actual =
-                                    if i == 1 && matches!(scenario, Rc48 | Rc49 | FrozenReturn) {
-                                        // The search, hold and interval zero all request the same
-                                        // edge, but RC49's encoder continued coasting on .141.
-                                        let (bound, readings, first) = match (side, scenario) {
-                                            (Side::Left, Rc48) => (53, [43; 3], 118),
-                                            (Side::Right, Rc48) => (3921, [3931; 3], 3856),
-                                            (Side::Left, _) => (53, [52, 51, 42], 126),
-                                            (Side::Right, _) => (3921, [3922, 3923, 3932], 3848),
-                                        };
-                                        if goal == bound {
-                                            edge_writes += 1;
-                                            readings[(edge_writes - 1).min(2)]
-                                        } else if word(56) == readings[2] {
-                                            assert_eq!(edge_writes, 3);
-                                            assert_eq!(goal, first);
-                                            if scenario == FrozenReturn {
-                                                word(56)
-                                            } else {
-                                                goal
-                                            }
-                                        } else if edge_writes == 0 && scenario != Rc48 {
-                                            // Delayed tracking before the stop exercises partial
-                                            // commands and the early feedback path on both buses.
-                                            goal.clamp(
-                                                word(56).saturating_sub(48),
-                                                word(56).saturating_add(48),
-                                            )
+                                let actual = if i == 1
+                                    && matches!(scenario, Rc48 | Rc49 | Rc51 | FrozenReturn)
+                                {
+                                    // The search, hold and interval zero all request the same
+                                    // edge, but RC49's encoder continued coasting on .141.
+                                    let (bound, readings, first) = match (side, scenario) {
+                                        (Side::Left, Rc48) => (53, [43; 3], 118),
+                                        (Side::Right, Rc48) => (3921, [3931; 3], 3856),
+                                        (Side::Right, Rc51) => (3921, [3920, 3936, 3936], 3860),
+                                        (Side::Left, _) => (53, [52, 51, 42], 126),
+                                        (Side::Right, _) => (3921, [3922, 3923, 3932], 3848),
+                                    };
+                                    if goal == bound {
+                                        edge_writes += 1;
+                                        readings[(edge_writes - 1).min(2)]
+                                    } else if word(56) == readings[2] {
+                                        assert_eq!(edge_writes, 3);
+                                        assert_eq!(goal, first);
+                                        if scenario == FrozenReturn {
+                                            word(56)
                                         } else {
                                             goal
                                         }
+                                    } else if edge_writes == 0 && scenario != Rc48 {
+                                        // Delayed tracking before the stop exercises partial
+                                        // commands and the early feedback path on both buses.
+                                        goal.clamp(
+                                            word(56).saturating_sub(48),
+                                            word(56).saturating_add(48),
+                                        )
                                     } else {
-                                        goal.clamp(low, high)
-                                    };
+                                        goal
+                                    }
+                                } else {
+                                    goal.clamp(low, high)
+                                };
                                 let current: u16 =
-                                    if i == 1 && matches!(scenario, Rc49 | FrozenReturn) {
+                                    if i == 1 && matches!(scenario, Rc49 | Rc51 | FrozenReturn) {
                                         if edge_writes == 1 {
-                                            0
+                                            u16::from(scenario == Rc51 && side == Side::Right)
                                         } else {
                                             3
                                         }

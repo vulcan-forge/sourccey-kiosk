@@ -223,6 +223,7 @@ mod advanced {
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Case {
         SettledAfterLift,
+        Rc51Crossing,
         RetryOutsidePriorFrame,
         LiftFault,
         CancelAfterLift,
@@ -246,12 +247,17 @@ mod advanced {
         ));
         let left = Arc::new(LiftTrace::default());
         let right = Arc::new(LiftTrace::default());
-        let (a, lp) = simulated_lift_arm(Side::Left, left.clone());
-        let (b, rp) = simulated_lift_arm(Side::Right, right.clone());
+        let (scenario, before, homed) = if case == Rc51Crossing {
+            (FollowerScenario::Rc51, [-465, 536], [-465, 535])
+        } else {
+            (FollowerScenario::Rc49, [-509, 535], [-487, 513])
+        };
+        let (a, lp) = simulated_lift_arm(Side::Left, left.clone(), scenario);
+        let (b, rp) = simulated_lift_arm(Side::Right, right.clone(), scenario);
         let mut ports = [a, b];
         let frames = [ports[0].envelope().unwrap(), ports[1].envelope().unwrap()];
-        assert_eq!(frames[0][1], (53, 3800, -509));
-        assert_eq!(frames[1][1], (173, 3921, 535));
+        assert_eq!(frames[0][1], (53, 3800, before[0]));
+        assert_eq!(frames[1][1], (173, 3921, before[1]));
         let mut stale_pose = ports[0].raw().unwrap();
         assert_eq!(stale_pose[1], 3800);
         stale_pose[1] = 3822;
@@ -328,8 +334,8 @@ mod advanced {
                     if stage == "Checking left fixture" {
                         let interim = Profile::read(&root)?;
                         assert_eq!(interim.lift, measured);
-                        assert_eq!(interim.arms[0].envelope()[1], (53, 3800, -487));
-                        assert_eq!(interim.arms[1].envelope()[1], (173, 3921, 513));
+                        assert_eq!(interim.arms[0].envelope()[1], (53, 3800, homed[0]));
+                        assert_eq!(interim.arms[1].envelope()[1], (173, 3921, homed[1]));
                     }
                 }
                 Ok(())
@@ -346,12 +352,14 @@ mod advanced {
                 left.shoulder.store(
                     match case {
                         LostSupport => 3550,
-                        GradualSettling => 3800,
+                        GradualSettling | Rc51Crossing => 3800,
                         _ => 3822,
                     },
                     SeqCst,
                 );
-                right.shoulder.store(151, SeqCst);
+                right
+                    .shoulder
+                    .store(if case == Rc51Crossing { 172 } else { 151 }, SeqCst);
                 Ok(measured.clone())
             },
         );
@@ -359,7 +367,7 @@ mod advanced {
         let saved = Profile::read(&root).unwrap();
         if matches!(
             case,
-            SettledAfterLift | RetryOutsidePriorFrame | GradualSettling
+            SettledAfterLift | Rc51Crossing | RetryOutsidePriorFrame | GradualSettling
         ) {
             result.unwrap();
             let index = |key| stages.iter().position(|s| s == key).unwrap();
@@ -367,8 +375,8 @@ mod advanced {
             assert!(index("Setting right arm home") < index("left shoulder_pan limit"));
             assert_eq!(stages.iter().filter(|s| s.ends_with(" limit")).count(), 20);
             assert_eq!(saved.lift, measured);
-            assert_eq!(saved.arms[0].envelope()[1], (53, 3800, -487));
-            assert_eq!(saved.arms[1].envelope()[1], (173, 3921, 513));
+            assert_eq!(saved.arms[0].envelope()[1], (53, 3800, homed[0]));
+            assert_eq!(saved.arms[1].envelope()[1], (173, 3921, homed[1]));
             assert_eq!(saved.arms[0].envelope()[0], (1048, 3093, -1992));
             for (port, arm) in ports.iter_mut().zip(&saved.arms) {
                 assert_eq!(port.envelope().unwrap(), arm.envelope());
@@ -423,7 +431,7 @@ mod advanced {
     #[test]
     fn rc50_sweep_requires_acceleration_readback_and_restores_both_servos() {
         let trace = Arc::new(LiftTrace::default());
-        let (mut arm, peer) = simulated_lift_arm(Side::Left, trace.clone());
+        let (mut arm, peer) = simulated_lift_arm(Side::Left, trace.clone(), FollowerScenario::Rc49);
         trace.miss_acceleration.store(true, SeqCst);
         let err = arm
             .with_sweep_acceleration(|_| panic!("unverified acceleration"))
@@ -437,6 +445,11 @@ mod advanced {
         assert!(arm.released().unwrap());
         drop(arm);
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn rc51_post_lift_offsets_right_crossing_and_full_profile_reload() {
+        replay(Case::Rc51Crossing);
     }
 
     #[test]
@@ -486,6 +499,12 @@ fn recorded_rc49_coasting_shoulder_returns_and_saves_both_arms() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn rc51_right_shoulder_crosses_target_between_reads_and_saves_both_arms() {
+    check_follower_limits(FollowerScenario::Rc51);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn recorded_rc49_frozen_after_retreat_still_releases_torque() {
     let (mut arm, peer) = simulated_follower(Side::Left, FollowerScenario::FrozenReturn);
     let frame = (arm.envelope().unwrap(), arm.raw().unwrap());
@@ -511,7 +530,10 @@ fn recorded_rc49_frozen_after_retreat_still_releases_torque() {
 
 #[cfg(target_os = "linux")]
 fn check_follower_limits(scenario: FollowerScenario) {
-    let shoulder_overshoot = matches!(scenario, FollowerScenario::Rc48 | FollowerScenario::Rc49);
+    let shoulder_overshoot = matches!(
+        scenario,
+        FollowerScenario::Rc48 | FollowerScenario::Rc49 | FollowerScenario::Rc51
+    );
     let (left, lp) = simulated_follower(Side::Left, scenario);
     let (right, rp) = simulated_follower(Side::Right, scenario);
     let mut ports = [left, right];

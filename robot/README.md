@@ -267,20 +267,26 @@ Remove these overrides and restart the idle service after testing.
    The shoulder stays partway raised during elbow, wrist and jaw searches,
    then returns to the supported start before torque release.
 
-   Each direction uses the Python travel budget. At the normal 100 ms cadence,
-   pan and elbow use 40 steps of 50 ticks, wrists 25 of 50, jaw 33 of 50,
-   and shoulder lift 38 of 100. Commands stop at the programmed bound if
-   reached first. If the shoulder lags during the climb, the host checks
-   feedback after 50 ms and can advance up to 50 ticks on that update.
-   It still checks current, position, torque and goal echo on every sample.
-   A missed half-step gets the rest of the 100 ms before counting a stall.
+   Each direction uses the Python travel budget. Pan and elbow use up to
+   40 steps of 50 ticks, wrists 25 of 50, jaw 33 of 50, and shoulder lift
+   38 of 100. Commands stop at the programmed bound if reached first.
+   Both shoulder lifts use 50 ms between commands during open travel,
+   checking after 25 ms when lagging. The next command can advance at
+   most 50 ticks after 25 ms or 100 after 50 ms. The 100-tick lead over
+   the measured position still limits actual speed under load. The final
+   approach and other joints keep the 100 ms cadence. Every sample checks
+   current, position, torque and goal echo. A missed move gets the rest of
+   the 100 ms before counting a stall.
    Advanced calibration sets the two STS3250 acceleration bytes to 180
    on each arm for its sweep, matching Python's shoulder and elbow setup.
    It verifies the volatile setting with torque off, then restores the
    previous values after release, including on cancellation. The host logs
-   shoulder controller settings before enabling torque, plus command count,
-   sample timing and peak current for completed searches.
+   shoulder controller settings before enabling torque. For completed
+   searches it also logs command count, sample timing, peak current and
+   how often the 100-tick lead limited a shoulder command.
    A current reading above 75 (375 for shoulder lift) ends the active search.
+   During a search, forward motion through the target counts as progress,
+   even if the absolute distance to the target grew between samples.
    The measured position sets the endpoint, clipped to the programmed range.
    A stable stop on the last available step also counts. For example, a pan
    reading of 1048 can be valid when the last command was 988. No distance to
@@ -288,9 +294,11 @@ Remove these overrides and restart the idle service after testing.
    stall before the last step, reverse drift, missing torque or an unconfirmed
    goal aborts the sweep. Review new limits before operating the robot.
 
-   Returns follow the Python linear ramp over 30 intervals at 100 ms
-   each, starting at the raw encoder reading even if the motor coasted
-   past the last legal command. Only the transmitted goal is clipped.
+   Returns follow the Python linear ramp over 30 intervals, starting at
+   the raw encoder reading even if the motor coasted past the last legal
+   command. Only the transmitted goal is clipped. Shoulder lifts advance
+   every 50 ms during the return. The initial hold, settling checks and
+   other joints use 100 ms intervals.
    Longer moves use extra intervals to keep each step within 100 ticks
    for shoulder lift and 50 for other joints. Each moving step reads the
    active motor's position before writing and its goal after the wait.
@@ -323,7 +331,14 @@ Remove these overrides and restart the idle service after testing.
    run the advanced workflow with simulated lift feedback and Feetech
    serial ports. They reproduce the 3800 to 3822 shift on the left, retry
    from 3822, and check the verified home, both sweeps, release and reload.
-   A supervised run is still required to confirm physical motion.
+   Run the RC51 crossing regression with
+   `cargo test --locked --release rc51_ -- --test-threads=1`. The simulated
+   right shoulder moves from a modeled 3920 to the observed 3929 at goal
+   3921, then coasts to 3936. The test checks the first inward command,
+   both arms' measured limits, torque release and reload. A second replay
+   starts at the lift and checks the logged shoulder offsets before and
+   after homing as well as the final profile.
+   A supervised run is still required to confirm physical motion and speed.
 
 4. Full QA checks the IMU, repeats standard, advanced and standard calibration,
    retains the measured ranges, jogs twelve joints and tests lift feedback.

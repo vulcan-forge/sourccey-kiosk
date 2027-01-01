@@ -2,7 +2,7 @@
 //! search budget. It is never a substitute for the measured position.
 use super::{
     checkpoint,
-    feedback::{check_feedback, current_limit, moving_current, Feedback},
+    feedback::{check_feedback, current_limit, moving_current, sample_step, Feedback, Travel},
     Arm, Report, SweepWait, HOME_STABILITY_TICKS,
 };
 use std::{
@@ -15,6 +15,7 @@ struct Search {
     start: u16,
     target: u16,
     step: u16,
+    shoulder: bool,
 }
 
 impl Search {
@@ -33,6 +34,15 @@ impl Search {
             start,
             target,
             step,
+            shoulder: joint == 1,
+        }
+    }
+
+    fn direction(self) -> Travel {
+        if self.target > self.start {
+            Travel::Increasing
+        } else {
+            Travel::Decreasing
         }
     }
 
@@ -46,17 +56,23 @@ impl Search {
             .clamp(actual.saturating_sub(100), actual.saturating_add(100))
     }
 
-    // Keep the original cadence for tracking servos and the last two
-    // steps. Mid-climb, a lagging shoulder benefits from refreshing the
-    // bounded goal sooner. Charge each advance to the PREVIOUS wait.
+    // Double the shoulder command rate in open travel. Slow back down
+    // near the stop or after a missed step. Charge each advance to the
+    // preceding wait, never to time spent on serial reads or retries.
     fn schedule(self, actual: u16, previous: u16, stalled: u8, last_ms: u16) -> (u16, u16) {
         let full = self.goal(actual, previous, stalled);
-        let tracking = self.step == 100
-            && stalled == 0
-            && full.abs_diff(self.target) > 100
-            && full.abs_diff(previous) < self.step;
-        let goal = next_step(previous, full, last_ms);
-        (goal, if tracking { 50 } else { 100 })
+        if !self.shoulder {
+            return (full, 100);
+        }
+        let goal = next_step(previous, full, 2 * last_ms);
+        let wait = if stalled != 0 || full.abs_diff(self.target) <= self.step {
+            100
+        } else if full.abs_diff(previous) < self.step {
+            25
+        } else {
+            50
+        };
+        (goal, wait)
     }
 
     fn finished(self, state: Feedback, goal: u16, after: u16) -> io::Result<bool> {
@@ -134,6 +150,7 @@ pub(super) fn search_limit(
     let mut writes = 0;
     let mut last_ms = 100;
     let mut refreshes = 0;
+    let mut lead_limited = 0;
     let mut peak_current = 0;
     let mut stalled = 0;
     let mut plateau = Plateau::default();
@@ -147,52 +164,43 @@ pub(super) fn search_limit(
             )));
         }
         let (goal, wait_ms) = search.schedule(actual, previous, stalled, last_ms);
+        // Distinguish a servo that cannot keep up from host scheduling
+        // delays without logging or allocating on the serial hot path.
+        if search.shoulder
+            && stalled == 0
+            && goal != next_step(previous, search.target, (2 * last_ms).min(search.step))
+        {
+            lead_limited += 1;
+        }
         if goal != previous {
             arm.step(i, goal, &mut || checkpoint(report))?;
             writes += 1;
             previous = goal;
         }
-        let mut sample = |ms| -> io::Result<_> {
+        let (pose, current, elapsed) = sample_step(i, actual, search.direction(), wait_ms, |ms| {
             sample_wait(report, ms)?;
             samples += 1;
             let current = moving_current(i, arm.currents()?)?;
             peak_current = peak_current.max(current);
-            let after = arm.raw()?[i];
+            let pose = arm.raw()?;
             arm.verify_step(i, goal)?;
-            Ok((after, current))
-        };
-        last_ms = wait_ms;
-        let (mut after, mut current) = sample(u64::from(wait_ms))?;
-        if wait_ms == 50 {
+            Ok((pose, current))
+        })?;
+        last_ms = elapsed;
+        let after = pose[i];
+        if wait_ms < 100 {
             refreshes += 1;
-            // Never count a shortened sample as a full missed step.
-            // Verify all feedback first, including a current trip mid-step.
-            let mut missed = 0;
-            let state = check_feedback(
-                actual,
-                after,
-                search.target,
-                current,
-                threshold,
-                &mut missed,
-            )?;
-            if state != Feedback::CurrentLimit && missed != 0 {
-                let halfway = after;
-                (after, current) = sample(50)?;
-                last_ms = 100;
-                check_feedback(halfway, after, search.target, current, threshold, &mut 0)?;
-            }
         }
         let context = |err: io::Error| {
             let Search { start, target, .. } = search;
             io::Error::other(format!(
-                "{err} (from {start}, now {after}, goal {goal}, target {target}, current {current}/{threshold}, {writes} commands, {samples} samples in {} ms)", started.elapsed().as_millis()
+                "{err} (from {start}, previous {actual}, now {after}, goal {goal}, target {target}, current {current}/{threshold}, {writes} commands, {samples} samples in {} ms)", started.elapsed().as_millis()
             ))
         };
         let state = check_feedback(
             actual,
             after,
-            search.target,
+            search.direction(),
             current,
             threshold,
             &mut stalled,
@@ -207,7 +215,7 @@ pub(super) fn search_limit(
                 arm.step(i, hold, &mut || checkpoint(report))?;
             }
             if i == 1 {
-                eprintln!("Shoulder lift search {} to {after} took {writes} commands, {samples} samples in {} ms, {refreshes} early reads, goal {goal}, current {current}/{threshold}, peak {peak_current}, {state:?}", search.start, started.elapsed().as_millis());
+                eprintln!("Shoulder lift search {} to {after} took {writes} commands, {samples} samples in {} ms, {refreshes} early reads, {lead_limited} updates limited by encoder lead, goal {goal}, current {current}/{threshold}, peak {peak_current}, {state:?}", search.start, started.elapsed().as_millis());
             }
             return Ok(after);
         }
@@ -249,18 +257,22 @@ mod tests {
     fn shoulder_refresh_is_rate_limited_and_shortens_a_lagged_climb() {
         for (from, bound) in [(3802, 53), (172, 3921)] {
             let search = Search::new(1, from, bound);
-            let simulate = |adaptive: bool| {
+            let simulate = |fast: bool| {
                 let mut actual = from;
                 let mut prev = from;
                 let mut last_ms = 100;
                 let mut elapsed = 0;
                 while prev != bound {
-                    let (goal, wait) = if adaptive {
+                    let (goal, wait) = if fast {
                         search.schedule(actual, prev, 0, last_ms)
                     } else {
-                        (search.goal(actual, prev, 0), 100)
+                        // RC51 refreshed a lagging shoulder after 50 ms.
+                        let full = search.goal(actual, prev, 0);
+                        let lag = full.abs_diff(bound) > 100 && full.abs_diff(prev) < 100;
+                        (next_step(prev, full, last_ms), if lag { 50 } else { 100 })
                     };
-                    assert!(prev.abs_diff(goal) <= last_ms && goal.abs_diff(actual) <= 100);
+                    let budget = if fast { 2 * last_ms } else { last_ms };
+                    assert!(prev.abs_diff(goal) <= budget.min(100) && goal.abs_diff(actual) <= 100);
                     assert!(goal.abs_diff(bound) < prev.abs_diff(bound));
                     if goal.abs_diff(bound) <= 100 {
                         assert_eq!(wait, 100);
@@ -281,7 +293,15 @@ mod tests {
             let after = simulate(true);
             eprintln!("Modeled shoulder climb to {bound}: {before} ms -> {after} ms");
             assert!(after < before);
-            assert_eq!(search.schedule(from, from, 0, 100).1, 100);
+            assert_eq!(search.schedule(from, from, 0, 100).1, 50);
+            let first = next_step(from, bound, 100);
+            let lagging = next_step(from, bound, 30);
+            assert_eq!(search.schedule(lagging, first, 0, 50).1, 25);
+            assert_eq!(search.schedule(first, first, 0, 25).0.abs_diff(first), 50);
+            assert_eq!(
+                Search::new(0, from, bound).schedule(from, from, 0, 100).1,
+                100
+            );
             assert_eq!(search.schedule(from, from, 1, 50), (from, 100));
         }
     }
@@ -302,6 +322,29 @@ mod tests {
         assert!(up.finished(Stationary, 3097, 3040).unwrap());
         assert!(up.finished(Stationary, 2200, 2200).is_err());
         assert!(up.finished(CurrentLimit, 2097, 950).is_err());
+    }
+
+    #[test]
+    fn rc51_forward_crossing_is_progress_but_reverse_and_jumps_still_fail() {
+        for (start, goal, before, after, reverse, jump) in [
+            (173, 3921, 3920, 3929, 3907, 4031),
+            (3802, 53, 54, 45, 67, 0),
+        ] {
+            let search = Search::new(1, start, goal);
+            let mut stalled = 2;
+            let state =
+                check_feedback(before, after, search.direction(), 1, 375, &mut stalled).unwrap();
+            assert_eq!((state, stalled), (Feedback::Moving, 0));
+            Plateau::default().observe(before, after, stalled).unwrap();
+            assert!(search.finished(state, goal, after).unwrap());
+            assert!(check_feedback(before, reverse, search.direction(), 1, 375, &mut 0).is_err());
+            let prior = if goal > start { jump - 111 } else { jump + 111 };
+            assert!(check_feedback(prior, jump, search.direction(), 1, 375, &mut 0).is_err());
+            assert_eq!(
+                check_feedback(before, after, search.direction(), 376, 375, &mut 0).unwrap(),
+                Feedback::CurrentLimit
+            );
+        }
     }
 
     #[test]

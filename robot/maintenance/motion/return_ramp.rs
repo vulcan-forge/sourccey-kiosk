@@ -2,7 +2,7 @@
 use super::FIXTURE_TOLERANCE;
 use super::{
     checkpoint,
-    feedback::{check_feedback, current_limit, moving_current, Feedback},
+    feedback::{check_feedback, current_limit, moving_current, sample_step, Feedback, Travel},
     Arm, Report, SweepWait, HOME_STABILITY_TICKS,
 };
 use std::{
@@ -23,6 +23,7 @@ struct ReturnRamp {
     recent: [u16; 3],
     request: u16,
     step: u16,
+    shoulder: bool,
 }
 
 impl ReturnRamp {
@@ -41,6 +42,7 @@ impl ReturnRamp {
             recent: [0; 3],
             request: from,
             step: super::joint_step(joint),
+            shoulder: joint == 1,
         }
     }
 
@@ -54,13 +56,23 @@ impl ReturnRamp {
         (start + t * (f64::from(self.target) - start)).round_ties_even() as u16
     }
 
-    // Called once per 100 ms sample after checking the goal and torque.
+    // Keep the initial hold, fault checks and final settling on the
+    // original clock even when advancing the shoulder twice as often.
+    fn wait_ms(&self) -> u16 {
+        if self.shoulder && self.interval != 0 && self.goal() != self.target && self.stalled == 0 {
+            50
+        } else {
+            100
+        }
+    }
+
+    // Called after checking the goal and torque.
     fn observe(&mut self, after: u16, current: u16, threshold: u16) -> io::Result<bool> {
         let goal = self.goal();
         let state = check_feedback(
             self.actual,
             after,
-            self.target,
+            Travel::ToFixture(self.target),
             current,
             threshold,
             &mut self.stalled,
@@ -145,11 +157,20 @@ pub(super) fn return_to_fixture(
             arm.step(i, goal, &mut || checkpoint(report))?;
             last_goal = Some(goal);
         }
-        sample_wait(report, 100)?;
-        samples += 1;
-        let pose = arm.raw()?;
-        let current = moving_current(i, arm.currents()?)?;
-        arm.verify_step(i, goal)?;
+        let (pose, current, _) = sample_step(
+            i,
+            ramp.actual,
+            Travel::ToFixture(ramp.target),
+            ramp.wait_ms(),
+            |ms| {
+                sample_wait(report, ms)?;
+                samples += 1;
+                let pose = arm.raw()?;
+                let current = moving_current(i, arm.currents()?)?;
+                arm.verify_step(i, goal)?;
+                Ok((pose, current))
+            },
+        )?;
         if ramp.observe(pose[i], current, threshold).map_err(|err| {
             io::Error::other(format!(
                 "{err} (from {}, now {}, goal {goal}, target {}, current {current}/{threshold}, {samples} samples in {} ms)",
@@ -299,10 +320,12 @@ mod tests {
             let new = || ReturnRamp::new(raw, home, 1);
             let mut ramp = new();
             assert_eq!(ramp.intervals, 30);
+            assert_eq!(ramp.wait_ms(), 100);
             assert!(!ramp.observe(raw, 2, 375).unwrap());
             assert_eq!(ramp.goal(), first);
             let mut last = raw;
             for _ in 1..30 {
+                assert_eq!(ramp.wait_ms(), 50);
                 let next = ramp.goal();
                 assert!(next.abs_diff(last) <= 100);
                 assert!(!ramp.observe(next, 2, 375).unwrap());
@@ -310,6 +333,7 @@ mod tests {
             }
             assert_eq!(ramp.goal(), home);
             for n in 1..=5 {
+                assert_eq!(ramp.wait_ms(), 100);
                 assert_eq!(ramp.observe(home, 2, 375).unwrap(), n == 5);
             }
 
@@ -329,6 +353,7 @@ mod tests {
             let mut ramp = ReturnRamp::new(from, to, 0);
             let mut last = from;
             for _ in 0..=ramp.intervals {
+                assert_eq!(ramp.wait_ms(), 100);
                 let goal = ramp.goal();
                 assert!(last.abs_diff(goal) <= 50);
                 assert!(goal.abs_diff(to) <= last.abs_diff(to));
