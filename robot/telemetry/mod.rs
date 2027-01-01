@@ -32,7 +32,10 @@ pub fn update_motors(
     }
     let entries = motors.as_object_mut().expect("publisher motor map");
     let age = age_ms as f64 / 1000.;
-    if entries.len() == 12 && state[..12].iter().all(Option::is_some) {
+    if entries.len() == 12
+        && state[..12].iter().all(Option::is_some)
+        && faults.iter().all(Option::is_none)
+    {
         for item in entries.values_mut() {
             let map = item.as_object_mut().expect("motor entry");
             if map.len() > 2 {
@@ -50,7 +53,9 @@ pub fn update_motors(
         .zip(faults)
     {
         let key = column.trim_end_matches(".pos");
-        let fault = fault.filter(|_| reading.is_none());
+        // Preserve raw diagnostics even when the resting shoulder is
+        // within the one-count measurement tolerance.
+        let fault = *fault;
         if reading.is_none() && fault.is_none() {
             entries.remove(key);
             continue;
@@ -361,6 +366,9 @@ mod tests {
         assert_eq!(map[key]["connected"], true);
         assert_eq!(map[key]["outside_travel"]["ticks"], 3809);
         assert_eq!(state[1], None);
+        faults[1].as_mut().unwrap().ticks = 3801;
+        update_motors(&mut map, &[Some(-100.); 16], &faults, 5);
+        assert_eq!(map[key]["outside_travel"]["ticks"], 3801);
         update_motors(&mut map, &[Some(1.); 16], &[None; 12], 6);
         assert!(map[key].get("outside_travel").is_none());
         update_motors(&mut map, &state, &faults, 7);

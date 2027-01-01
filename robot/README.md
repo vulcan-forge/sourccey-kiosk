@@ -137,8 +137,10 @@ startup, and can differ from the current resting pose. The passive
 observation omits an invalid joint while retaining valid peers. A failed
 six-servo bus read clears all six readings on that side.
 
-Even if feedback later returns, the host retains the startup interlock
-when a joint was outside its validated range at startup. Keep actions
+At the resting edge of the standard left shoulder or centered right shoulder,
+a one-count discrepancy is reported in raw diagnostics and normalized to the
+endpoint. Hold commands stay inside the verified range. Larger discrepancies,
+the opposite edge, and other joints retain the strict startup interlock. Keep actions
 disabled pending a supervised inspection of the resting pose and saved
 calibration. Never widen travel limits to make the dashboard appear healthy.
 
@@ -184,7 +186,11 @@ Remove these overrides and restart the idle service after testing.
 3. **Advanced** opens the powered calibration dialog. Verify the pose,
    support and clearance, then tap **Calibrate**. The host checks torque
    and stability, re-homes the arms, saves defaults, moves the lift and sweeps
-   each arm in turn. It commits verified measured limits and centers the
+   each arm in turn. Each search advances in 50-tick increments and checks
+   goal and torque readback at the endpoint. A low-current stop must reach
+   the final commanded goal within 45 ticks after at least 80% travel.
+   A return must reach home within eight ticks. A stalled return fails.
+   The host commits verified measured limits and centers the
    right shoulder encoder frame. A failed sweep can leave the verified home
    defaults in place. Do not use the robot until calibration is verified.
    If homing-pending.json remains in the calibration folder, keep motion off.

@@ -39,9 +39,20 @@ fn powered<T>(
     let result = run(arm, report);
     // Neither cancellation nor a failed sample may skip cleanup.
     let hold = arm.hold();
-    arm.release()?;
+    let release = arm.release();
+    if let Err(err) = release {
+        let cause = result
+            .as_ref()
+            .err()
+            .map(|e| format!("{e}. "))
+            .unwrap_or_default();
+        return Err(io::Error::other(format!(
+            "{cause}Torque release unconfirmed: {err}"
+        )));
+    }
+    let value = result?;
     hold?;
-    result
+    Ok(value)
 }
 
 fn next_step(from: u16, to: u16) -> u16 {
@@ -51,6 +62,28 @@ fn next_step(from: u16, to: u16) -> u16 {
         to.max(from.saturating_sub(50))
     }
 }
+// Like Python, advance the requested position rather than re-anchoring
+// every step at a lagging encoder. Never increase the load on a stalled
+// joint. Keep the goal within two steps of observed motion.
+fn sweep_goal(actual: u16, previous: u16, to: u16, stalled: u8) -> u16 {
+    if stalled > 0 {
+        return previous;
+    }
+    let base = if previous.abs_diff(to) < actual.abs_diff(to) {
+        previous
+    } else {
+        actual
+    };
+    next_step(base, to).clamp(actual.saturating_sub(100), actual.saturating_add(100))
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Feedback {
+    Moving,
+    CurrentLimit,
+    Stationary,
+}
+
 fn check_feedback(
     actual: u16,
     after: u16,
@@ -58,22 +91,53 @@ fn check_feedback(
     current: u16,
     threshold: u16,
     stalled: &mut u8,
-) -> io::Result<bool> {
+) -> io::Result<Feedback> {
     if after.abs_diff(actual) > 110 || after.abs_diff(to) > actual.abs_diff(to) + 12 {
         return Err(io::Error::other("Unexpected encoder travel"));
     }
     if current > threshold {
-        return Ok(true);
+        return Ok(Feedback::CurrentLimit);
     }
     *stalled = if after.abs_diff(actual) < 3 {
         *stalled + 1
     } else {
         0
     };
-    if *stalled >= 3 {
-        return Err(io::Error::other("No encoder progress"));
+    Ok(if *stalled >= 3 {
+        Feedback::Stationary
+    } else {
+        Feedback::Moving
+    })
+}
+
+// Only the search may record an actual position short of its target.
+// A stationary motor is not evidence of an endpoint until the final
+// goal is confirmed, within fixture tolerance and past the early-stop guard.
+fn finished(
+    state: Feedback,
+    search: bool,
+    start: u16,
+    goal: u16,
+    after: u16,
+    to: u16,
+) -> io::Result<bool> {
+    if !search && state == Feedback::CurrentLimit {
+        return Err(io::Error::other("Excess current on return"));
     }
-    Ok(false)
+    let near = after.abs_diff(to) <= 8;
+    let complete = match state {
+        Feedback::Moving => near,
+        Feedback::CurrentLimit => true,
+        Feedback::Stationary if near => true,
+        Feedback::Stationary if search && goal == to && after.abs_diff(to) <= 45 => true,
+        Feedback::Stationary => return Err(io::Error::other("No encoder progress")),
+    };
+    if complete && search && after.abs_diff(start) * 10 < to.abs_diff(start) * 8 {
+        return Err(io::Error::other(
+            "Unexpected early stop. Check fixture and obstructions.",
+        ));
+    }
+    Ok(complete)
 }
 fn traverse(
     arm: &mut Arm,
@@ -83,30 +147,45 @@ fn traverse(
     report: &mut Report<'_>,
 ) -> io::Result<u16> {
     let mut actual = arm.raw()?[i];
+    let start = actual;
+    let mut previous = actual;
     let started = Instant::now();
     let mut stalled = 0;
     let threshold = if i == 1 { 375 } else { 75 };
     while actual.abs_diff(to) > 8 {
         checkpoint(report)?;
         if started.elapsed() > Duration::from_secs(12) {
-            return Err(io::Error::other("Joint travel timed out"));
+            return Err(io::Error::other(format!(
+                "Joint travel timed out at {actual}, target {to}"
+            )));
         }
-        let goal = next_step(actual, to);
-        arm.step(i, goal)?;
+        let goal = sweep_goal(actual, previous, to, stalled);
+        if goal != previous {
+            arm.step(i, goal)?;
+            previous = goal;
+        }
         wait(report, 100)?;
         let after = arm.raw()?[i];
         let current = arm.current(i)?;
-        if check_feedback(actual, after, to, current, threshold, &mut stalled)? {
-            arm.hold()?;
-            if search {
-                return Ok(after);
+        let context = |err: io::Error| {
+            io::Error::other(format!("{err} (from {start}, now {after}, goal {goal}, target {to}, current {current}/{threshold})"))
+        };
+        let state =
+            check_feedback(actual, after, to, current, threshold, &mut stalled).map_err(context)?;
+        if state != Feedback::Moving || after.abs_diff(to) <= 8 {
+            arm.verify_step(i, goal).map_err(context)?;
+        }
+        if finished(state, search, start, goal, after, to).map_err(context)? {
+            if state != Feedback::Moving {
+                arm.hold()?;
             }
-            return Err(io::Error::other("Excess current on return"));
+            return Ok(after);
         }
         actual = after;
     }
     Ok(actual)
 }
+
 fn return_verified(origin: [u16; 6], feedback: [u16; 6]) -> io::Result<()> {
     if origin
         .into_iter()
@@ -116,6 +195,27 @@ fn return_verified(origin: [u16; 6], feedback: [u16; 6]) -> io::Result<()> {
         return Err(io::Error::other("Arm did not return to fixture"));
     }
     Ok(())
+}
+fn fixture_pose(
+    side: Side,
+    mut pose: [u16; 6],
+    limits: crate::calibration::homing::Envelope,
+) -> [u16; 6] {
+    let (lo, hi, _) = limits[1];
+    pose[1] = crate::calibration::shoulder_sample(side, lo, hi, pose[1]);
+    pose
+}
+
+fn initial_range(side: Side, i: usize, home: u16, lo: u16, hi: u16) -> (u16, u16) {
+    match (side, i) {
+        // Lift and jaw each search one direction only. Preserve the
+        // commissioned rest edge and the Python jaw allowance.
+        (Side::Left, 1) => (home, hi),
+        (Side::Right, 1) => (lo, home),
+        (Side::Left, 5) => (lo.max(home.saturating_sub(25)), home),
+        (Side::Right, 5) => (home, hi.min(home.saturating_add(25))),
+        _ => (home, home),
+    }
 }
 fn calibrate_arm(
     side: Side,
@@ -140,16 +240,21 @@ fn calibrate_arm(
             "Support arm in a stable fixture before calibration",
         ));
     }
+    let start = fixture_pose(side, start, envelope);
     let mut cal = ArmCalibration::from_fixture(side, start, envelope)?;
     if full {
         let original = cal.clone();
         powered(&mut arm, &original, report, |a, r| {
             for (index, m) in cal.motors.iter_mut().enumerate() {
                 let home = start[index];
-                let mut lo = home;
-                let mut hi = home;
+                let (mut lo, mut hi) = initial_range(side, index, home, m.range_min, m.range_max);
                 let positive_first = side == Side::Left;
                 for positive in [positive_first, !positive_first] {
+                    if (index == 1 && positive == positive_first)
+                        || (index == 5 && positive != positive_first)
+                    {
+                        continue;
+                    }
                     let end = if positive { m.range_max } else { m.range_min };
                     if home.abs_diff(end) < 40 {
                         continue;
@@ -157,7 +262,12 @@ fn calibrate_arm(
                     r(
                         json!({"stage":format!("{label} {} limit",JOINTS[index]),"detail":if positive{"Increasing"}else{"Decreasing"}}),
                     )?;
-                    let measured = traverse(a, index, end, true, r)?;
+                    let context = |phase: &str, err: io::Error| {
+                        io::Error::other(format!("{label} {} {phase}: {err}", JOINTS[index]))
+                    };
+                    let measured = traverse(a, index, end, true, r).map_err(|e| {
+                        context(if positive { "increasing" } else { "decreasing" }, e)
+                    })?;
                     if measured.abs_diff(home) * 10 < end.abs_diff(home) * 8 {
                         return Err(io::Error::other(
                             "Unexpected early stop. Check fixture and obstructions.",
@@ -168,8 +278,8 @@ fn calibrate_arm(
                     } else {
                         lo = measured.max(end)
                     }
-                    traverse(a, index, home, false, r)?;
-                    wait(r, 100)?;
+                    traverse(a, index, home, false, r).map_err(|e| context("return", e))?;
+                    wait(r, 500)?;
                     return_verified(start, a.raw()?)?;
                 }
                 if hi <= lo {
@@ -292,7 +402,7 @@ fn inspect_fixture(side: Side) -> io::Result<ArmCalibration> {
     };
     let (pose, limits) =
         read().map_err(|e| io::Error::other(format!("{side:?} arm read failed: {e}")))?;
-    ArmCalibration::from_fixture(side, pose, limits)
+    ArmCalibration::from_fixture(side, fixture_pose(side, pose, limits), limits)
 }
 
 // An out-of-range resting sample is useful feedback, not an instruction
@@ -763,16 +873,91 @@ mod tests {
     #[test]
     fn feedback_detects_stall_wrong_direction_and_current() {
         let mut stalled = 0;
-        for _ in 0..2 {
-            assert!(!check_feedback(120, 120, 300, 5, 75, &mut stalled).unwrap());
+        for expected in [Feedback::Moving, Feedback::Moving, Feedback::Stationary] {
+            assert_eq!(
+                check_feedback(120, 120, 300, 5, 75, &mut stalled).unwrap(),
+                expected
+            );
         }
-        assert!(check_feedback(120, 121, 300, 5, 75, &mut stalled).is_err());
-        assert!(!check_feedback(120, 165, 300, 10, 75, &mut stalled).unwrap());
+        assert_eq!(
+            check_feedback(120, 165, 300, 10, 75, &mut stalled).unwrap(),
+            Feedback::Moving
+        );
         assert_eq!(stalled, 0);
         assert!(check_feedback(165, 130, 300, 0, 75, &mut stalled).is_err());
         assert!(check_feedback(165, 285, 300, 0, 75, &mut stalled).is_err());
-        assert!(check_feedback(165, 170, 300, 76, 75, &mut stalled).unwrap());
+        assert_eq!(
+            check_feedback(165, 170, 300, 76, 75, &mut stalled).unwrap(),
+            Feedback::CurrentLimit
+        );
     }
+
+    #[test]
+    fn pan_requires_final_goal_and_real_travel_and_returns_strictly() {
+        use Feedback::*;
+        assert!(finished(Stationary, true, 2047, 3103, 3085, 3103).unwrap());
+        assert!(finished(Stationary, true, 2047, 988, 1001, 988).unwrap());
+        assert!(finished(Stationary, true, 2047, 3085, 3085, 3103).is_err());
+        assert!(finished(Stationary, true, 2047, 3103, 3057, 3103).is_err());
+        assert!(finished(Stationary, true, 2047, 2200, 2200, 3103).is_err());
+        assert!(finished(Stationary, false, 3085, 2047, 2065, 2047).is_err());
+        assert!(finished(CurrentLimit, false, 3085, 2047, 2048, 2047).is_err());
+        assert!(finished(CurrentLimit, true, 2047, 2200, 2180, 3103).is_err());
+        assert!(finished(CurrentLimit, true, 2047, 3047, 3000, 3103).unwrap());
+        assert_eq!(sweep_goal(2080, 2097, 3103, 0), 2147);
+        assert_eq!(sweep_goal(2080, 2097, 3103, 1), 2097);
+        assert_eq!(sweep_goal(2080, 2170, 3103, 0), 2180);
+        assert_eq!(sweep_goal(2047, 2000, 988, 0), 1950);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn simulated_pan_sweep_checks_readback_and_releases_after_errors() {
+        for (stop, missing, torque, expected) in [
+            (2129, false, true, ""),
+            (2047, false, true, "No encoder progress"),
+            (2129, true, true, "Unconfirmed step"),
+            (2129, false, false, "Unconfirmed step"),
+        ] {
+            let (mut arm, peer) = crate::drivers::motors::simulated_pan(stop, missing, torque);
+            let result = traverse(&mut arm, 0, 2147, true, &mut |_| Ok(()));
+            arm.release().unwrap();
+            drop(arm);
+            let commands = peer.join().unwrap();
+            if expected.is_empty() {
+                assert_eq!(result.unwrap(), 2129);
+                assert_eq!(commands, [2097, 2147, 2129]);
+            } else {
+                assert!(result.unwrap_err().to_string().contains(expected));
+                if stop == 2047 {
+                    assert_eq!(commands, [2097]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shoulder_and_jaw_retain_their_rest_edge() {
+        let mut raw = [2047; 6];
+        raw[1] = 172;
+        let mut limits = [(1, 4094, 0); 6];
+        limits[1] = (173, 3921, 535);
+        let pose = fixture_pose(Side::Right, raw, limits);
+        assert_eq!(pose[1], 173);
+        assert!(ArmCalibration::from_fixture(Side::Right, pose, limits).is_ok());
+        raw[1] = 171;
+        assert!(ArmCalibration::from_fixture(
+            Side::Right,
+            fixture_pose(Side::Right, raw, limits),
+            limits
+        )
+        .is_err());
+        assert_eq!(initial_range(Side::Right, 1, 173, 173, 3921), (173, 173));
+        assert_eq!(initial_range(Side::Left, 5, 2047, 2017, 3572), (2022, 2047));
+        assert_eq!(initial_range(Side::Right, 5, 2047, 533, 2077), (2047, 2072));
+        assert_eq!(initial_range(Side::Right, 5, 2047, 533, 2050), (2047, 2050));
+    }
+
     #[test]
     fn limits_require_continuous_stability() {
         let mut filter = Stable::default();

@@ -34,7 +34,26 @@ impl Side {
     }
 }
 
-/// A valid bus reply outside calibrated travel. Diagnostic only, never a pose.
+/// The shoulder hangs at its home-side limit. Allow a single encoder count
+/// of resting error there only. Never wrap at the encoder seam or change
+/// commanded travel. The original sample remains available in travel_faults.
+pub(crate) fn shoulder_sample(side: Side, lo: u16, hi: u16, raw: u16) -> u16 {
+    match side {
+        Side::Left if hi == 3800 && raw == hi + 1 => hi,
+        // The native right shoulder frame is centered (the exact offset
+        // can move the midpoint by one tick). Legacy frames remain strict.
+        Side::Right
+            if (u32::from(lo) + u32::from(hi)).abs_diff(4095) <= 3
+                && raw > 0
+                && raw == lo.saturating_sub(1) =>
+        {
+            lo
+        }
+        _ => raw,
+    }
+}
+
+/// Raw position outside the stored interval, including resting error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct TravelFault {
     pub ticks: u16,
@@ -101,8 +120,18 @@ impl ArmCalibration {
         })
     }
 
-    /// Read-only telemetry may describe a partial pose. Never clamp a sample
-    /// into the calibrated range or use these optional values to arm a bus.
+    /// Apply the same measurement policy to observation and verified hold
+    /// targets. A measurement must never be sent directly as a goal.
+    pub(crate) fn hold_targets(&self, mut raw: [u16; 6]) -> io::Result<[u16; 6]> {
+        let m = self.motors[1];
+        raw[1] = shoulder_sample(self.side, m.range_min, m.range_max, raw[1]);
+        for (i, &value) in raw.iter().enumerate() {
+            self.position(i, value)?;
+        }
+        Ok(raw)
+    }
+
+    /// Passive telemetry may describe a partial pose.
     pub(crate) fn observation(&self, raw: [u16; 6]) -> [Option<f32>; 6] {
         std::array::from_fn(|i| self.position(i, raw[i]).ok().map(|v| v as f32))
     }
@@ -123,6 +152,11 @@ impl ArmCalibration {
 
     pub fn position(&self, index: usize, raw: u16) -> io::Result<f64> {
         let m = self.motors.get(index).ok_or_else(invalid)?;
+        let raw = if index == 1 {
+            shoulder_sample(self.side, m.range_min, m.range_max, raw)
+        } else {
+            raw
+        };
         if !(m.range_min..=m.range_max).contains(&raw) {
             return Err(invalid());
         }
@@ -265,6 +299,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn one_tick_only_at_shoulder_rest_and_never_in_goals() {
+        for (side, lo, hi, rest, near, far, wrong) in [
+            (Side::Right, 173, 3921, 173, 172, 171, 3922),
+            (Side::Left, 53, 3800, 3800, 3801, 3802, 52),
+        ] {
+            let mut cal = ArmCalibration::parse(&fixture(side), side).unwrap();
+            cal.motors[1].range_min = lo;
+            cal.motors[1].range_max = hi;
+            let mut pose = [1500; 6];
+            pose[1] = near;
+            assert_eq!(cal.observation(pose)[1], Some(-100.));
+            assert_eq!(cal.travel_faults(pose)[1].unwrap().ticks, near);
+            assert_eq!(cal.hold_targets(pose).unwrap()[1], rest);
+            assert_eq!(cal.ticks(1, -100.).unwrap(), rest);
+            for bad in [far, wrong, 0, 4095, u16::MAX] {
+                pose[1] = bad;
+                assert!(cal.hold_targets(pose).is_err());
+            }
+            pose[1] = rest;
+            pose[0] = 99;
+            assert!(cal.hold_targets(pose).is_err());
+        }
+    }
     #[test]
     fn adc_calibration() {
         let cal = LiftCalibration::parse(

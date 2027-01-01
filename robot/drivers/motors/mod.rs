@@ -119,6 +119,16 @@ impl Arm {
         targets[index] = Some(goal);
         self.goals(targets)
     }
+    pub(crate) fn verify_step(&mut self, index: usize, goal: u16) -> io::Result<()> {
+        let saved = u16::from_le_bytes(self.read_all::<2>(42)?[index]);
+        let torque = self.read_all::<1>(40)?;
+        if saved != goal || torque != [[1]; 6] {
+            return Err(io::Error::other(format!(
+                "Unconfirmed step: goal {goal}, read {saved}, torque {torque:?}"
+            )));
+        }
+        Ok(())
+    }
     pub(crate) fn envelope(&mut self) -> io::Result<[(u16, u16, i16); 6]> {
         self.probe()?;
         let regs = self.read_all::<24>(9)?;
@@ -175,15 +185,23 @@ impl Arm {
         Ok(())
     }
     pub fn release(&mut self) -> io::Result<()> {
-        self.enabled = None;
-        self.probe()?;
+        // An active arm was already identified by enable(). A failed extra
+        // probe must not prevent torque-off during error cleanup.
+        if self.enabled.take().is_none() {
+            self.probe()?;
+        }
         self.set_torque(false)
     }
     pub fn hold(&mut self) -> io::Result<()> {
         if self.enabled.is_none() {
             return Err(invalid("arm disabled"));
         }
-        let now = self.raw()?;
+        let raw = self.raw()?;
+        let now = self
+            .enabled
+            .as_ref()
+            .ok_or_else(|| invalid("arm disabled"))?
+            .hold_targets(raw)?;
         self.goals(now.map(Some))
     }
     /// Only after local authorization. Refuse stale calibration, wrong mode,
@@ -215,10 +233,7 @@ impl Arm {
                 return Err(invalid("servo EEPROM conflicts with commissioning profile"));
             }
         }
-        let now = self.raw()?;
-        for (i, v) in now.iter().enumerate() {
-            c.position(i, *v)?;
-        }
+        let now = c.hold_targets(self.raw()?)?;
         self.goals(now.map(Some))?;
         if self.read_all::<2>(42)?.map(u16::from_le_bytes) != now {
             return Err(invalid("hold goals not confirmed"));
@@ -248,12 +263,86 @@ impl Arm {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use tests::simulated_pan;
+
 #[cfg(test)]
 mod tests {
     use super::feetech::{packet, validate_reply};
     use super::*;
     #[cfg(target_os = "linux")]
     use std::io::{Read, Write};
+    #[cfg(target_os = "linux")]
+    pub(crate) fn simulated_pan(
+        stop: u16,
+        missing_goal: bool,
+        torque: bool,
+    ) -> (Arm, std::thread::JoinHandle<Vec<u16>>) {
+        let (mut source, port) = pair();
+        let mut pose = [2047; 6];
+        pose[1] = 3800;
+        let cal = ArmCalibration::from_fixture(Side::Left, pose, [(1, 4094, 0); 6]).unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut goals = pose;
+            let mut commands = vec![];
+            let mut released = false;
+            let mut hdr = [0; 4];
+            while source.read_exact(&mut hdr).is_ok() {
+                let mut body = vec![0; hdr[3] as usize];
+                source.read_exact(&mut body).unwrap();
+                let reg = body[1];
+                let n = body[2] as usize;
+                let args = &body[3..body.len() - 1];
+                if body[0] == 0x83 {
+                    for entry in args.chunks_exact(n + 1) {
+                        let i = entry[0] as usize - 1;
+                        if reg == 40 {
+                            assert_eq!(entry[1], 0);
+                            released = true;
+                        } else {
+                            assert_eq!(reg, 42);
+                            let goal = u16::from_le_bytes([entry[1], entry[2]]);
+                            if i == 0 {
+                                commands.push(goal);
+                            }
+                            goals[i] = goal;
+                            pose[i] = if i == 0 { goal.min(stop) } else { goal };
+                        }
+                    }
+                    continue;
+                }
+                assert_eq!(body[0], 0x82);
+                let mut out = vec![];
+                for &id in args {
+                    let i = id as usize - 1;
+                    let value = match reg {
+                        40 => u16::from(!released && torque),
+                        42 if missing_goal && i == 0 => 2047,
+                        42 => goals[i],
+                        56 => pose[i],
+                        69 => 5,
+                        _ => panic!("unexpected read {reg}"),
+                    };
+                    let mut buf = [0; 32];
+                    let size = packet(id, 0, &value.to_le_bytes()[..n], &mut buf);
+                    out.extend_from_slice(&buf[..size]);
+                }
+                source.write_all(&out).unwrap();
+            }
+            assert!(released);
+            commands
+        });
+        (
+            Arm {
+                side: Side::Left,
+                port,
+                enabled: Some(cal),
+                homing_reads: false,
+            },
+            peer,
+        )
+    }
+
     #[cfg(target_os = "linux")]
     fn pair() -> (File, File) {
         use std::os::fd::FromRawFd;
