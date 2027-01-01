@@ -138,8 +138,11 @@ observation omits an invalid joint while retaining valid peers. A failed
 six-servo bus read clears all six readings on that side.
 
 At the resting edge of the standard left shoulder or centered right shoulder,
-a one-count discrepancy is reported in raw diagnostics and normalized to the
-endpoint. Hold commands stay inside the verified range. Larger discrepancies,
+the host tolerates up to eight ticks of settling, matching the home-pose
+stability check. Raw diagnostic counts remain visible. In-range readings
+keep their measured hold positions. Outside readings within that tolerance
+map to the verified endpoint. Fixture checks use the same resting edge
+before and after the lift sweep, and still assess stability from raw ticks. Larger discrepancies,
 the opposite edge, and other joints retain the strict startup interlock. Keep actions
 disabled pending a supervised inspection of the resting pose and saved
 calibration. Never widen travel limits to make the dashboard appear healthy.

@@ -55,7 +55,7 @@ fn verify(pose: Pose, reference: Pose, expected: &Profile) -> io::Result<()> {
         if pose[i]
             .iter()
             .zip(reference[i])
-            .any(|(a, b)| a.abs_diff(b) > 8)
+            .any(|(a, b)| a.abs_diff(b) > crate::calibration::HOME_STABILITY_TICKS)
             || expected.arms[i]
                 .observation(pose[i])
                 .iter()
@@ -104,7 +104,7 @@ fn commit<P: Port>(
                     .pose()?
                     .iter()
                     .zip(pose[i])
-                    .any(|(a, b)| a.abs_diff(b) > 8)
+                    .any(|(a, b)| a.abs_diff(b) > crate::calibration::HOME_STABILITY_TICKS)
             {
                 return Err(io::Error::other("Arm changed before homing"));
             }
@@ -178,7 +178,7 @@ fn prepare(root: &Path, report: &mut Report<'_>) -> io::Result<([Arm; 2], Frames
             .iter()
             .flatten()
             .zip(first.iter().flatten())
-            .any(|(a, b)| a.abs_diff(*b) > 8)
+            .any(|(a, b)| a.abs_diff(*b) > crate::calibration::HOME_STABILITY_TICKS)
         {
             return Err(io::Error::other(
                 "Hold the illustrated pose steady and try again.",

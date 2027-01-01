@@ -1,6 +1,9 @@
 use super::{checkpoint, wait, Report};
 use crate::{
-    calibration::{profile::Profile, ArmCalibration, LiftCalibration, Side, JOINTS},
+    calibration::{
+        profile::Profile, shoulder_rest, ArmCalibration, LiftCalibration, Side,
+        HOME_STABILITY_TICKS, JOINTS,
+    },
     drivers::motors::{Arm, Base, LiftSensor},
 };
 use serde_json::json;
@@ -196,14 +199,22 @@ fn return_verified(origin: [u16; 6], feedback: [u16; 6]) -> io::Result<()> {
     }
     Ok(())
 }
-fn fixture_pose(
+// Reuse the verified resting edge for the fixture calculation. A few
+// counts of settling *inside* the range must not shrink the unswept end
+// and invalidate the next sample. Use raw readings for stability, and
+// compute hold/return positions independently from the measured pose.
+fn arm_fixture(
     side: Side,
     mut pose: [u16; 6],
     limits: crate::calibration::homing::Envelope,
-) -> [u16; 6] {
+) -> io::Result<ArmCalibration> {
     let (lo, hi, _) = limits[1];
-    pose[1] = crate::calibration::shoulder_sample(side, lo, hi, pose[1]);
-    pose
+    if let Some(rest) = shoulder_rest(side, lo, hi) {
+        if (1..4095).contains(&pose[1]) && pose[1].abs_diff(rest) <= HOME_STABILITY_TICKS {
+            pose[1] = rest;
+        }
+    }
+    ArmCalibration::from_fixture(side, pose, limits)
 }
 
 fn initial_range(side: Side, i: usize, home: u16, lo: u16, hi: u16) -> (u16, u16) {
@@ -234,14 +245,14 @@ fn calibrate_arm(
     if start
         .into_iter()
         .zip(arm.raw()?)
-        .any(|(a, b)| a.abs_diff(b) > 8)
+        .any(|(a, b)| a.abs_diff(b) > HOME_STABILITY_TICKS)
     {
         return Err(io::Error::other(
             "Support arm in a stable fixture before calibration",
         ));
     }
-    let start = fixture_pose(side, start, envelope);
-    let mut cal = ArmCalibration::from_fixture(side, start, envelope)?;
+    let mut cal = arm_fixture(side, start, envelope)?;
+    let start = cal.hold_targets(start)?;
     if full {
         let original = cal.clone();
         powered(&mut arm, &original, report, |a, r| {
@@ -402,7 +413,7 @@ fn inspect_fixture(side: Side) -> io::Result<ArmCalibration> {
     };
     let (pose, limits) =
         read().map_err(|e| io::Error::other(format!("{side:?} arm read failed: {e}")))?;
-    ArmCalibration::from_fixture(side, fixture_pose(side, pose, limits), limits)
+    arm_fixture(side, pose, limits)
 }
 
 // An out-of-range resting sample is useful feedback, not an instruction
@@ -422,8 +433,7 @@ impl Capture {
         limits: Limits,
         elapsed: Duration,
     ) -> Result<Option<[ArmCalibration; 2]>, String> {
-        let [left, right] =
-            std::array::from_fn(|i| ArmCalibration::from_fixture(SIDES[i], pose[i], limits[i]));
+        let [left, right] = std::array::from_fn(|i| arm_fixture(SIDES[i], pose[i], limits[i]));
         let arms = match (left, right) {
             (Ok(l), Ok(r)) => [l, r],
             (l, r) => {
@@ -447,7 +457,7 @@ impl Capture {
                 .iter()
                 .flatten()
                 .zip(pose.iter().flatten())
-                .all(|(a, b)| a.abs_diff(*b) <= 8);
+                .all(|(a, b)| a.abs_diff(*b) <= HOME_STABILITY_TICKS);
             if stable {
                 return elapsed.saturating_sub(since) >= Duration::from_secs(1);
             }
@@ -789,7 +799,7 @@ mod tests {
         limits[1][1] = (173, 3921, 541);
         let mut pose = [[2047; 6]; 2];
         pose[0][1] = 3813;
-        pose[1][1] = 171;
+        pose[1][1] = 164;
         let mut capture = Capture::default();
         let why = capture.sample(pose, limits, Duration::ZERO).unwrap_err();
         assert!(why.contains("Left shoulder lift") && why.contains("Right shoulder lift"));
@@ -799,7 +809,7 @@ mod tests {
             capture.sample(pose, limits, Duration::from_secs(1)),
             Ok(None)
         );
-        pose[0][1] = 3801;
+        pose[0][1] = 3809;
         assert!(capture
             .sample(pose, limits, Duration::from_secs(2))
             .is_err());
@@ -937,21 +947,64 @@ mod tests {
     }
 
     #[test]
+    fn post_lift_settling_reuses_home_without_moving_limits() {
+        let mut pose = [[2047; 6]; 2];
+        pose[0][1] = 3802;
+        pose[1][1] = 172;
+        let mut limits = [[(1, 4094, 0); 6]; 2];
+        limits[0][1] = (53, 3800, -442);
+        limits[1][1] = (173, 3921, 535);
+        check_fixtures(&mut |_| Ok(()), |side| {
+            let i = usize::from(side == Side::Right);
+            arm_fixture(side, pose[i], limits[i])
+        })
+        .unwrap();
+        let mut capture = Capture::default();
+        assert_eq!(capture.sample(pose, limits, Duration::ZERO), Ok(None));
+        let arms = capture
+            .sample(pose, limits, Duration::from_secs(1))
+            .unwrap()
+            .unwrap();
+        for (i, arm) in arms.iter().enumerate() {
+            let home = if i == 0 { 3800 } else { 173 };
+            assert_eq!(arm.envelope()[1], limits[i][1]);
+            assert_eq!(arm.hold_targets(pose[i]).unwrap()[1], home);
+            assert_eq!(arm.travel_faults(pose[i])[1].unwrap().ticks, pose[i][1]);
+            for delta in 1..=8 {
+                let mut inside = pose[i];
+                inside[1] = if i == 0 { home - delta } else { home + delta };
+                let cal = arm_fixture(SIDES[i], inside, limits[i]).unwrap();
+                assert_eq!(cal.envelope()[1], limits[i][1]);
+                assert_eq!(cal.hold_targets(inside).unwrap(), inside);
+                assert_eq!(cal.hold_targets(pose[i]).unwrap()[1], home);
+            }
+        }
+        // Opposite samples are near the same endpoint, but raw motion
+        // exceeds stability tolerance. Do not accept a normalized pose.
+        let mut capture = Capture::default();
+        pose[0][1] = 3792;
+        assert_eq!(capture.sample(pose, limits, Duration::ZERO), Ok(None));
+        pose[0][1] = 3808;
+        assert_eq!(
+            capture.sample(pose, limits, Duration::from_secs(1)),
+            Ok(None)
+        );
+        pose[0][1] = 3809;
+        assert!(capture
+            .sample(pose, limits, Duration::from_secs(2))
+            .is_err());
+    }
+
+    #[test]
     fn shoulder_and_jaw_retain_their_rest_edge() {
         let mut raw = [2047; 6];
         raw[1] = 172;
         let mut limits = [(1, 4094, 0); 6];
         limits[1] = (173, 3921, 535);
-        let pose = fixture_pose(Side::Right, raw, limits);
-        assert_eq!(pose[1], 173);
-        assert!(ArmCalibration::from_fixture(Side::Right, pose, limits).is_ok());
-        raw[1] = 171;
-        assert!(ArmCalibration::from_fixture(
-            Side::Right,
-            fixture_pose(Side::Right, raw, limits),
-            limits
-        )
-        .is_err());
+        let cal = arm_fixture(Side::Right, raw, limits).unwrap();
+        assert_eq!(cal.hold_targets(raw).unwrap()[1], 173);
+        raw[1] = 164;
+        assert!(arm_fixture(Side::Right, raw, limits).is_err());
         assert_eq!(initial_range(Side::Right, 1, 173, 173, 3921), (173, 173));
         assert_eq!(initial_range(Side::Left, 5, 2047, 2017, 3572), (2022, 2047));
         assert_eq!(initial_range(Side::Right, 5, 2047, 533, 2077), (2047, 2072));

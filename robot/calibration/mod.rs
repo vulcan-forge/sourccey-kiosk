@@ -34,23 +34,33 @@ impl Side {
     }
 }
 
-/// The shoulder hangs at its home-side limit. Allow a single encoder count
-/// of resting error there only. Never wrap at the encoder seam or change
-/// commanded travel. The original sample remains available in travel_faults.
-pub(crate) fn shoulder_sample(side: Side, lo: u16, hi: u16, raw: u16) -> u16 {
-    match side {
-        Side::Left if hi == 3800 && raw == hi + 1 => hi,
-        // The native right shoulder frame is centered (the exact offset
-        // can move the midpoint by one tick). Legacy frames remain strict.
-        Side::Right
-            if (u32::from(lo) + u32::from(hi)).abs_diff(4095) <= 3
-                && raw > 0
-                && raw == lo.saturating_sub(1) =>
-        {
-            lo
-        }
-        _ => raw,
+/// Maximum change during the existing home-pose stability check.
+pub(crate) const HOME_STABILITY_TICKS: u16 = 8;
+
+/// Only the shoulder's commissioned, hanging end is also a fixture stop.
+/// Other joints, legacy frames, opposite ends and encoder seams stay strict.
+pub(crate) fn shoulder_rest(side: Side, lo: u16, hi: u16) -> Option<u16> {
+    // Reject ambiguous ranges where the two endpoint bands overlap.
+    if hi.saturating_sub(lo) <= 2 * HOME_STABILITY_TICKS {
+        return None;
     }
+    match side {
+        Side::Left if hi == 3800 => Some(hi),
+        // Centering can shift the midpoint by a tick to encode the offset.
+        Side::Right if (u32::from(lo) + u32::from(hi)).abs_diff(4095) <= 3 => Some(lo),
+        _ => None,
+    }
+}
+
+pub(crate) fn shoulder_sample(side: Side, lo: u16, hi: u16, raw: u16) -> u16 {
+    if !(lo..=hi).contains(&raw) && (1..4095).contains(&raw) {
+        if let Some(rest) = shoulder_rest(side, lo, hi) {
+            if raw.abs_diff(rest) <= HOME_STABILITY_TICKS {
+                return rest;
+            }
+        }
+    }
+    raw
 }
 
 /// Raw position outside the stored interval, including resting error.
@@ -300,10 +310,17 @@ mod tests {
     }
 
     #[test]
-    fn one_tick_only_at_shoulder_rest_and_never_in_goals() {
+    fn overlapping_rest_bands_do_not_mask_the_opposite_stop() {
+        assert_eq!(shoulder_sample(Side::Left, 3799, 3800, 3798), 3798);
+        assert_eq!(shoulder_sample(Side::Right, 2047, 2048, 2049), 2049);
+        assert_eq!(shoulder_sample(Side::Left, 3799, 3800, 3801), 3801);
+        assert_eq!(shoulder_sample(Side::Right, 2047, 2048, 2046), 2046);
+    }
+    #[test]
+    fn bounded_shoulder_rest_error_never_expands_goals() {
         for (side, lo, hi, rest, near, far, wrong) in [
-            (Side::Right, 173, 3921, 173, 172, 171, 3922),
-            (Side::Left, 53, 3800, 3800, 3801, 3802, 52),
+            (Side::Right, 173, 3921, 173, 165, 164, 3922),
+            (Side::Left, 53, 3800, 3800, 3808, 3809, 52),
         ] {
             let mut cal = ArmCalibration::parse(&fixture(side), side).unwrap();
             cal.motors[1].range_min = lo;

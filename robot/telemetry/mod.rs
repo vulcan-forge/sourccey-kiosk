@@ -54,7 +54,7 @@ pub fn update_motors(
     {
         let key = column.trim_end_matches(".pos");
         // Preserve raw diagnostics even when the resting shoulder is
-        // within the one-count measurement tolerance.
+        // within the home-pose measurement tolerance.
         let fault = *fault;
         if reading.is_none() && fault.is_none() {
             entries.remove(key);
