@@ -7,6 +7,17 @@ use std::io;
 pub(crate) type Envelope = [(u16, u16, i16); 6];
 
 pub(crate) const PENDING: &str = "homing-pending.json";
+/// On a released unhomed servo 4095 and 0 are adjacent. Never use this
+/// circular distance to select a powered trajectory or validate a goal.
+pub(crate) fn raw_stable(a: u16, b: u16) -> bool {
+    const TURN: u16 = 4096;
+    if a >= TURN || b >= TURN {
+        return false;
+    }
+    let distance = a.abs_diff(b);
+    distance.min(TURN - distance) <= super::HOME_STABILITY_TICKS
+}
+
 fn signed(residue: i32) -> Option<i16> {
     match residue.rem_euclid(4096) {
         2048 => None,
@@ -84,6 +95,33 @@ pub(crate) fn translated(pose: [u16; 6], from: Envelope, to: Envelope) -> [u16; 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn raw_stability_wraps_only_valid_single_turn_samples() {
+        for (a, b) in [(0, 4095), (4092, 4), (100, 108)] {
+            assert!(raw_stable(a, b) && raw_stable(b, a));
+        }
+        for (a, b) in [(4092, 5), (0, 4096), (4096, 4096), (0, u16::MAX), (0, 2048)] {
+            assert!(!raw_stable(a, b) && !raw_stable(b, a));
+        }
+    }
+
+    #[test]
+    fn pan_can_home_anywhere_despite_previous_travel() {
+        let mut frame = [(1, 4094, 0); 6];
+        frame[0] = (1048, 3093, -1902);
+        let mut pose = [2047; 6];
+        pose[1] = 3800;
+        for tick in 0..4096 {
+            pose[0] = tick;
+            let cal = ArmCalibration::homed(Side::Left, pose, frame).unwrap();
+            let predicted = translated(pose, frame, cal.envelope());
+            // Signed offset -2048 cannot be encoded and maps to +2047.
+            assert!(predicted[0].abs_diff(2047) <= 1);
+            assert!(cal.position(0, predicted[0]).is_ok());
+        }
+        pose[0] = 4096;
+        assert!(ArmCalibration::homed(Side::Left, pose, frame).is_err());
+    }
     #[test]
     fn original_python_vectors() {
         // Rolling checksums of the original Python _get_half_turn_homings,

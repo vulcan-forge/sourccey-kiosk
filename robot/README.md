@@ -123,6 +123,12 @@ no Python dependency.
 - `calibration/` validates saved arm and lift data. `maintenance/` handles
   standard fixture calibration, supervised end-stop searches, torque release,
   factory QA and live previews. All use the host's local control socket.
+  Start with `maintenance/motion.rs` for sequencing. Its `motion/` modules
+  separate endpoint search (`sweep.rs`), powered feedback (`feedback.rs`)
+  and return to a known pose (`return_ramp.rs`). The two-arm regression in
+  `motion/tests.rs` uses the simulated serial peers in `drivers/motors/tests.rs`.
+  Coordinate conversion lives in `calibration/homing.rs`. The verified
+  two-arm EEPROM and profile transaction lives in `maintenance/homing.rs`.
 - `safety/` validates ranges and tracks independent monotonic leases for each
   arm, base and lift. Touchscreen drive is exclusive. Commands require fresh
   deadlines and expire within 500 ms. Explicit stop disarms actions. Arm
@@ -227,6 +233,9 @@ Remove these overrides and restart the idle service after testing.
    An incorrect but stable pose can misalign the entire travel range.
    The host checks stability for one second and derives the original physical
    encoder coordinate from the old offset without first clearing limits.
+   Homing accepts all 4096 raw positions, including readings outside the
+   previous profile. With torque off, a change from 4095 to 0 is one tick.
+   Powered trajectories stay within the programmed interval and never wrap.
    It verifies the saved profile and reads back the settings before completion.
    The existing lift calibration is retained. No powered movement is requested.
    All arm maintenance uses individually addressed reads, including the
@@ -244,9 +253,22 @@ Remove these overrides and restart the idle service after testing.
 3. **Advanced** opens the powered calibration dialog. Verify the pose,
    support and clearance, then tap **Calibrate**. The host checks torque
    and stability, re-homes the arms, saves defaults, moves the lift and sweeps
-   each arm in turn. Each search advances in 50-tick increments and checks
-   goal and torque readback at every sample. A low-current stop must reach
-   the final commanded goal within 45 ticks after at least 80% travel.
+   each arm in turn. Keep the full path clear and support each arm through
+   its travel. Contact with an obstacle can resemble a mechanical limit.
+   The shoulder stays partway raised during elbow, wrist and jaw searches,
+   then returns to the supported start before torque release.
+
+   Each direction uses the Python step budget at 100 ms intervals. Pan and
+   elbow use 40 steps of 50 ticks, wrists 25 of 50, jaw 33 of 50, and shoulder
+   lift 38 of 100. Commands stop at the programmed bound if reached first.
+   A current reading above 75 (375 for shoulder lift) ends the active search.
+   The measured position sets the endpoint, clipped to the programmed range.
+   A stable stop on the last available step also counts. For example, a pan
+   reading of 1048 can be valid when the last command was 988. No distance to
+   the requested goal or percentage of nominal travel is required. A quiet
+   stall before the last step, reverse drift, missing torque or an unconfirmed
+   goal aborts the sweep. Review new limits before operating the robot.
+
    Returns follow the Python linear ramp over 30 intervals at 100 ms
    each, using more intervals on long moves to keep each step at most
    50 ticks. If feedback lags, the ramp waits before advancing more than
@@ -265,10 +287,9 @@ Remove these overrides and restart the idle service after testing.
    both arms' hardware settings with the journal before restoring a matched
    profile. Removing the journal alone cannot repair a partial write.
    The host intentionally keeps the installed travel and protection limits,
-   uses sequential arms, returns the shoulder to the fixture between sweeps
-   and preserves the Studio protocol 3 mirrored jaw mapping. It does not
-   copy the Python connection-time PID writes, unlock EEPROM for routine
-   torque changes, or treat a servo fault as a successful endpoint.
+   uses sequential arms and preserves the Studio protocol 3 mirrored jaw
+   mapping. Connection-time PID writes and automatic EEPROM unlocks for
+   routine torque changes stay disabled. Servo faults stop calibration.
 
 4. Full QA checks the IMU, repeats standard, advanced and standard calibration,
    retains the measured ranges, jogs twelve joints and tests lift feedback.

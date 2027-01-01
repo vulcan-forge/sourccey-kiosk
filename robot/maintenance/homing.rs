@@ -2,7 +2,7 @@
 use super::{checkpoint, wait, Report};
 use crate::{
     calibration::{
-        homing::{translated, Envelope},
+        homing::{raw_stable, translated, Envelope},
         profile::Profile,
         Side,
     },
@@ -105,7 +105,7 @@ fn commit<P: Port>(
                     .pose()?
                     .iter()
                     .zip(pose[i])
-                    .any(|(a, b)| a.abs_diff(b) > crate::calibration::HOME_STABILITY_TICKS)
+                    .any(|(a, b)| !raw_stable(*a, b))
             {
                 return Err(io::Error::other("Arm changed before homing"));
             }
@@ -185,7 +185,7 @@ fn prepare(root: &Path, report: &mut Report<'_>) -> io::Result<([Arm; 2], Frames
             .iter()
             .flatten()
             .zip(first.iter().flatten())
-            .any(|(a, b)| a.abs_diff(*b) > crate::calibration::HOME_STABILITY_TICKS)
+            .any(|(a, b)| !raw_stable(*a, *b))
         {
             return Err(io::Error::other(
                 "Hold the illustrated pose steady and try again.",
