@@ -4,7 +4,7 @@ use crate::{
     calibration::{
         homing::{raw_stable, translated, Envelope},
         profile::Profile,
-        Side,
+        ArmCalibration, LiftCalibration, Side,
     },
     drivers::motors::Arm,
 };
@@ -167,19 +167,36 @@ fn commit<P: Port>(
     File::open(root)?.sync_all()
 }
 
-fn prepare(root: &Path, report: &mut Report<'_>) -> io::Result<([Arm; 2], Frames, Pose, Profile)> {
-    checkpoint(report)?;
-    let mut ports = [
+fn open_ports() -> io::Result<[Arm; 2]> {
+    Ok([
         Arm::open_for_calibration(Side::Left)?,
         Arm::open_for_calibration(Side::Right)?,
-    ];
-    let old = [ports[0].frame()?, ports[1].frame()?];
-    let first = [ports[0].pose()?, ports[1].pose()?];
+    ])
+}
+
+// Only the raw encoder is meaningful until homing. Check a full second
+// of support with torque off, independent of the previous travel limits.
+fn stable_pose(
+    ports: &mut [Arm; 2],
+    report: &mut Report<'_>,
+    sample_wait: super::motion::SweepWait,
+    after_lift: bool,
+) -> io::Result<Pose> {
+    checkpoint(report)?;
+    let mut first = [ports[0].pose()?, ports[1].pose()?];
     report(
         json!({"stage":"Checking supported home pose","detail":"Keep both arms still. Torque is off."}),
     )?;
-    for _ in 0..10 {
-        wait(report, 100)?;
+    // The lift may stop before the hanging shoulders finish settling.
+    // Restart the one-second window on movement, for up to four seconds.
+    let mut steady = 0;
+    for _ in 0..if after_lift { 40 } else { 10 } {
+        sample_wait(report, 100)?;
+        if !ports[0].released()? || !ports[1].released()? {
+            return Err(io::Error::other(
+                "Torque changed while checking the supported pose",
+            ));
+        }
         let now = [ports[0].pose()?, ports[1].pose()?];
         if now
             .iter()
@@ -187,20 +204,101 @@ fn prepare(root: &Path, report: &mut Report<'_>) -> io::Result<([Arm; 2], Frames
             .zip(first.iter().flatten())
             .any(|(a, b)| !raw_stable(*a, *b))
         {
+            if !after_lift {
+                break;
+            }
+            first = now;
+            steady = 0;
+            continue;
+        }
+        steady += 1;
+        if steady == 10 {
+            return Ok(if after_lift { now } else { first });
+        }
+    }
+    Err(io::Error::other(
+        "Hold the illustrated pose steady and try again.",
+    ))
+}
+
+fn defaults(old: Frames, pose: Pose, lift: LiftCalibration) -> io::Result<Profile> {
+    Ok(Profile {
+        arms: [
+            ArmCalibration::homed(Side::Left, pose[0], old[0])?,
+            ArmCalibration::homed(Side::Right, pose[1], old[1])?,
+        ],
+        lift,
+    })
+}
+
+fn prepare(root: &Path, report: &mut Report<'_>) -> io::Result<([Arm; 2], Frames, Pose, Profile)> {
+    checkpoint(report)?;
+    let mut ports = open_ports()?;
+    let old = [ports[0].frame()?, ports[1].frame()?];
+    let first = stable_pose(&mut ports, report, wait, false)?;
+    let lift = super::motion::calibrate_lift(root, None, false, report)?;
+    Ok((ports, old, first, defaults(old, first, lift)?))
+}
+
+pub(super) struct SupportedArms {
+    frames: Frames,
+    pose: Pose,
+}
+
+// No home writes before Z moves. The supported pose is only a check for
+// displacement during the lift. It never supplies a homing offset.
+pub(super) fn before_lift(
+    ports: &mut [Arm; 2],
+    report: &mut Report<'_>,
+    sample_wait: super::motion::SweepWait,
+) -> io::Result<SupportedArms> {
+    checkpoint(report)?;
+    let frames = [ports[0].frame()?, ports[1].frame()?];
+    for (port, frame) in ports.iter_mut().zip(frames) {
+        checkpoint(report)?;
+        port.check_home_settings(frame, frame)?;
+        port.check_sweep_feedback(frame)?;
+    }
+    let pose = stable_pose(ports, report, sample_wait, false)?;
+    Ok(SupportedArms { frames, pose })
+}
+
+pub(super) fn after_lift(
+    root: &Path,
+    ports: &mut [Arm; 2],
+    support: SupportedArms,
+    lift: LiftCalibration,
+    report: &mut Report<'_>,
+    sample_wait: super::motion::SweepWait,
+) -> io::Result<(Profile, Pose)> {
+    checkpoint(report)?;
+    let old = support.frames;
+    if [ports[0].frame()?, ports[1].frame()?] != old {
+        return Err(io::Error::other(
+            "Servo settings changed during lift calibration",
+        ));
+    }
+    let pose = stable_pose(ports, report, sample_wait, true)?;
+    // Torque is off and frames are unchanged. A seam crossing is a small
+    // displacement here. Never use circular distance for powered travel.
+    for (&before, &after) in support.pose.iter().flatten().zip(pose.iter().flatten()) {
+        let delta = before.abs_diff(after);
+        if delta.min(4096 - delta) > super::motion::FIXTURE_TOLERANCE {
             return Err(io::Error::other(
-                "Hold the illustrated pose steady and try again.",
+                "Arm moved out of the supported pose during lift. Check support and retry.",
             ));
         }
     }
-    let lift = super::motion::calibrate_lift(root, None, false, report)?;
-    let profile = Profile {
-        arms: [
-            crate::calibration::ArmCalibration::homed(Side::Left, first[0], old[0])?,
-            crate::calibration::ArmCalibration::homed(Side::Right, first[1], old[1])?,
-        ],
-        lift,
-    };
-    Ok((ports, old, first, profile))
+    let profile = defaults(old, pose, lift)?;
+    for (i, arm) in profile.arms.iter().enumerate() {
+        eprintln!(
+            "Post-lift {:?} shoulder at {}, homing offset {} -> {}",
+            arm.side, pose[i][1], old[i][1].2, arm.motors[1].homing_offset
+        );
+    }
+    commit(root, ports, old, pose, &profile, report)?;
+    let home = std::array::from_fn(|i| translated(pose[i], old[i], profile.arms[i].envelope()));
+    Ok((profile, home))
 }
 
 pub(super) fn check_home(root: &Path, report: &mut Report<'_>) -> io::Result<()> {
@@ -232,19 +330,6 @@ pub(super) fn home(root: &Path, report: &mut Report<'_>) -> io::Result<()> {
     commit(root, &mut ports, old, first, &profile, report)
 }
 
-pub(super) fn save_measured(
-    root: &Path,
-    profile: &mut Profile,
-    fixtures: Pose,
-    report: &mut Report<'_>,
-) -> io::Result<()> {
-    let mut ports = [
-        Arm::open_for_calibration(Side::Left)?,
-        Arm::open_for_calibration(Side::Right)?,
-    ];
-    save_measured_ports(root, profile, fixtures, &mut ports, report)
-}
-
 pub(super) fn save_measured_ports(
     root: &Path,
     profile: &mut Profile,
@@ -269,6 +354,15 @@ pub(super) fn save_measured_ports(
             }
         }
         arm.center_shoulder()?;
+    }
+    for (i, arm) in profile.arms.iter().enumerate() {
+        let predicted = translated(pose[i], old[i], arm.envelope());
+        if let Some(j) = arm.observation(predicted).iter().position(Option::is_none) {
+            return Err(io::Error::other(format!(
+                "{:?} {} settled outside measured travel after release ({} ticks). Check support before retrying.",
+                arm.side, crate::calibration::JOINTS[j], predicted[j]
+            )));
+        }
     }
     commit(root, ports, old, pose, profile, report)
 }

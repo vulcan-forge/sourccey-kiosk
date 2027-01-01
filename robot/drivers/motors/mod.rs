@@ -139,6 +139,66 @@ impl Arm {
         }
         Ok(values)
     }
+    fn sweep_acceleration(&mut self) -> io::Result<[u8; 2]> {
+        let first = self.side.first();
+        Ok([
+            self.read_motor::<1>(first + 1, 41, None)?[0],
+            self.read_motor::<1>(first + 2, 41, None)?[0],
+        ])
+    }
+
+    // Register 41 is volatile SRAM on the two STS3250s. Never unlock
+    // EEPROM, write a motion command, or change a protection limit here.
+    fn set_sweep_acceleration(&mut self, values: [u8; 2]) -> io::Result<()> {
+        if self.enabled.is_some() || !self.released()? {
+            return Err(invalid(
+                "Torque must be off to set calibration acceleration",
+            ));
+        }
+        let first = self.side.first();
+        self.send(
+            254,
+            0x83,
+            &[41, 1, first + 1, values[0], first + 2, values[1]],
+        )?;
+        if self.sweep_acceleration()? != values {
+            return Err(invalid("Calibration acceleration readback failed"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_sweep_acceleration(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> io::Result<()>,
+    ) -> io::Result<()> {
+        // SourcceyFollower.configure applies 180 to shoulder_lift and
+        // elbow_flex. Scope that setting to this supervised sweep.
+        const PYTHON_ACCELERATION: [u8; 2] = [180; 2];
+        if !self.calibration_reads || self.enabled.is_some() {
+            return Err(invalid("Expected idle calibration port"));
+        }
+        self.probe()?;
+        let saved = self.sweep_acceleration()?;
+        if saved == PYTHON_ACCELERATION {
+            if !self.released()? {
+                return Err(invalid("Torque changed before calibration sweep"));
+            }
+            return run(self);
+        }
+        let result = self
+            .set_sweep_acceleration(PYTHON_ACCELERATION)
+            .and_then(|()| run(self));
+        // A missed readback can follow a successful write. Restore on
+        // setup failure and on all exits from the powered operation.
+        if let Err(restore) = self.set_sweep_acceleration(saved) {
+            let cause = result.err().map(|e| format!("{e}. ")).unwrap_or_default();
+            return Err(io::Error::other(format!(
+                "{cause}Could not restore acceleration: {restore}"
+            )));
+        }
+        result
+    }
+
     /// Turn a measured endpoint into a legal hold/return goal. A raw
     /// encoder can coast past a programmed limit. Never send that sample
     /// as a target or silently clamp an ordinary control command.
@@ -415,7 +475,8 @@ impl Arm {
 
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::{
-    pan_bus, simulated_follower, simulated_pan, simulated_pan_return, FollowerScenario,
+    pan_bus, simulated_follower, simulated_lift_arm, simulated_pan, simulated_pan_return,
+    FollowerScenario, LiftTrace,
 };
 
 #[cfg(test)]

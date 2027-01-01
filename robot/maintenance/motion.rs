@@ -13,6 +13,7 @@ use crate::{
 };
 use return_ramp::return_to_fixture;
 pub(super) use return_ramp::return_verified;
+pub(super) const FIXTURE_TOLERANCE: u16 = 45;
 use serde_json::json;
 use std::{
     io,
@@ -74,7 +75,7 @@ fn powered<T>(
     Ok(value)
 }
 
-type SweepWait = fn(&mut Report<'_>, u64) -> io::Result<()>;
+pub(super) type SweepWait = fn(&mut Report<'_>, u64) -> io::Result<()>;
 
 fn verify_travel(cal: &ArmCalibration, pose: [u16; 6]) -> io::Result<()> {
     for (index, value) in pose.into_iter().enumerate() {
@@ -134,26 +135,33 @@ fn initial_range(side: Side, i: usize, home: u16, lo: u16, hi: u16) -> (u16, u16
 fn calibrate_arm(
     side: Side,
     full: bool,
-    recenter: bool,
     report: &mut Report<'_>,
 ) -> io::Result<(ArmCalibration, [u16; 6])> {
-    let label = name(side);
-    report(json!({"stage":format!("Checking {label} fixture")}))?;
+    report(json!({"stage":format!("Checking {} fixture", name(side))}))?;
     let mut arm = Arm::open_for_calibration(side)?;
-    calibrate_open_arm(&mut arm, side, full, recenter, report, wait)
+    calibrate_open_arm(&mut arm, side, full, None, report, wait)
 }
 
 fn calibrate_open_arm(
     arm: &mut Arm,
     side: Side,
     full: bool,
-    recenter: bool,
+    homed_frame: Option<(crate::calibration::homing::Envelope, [u16; 6])>,
     report: &mut Report<'_>,
     sample_wait: SweepWait,
 ) -> io::Result<(ArmCalibration, [u16; 6])> {
     let label = name(side);
     let envelope = arm.envelope()?;
     checkpoint(report)?;
+    // The right arm waits for the whole left sweep. Recheck the exact
+    // verified frame before taking any action on that port.
+    if let Some((expected, _)) = homed_frame {
+        if envelope != expected || !arm.released()? {
+            return Err(io::Error::other(format!(
+                "{label} servo settings changed before arm sweep"
+            )));
+        }
+    }
     arm.release()?;
     wait(report, 120)?;
     let start = arm.raw()?;
@@ -167,11 +175,18 @@ fn calibrate_open_arm(
             "Support arm in a stable fixture before calibration",
         ));
     }
+    if let Some((_, home)) = homed_frame {
+        return_verified(home, start).map_err(|_| {
+            io::Error::other(format!(
+                "{label} arm moved out of the supported pose before the sweep"
+            ))
+        })?;
+    }
     let mut cal = arm_fixture(side, start, envelope)?;
     let start = cal.hold_targets(start)?;
     let original = cal.clone();
     if full {
-        powered(arm, &original, report, |a, r| {
+        let sweep = |a: &mut Arm, r: &mut Report<'_>| {
             let mut working = start;
             for index in 0..cal.motors.len() {
                 let m = cal.motors[index];
@@ -240,13 +255,19 @@ fn calibrate_open_arm(
                 io::Error::other(format!("{label} shoulder_lift final return: {e}"))
             })?;
             return_verified(start, a.raw()?)
-        })?;
+        };
+        checkpoint(report)?;
+        if homed_frame.is_some() {
+            arm.with_sweep_acceleration(|a| powered(a, &original, report, sweep))?;
+        } else {
+            powered(arm, &original, report, sweep)?;
+        }
     }
     let released = arm.raw()?;
     return_verified(start, released)?;
     verify_travel(&original, released)?;
     // Only homeFull translates the measured frame after torque-off.
-    let observed = if recenter {
+    let observed = if homed_frame.is_some() {
         original.hold_targets(released)?
     } else {
         released
@@ -541,6 +562,57 @@ fn passive_capture(root: &Path, report: &mut Report<'_>, mode: CaptureMode) -> i
     }
 }
 
+pub(super) fn home_full(root: &Path, chip: Option<i32>, report: &mut Report<'_>) -> io::Result<()> {
+    let mut ports = [
+        Arm::open_for_calibration(Side::Left)?,
+        Arm::open_for_calibration(Side::Right)?,
+    ];
+    home_full_ports(root, &mut ports, report, wait, |r| {
+        calibrate_lift(root, chip, true, r)
+    })
+}
+
+// Python Sourccey.auto_calibrate measures Z before deriving either arm's
+// offsets. Keep both ports exclusively owned through the two transactions.
+fn home_full_ports(
+    root: &Path,
+    ports: &mut [Arm; 2],
+    report: &mut Report<'_>,
+    sample_wait: SweepWait,
+    measure_lift: impl FnOnce(&mut Report<'_>) -> io::Result<LiftCalibration>,
+) -> io::Result<()> {
+    use super::homing;
+    let support = homing::before_lift(ports, report, sample_wait)?;
+    checkpoint(report)?;
+    let lift = measure_lift(report)?;
+    let (mut profile, home) = homing::after_lift(root, ports, support, lift, report, sample_wait)?;
+    // The original bounds may exclude the unhomed pose. Only use the
+    // powered fixture checks once both new frames have been verified.
+    check_fixtures(report, |side| {
+        let i = usize::from(side == Side::Right);
+        let limits = ports[i].envelope()?;
+        if limits != profile.arms[i].envelope() || !ports[i].released()? {
+            return Err(io::Error::other("Servo settings changed after homing"));
+        }
+        arm_fixture(side, ports[i].raw()?, limits)
+    })?;
+    let mut fixtures = [[0; 6]; 2];
+    for (i, side) in SIDES.into_iter().enumerate() {
+        report(json!({"stage":format!("Checking {} fixture", name(side))}))?;
+        let expected = profile.arms[i].envelope();
+        (profile.arms[i], fixtures[i]) = calibrate_open_arm(
+            &mut ports[i],
+            side,
+            true,
+            Some((expected, home[i])),
+            report,
+            sample_wait,
+        )?;
+    }
+    report(json!({"stage":"Committing verified calibration"}))?;
+    homing::save_measured_ports(root, &mut profile, fixtures, ports, report)
+}
+
 pub fn calibrate(
     root: &Path,
     chip: Option<i32>,
@@ -550,7 +622,7 @@ pub fn calibrate(
     let mut reference = None;
     let modes: &[bool] = match job {
         "qa" => &[false, true, false],
-        "full" | "homeFull" => &[true],
+        "full" => &[true],
         "calibrate" => &[false],
         _ => return Err(io::Error::other("Unknown calibration")),
     };
@@ -578,8 +650,8 @@ pub fn calibrate(
         } else {
             calibrate_lift(root, chip, full, report)?
         };
-        let (left, l) = calibrate_arm(Side::Left, full, job == "homeFull", report)?;
-        let (right, r) = calibrate_arm(Side::Right, full, job == "homeFull", report)?;
+        let (left, l) = calibrate_arm(Side::Left, full, report)?;
+        let (right, r) = calibrate_arm(Side::Right, full, report)?;
         if let Some((a, b)) = reference {
             return_verified(a, l)?;
             return_verified(b, r)?;
@@ -595,23 +667,19 @@ pub fn calibrate(
         }
     }
     report(json!({"stage":"Committing verified calibration"}))?;
-    let mut profile = result.ok_or_else(|| io::Error::other("No calibration"))?;
+    let profile = result.ok_or_else(|| io::Error::other("No calibration"))?;
     let (l, r) = reference.ok_or_else(|| io::Error::other("Missing arm fixtures"))?;
-    if job == "homeFull" {
-        super::homing::save_measured(root, &mut profile, [l, r], report)
-    } else {
-        for ((side, fixture), cal) in SIDES.into_iter().zip([l, r]).zip(&profile.arms) {
-            checkpoint(report)?;
-            let mut arm = Arm::open_for_calibration(side)?;
-            if !arm.released()? {
-                return Err(io::Error::other("Torque changed before profile save"));
-            }
-            let raw = arm.raw()?;
-            return_verified(fixture, raw)?;
-            verify_travel(cal, raw)?;
+    for ((side, fixture), cal) in SIDES.into_iter().zip([l, r]).zip(&profile.arms) {
+        checkpoint(report)?;
+        let mut arm = Arm::open_for_calibration(side)?;
+        if !arm.released()? {
+            return Err(io::Error::other("Torque changed before profile save"));
         }
-        profile.save(root, &mut || checkpoint(report))
+        let raw = arm.raw()?;
+        return_verified(fixture, raw)?;
+        verify_travel(cal, raw)?;
     }
+    profile.save(root, &mut || checkpoint(report))
 }
 fn outputs(chip: Option<i32>) -> io::Result<Base> {
     Base::open(

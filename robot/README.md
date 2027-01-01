@@ -252,9 +252,18 @@ Remove these overrides and restart the idle service after testing.
    Check **Robot > Logs** for motor readings and the last job error.
 3. **Advanced** opens the powered calibration dialog. Verify the pose,
    support and clearance, then tap **Calibrate**. The host checks torque
-   and stability, re-homes the arms, saves defaults, moves the lift and sweeps
-   each arm in turn. Keep the full path clear and support each arm through
-   its travel. Contact with an obstacle can resemble a mechanical limit.
+   and stability with both arms released. As in Python, it measures the
+   vertical lift first and computes both arm offsets from a fresh, stable
+   pose after the lift stops. Each movement restarts the stability check
+   when it exceeds the eight-tick tolerance. The host allows up to 40
+   samples to find a stable one-second window. An old out-of-range reading
+   is valid input to homing. It cannot be used as a powered goal. If an arm leaves the
+   supported pose by more than the existing 45-tick fixture tolerance
+   during the lift, the host stops before any arm writes. The new lift
+   measurements and default arm frames are saved together before the
+   sequential arm sweeps. The host checks both the verified frame and
+   the supported pose again before each arm sweep. Keep the full path clear
+   and support each arm through its travel. Contact with an obstacle can resemble a mechanical limit.
    The shoulder stays partway raised during elbow, wrist and jaw searches,
    then returns to the supported start before torque release.
 
@@ -265,8 +274,12 @@ Remove these overrides and restart the idle service after testing.
    feedback after 50 ms and can advance up to 50 ticks on that update.
    It still checks current, position, torque and goal echo on every sample.
    A missed half-step gets the rest of the 100 ms before counting a stall.
-   The host logs shoulder controller settings before enabling torque, plus
-   command count, sample timing and peak current for completed searches.
+   Advanced calibration sets the two STS3250 acceleration bytes to 180
+   on each arm for its sweep, matching Python's shoulder and elbow setup.
+   It verifies the volatile setting with torque off, then restores the
+   previous values after release, including on cancellation. The host logs
+   shoulder controller settings before enabling torque, plus command count,
+   sample timing and peak current for completed searches.
    A current reading above 75 (375 for shoulder lift) ends the active search.
    The measured position sets the endpoint, clipped to the programmed range.
    A stable stop on the last available step also counts. For example, a pan
@@ -304,6 +317,13 @@ Remove these overrides and restart the idle service after testing.
    uses sequential arms and preserves the Studio protocol 3 mirrored jaw
    mapping. Connection-time PID writes and automatic EEPROM unlocks for
    routine torque changes stay disabled. Servo faults stop calibration.
+
+   Run the RC50 regression from the robot directory on Linux with
+   `cargo test --locked --release rc50_ -- --test-threads=1`. The tests
+   run the advanced workflow with simulated lift feedback and Feetech
+   serial ports. They reproduce the 3800 to 3822 shift on the left, retry
+   from 3822, and check the verified home, both sweeps, release and reload.
+   A supervised run is still required to confirm physical motion.
 
 4. Full QA checks the IMU, repeats standard, advanced and standard calibration,
    retains the measured ranges, jogs twelve joints and tests lift feedback.

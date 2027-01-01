@@ -1,4 +1,5 @@
 //! Return to a known fixture. Only this phase tests distance to home.
+use super::FIXTURE_TOLERANCE;
 use super::{
     checkpoint,
     feedback::{check_feedback, current_limit, moving_current, Feedback},
@@ -8,7 +9,6 @@ use std::{
     io,
     time::{Duration, Instant},
 };
-const FIXTURE_TOLERANCE: u16 = 45;
 
 // Python _move_calibration_slow interpolates 30 intervals at 10 Hz.
 // Extend long returns only when they exceed the joint search step.

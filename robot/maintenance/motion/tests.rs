@@ -210,6 +210,274 @@ fn recorded_rc48_shoulder_overshoot_returns_and_saves_both_arms() {
     check_follower_limits(FollowerScenario::Rc48);
 }
 
+#[cfg(target_os = "linux")]
+mod advanced {
+    use super::*;
+    use crate::drivers::motors::{simulated_lift_arm, LiftTrace};
+    use std::{
+        cell::Cell,
+        fs,
+        sync::{atomic::Ordering::SeqCst, Arc},
+    };
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Case {
+        SettledAfterLift,
+        RetryOutsidePriorFrame,
+        LiftFault,
+        CancelAfterLift,
+        UnstableAfterLift,
+        LostSupport,
+        ChangedRightFrame,
+        ChangedRightPose,
+        LateReleaseDrift,
+        GradualSettling,
+    }
+
+    fn replay(case: Case) {
+        use Case::*;
+        let root = std::env::temp_dir().join(format!(
+            "sourccey-advanced-{}-{case:?}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let left = Arc::new(LiftTrace::default());
+        let right = Arc::new(LiftTrace::default());
+        let (a, lp) = simulated_lift_arm(Side::Left, left.clone());
+        let (b, rp) = simulated_lift_arm(Side::Right, right.clone());
+        let mut ports = [a, b];
+        let frames = [ports[0].envelope().unwrap(), ports[1].envelope().unwrap()];
+        assert_eq!(frames[0][1], (53, 3800, -509));
+        assert_eq!(frames[1][1], (173, 3921, 535));
+        let mut stale_pose = ports[0].raw().unwrap();
+        assert_eq!(stale_pose[1], 3800);
+        stale_pose[1] = 3822;
+        // Reproduce the old failure and prove that normal arming stays strict.
+        assert!(arm_fixture(Side::Left, stale_pose, frames[0])
+            .unwrap_err()
+            .to_string()
+            .contains("22 above maximum"));
+        if case == RetryOutsidePriorFrame {
+            left.shoulder.store(3822, SeqCst);
+        }
+
+        let old_lift = LiftCalibration::from_stops(719, 237).unwrap();
+        let old = Profile {
+            arms: std::array::from_fn(|i| {
+                let mut pose = ports[i].raw().unwrap();
+                pose[1] = if i == 0 { 3800 } else { 173 };
+                arm_fixture(SIDES[i], pose, frames[i]).unwrap()
+            }),
+            lift: old_lift,
+        };
+        old.save(&root, &mut || Ok(())).unwrap();
+        let original = fs::read(root.join("profile.json")).unwrap();
+        let measured = LiftCalibration::from_stops(720, 236).unwrap();
+        let lifted = Cell::new(false);
+        let mut settling_samples = 0;
+        let mut stages = Vec::new();
+        let writes = || left.writes.load(SeqCst) + right.writes.load(SeqCst);
+        let result = home_full_ports(
+            &root,
+            &mut ports,
+            &mut |event| {
+                if lifted.get() && case == CancelAfterLift && event.is_null() {
+                    return Err(io::Error::other("lease cancelled"));
+                }
+                if event.is_null()
+                    && lifted.get()
+                    && stages
+                        .last()
+                        .is_some_and(|s| s == "Checking supported home pose")
+                {
+                    settling_samples += 1;
+                    match case {
+                        UnstableAfterLift => left.shoulder.store(
+                            if settling_samples % 2 == 1 {
+                                3840
+                            } else {
+                                3822
+                            },
+                            SeqCst,
+                        ),
+                        GradualSettling => left.shoulder.store(
+                            match settling_samples {
+                                1 => 3810,
+                                2 => 3821,
+                                _ => 3822,
+                            },
+                            SeqCst,
+                        ),
+                        _ => (),
+                    }
+                }
+                if let Some(stage) = event["stage"].as_str() {
+                    stages.push(stage.to_owned());
+                    if stage == "Checking right fixture" && case == ChangedRightPose {
+                        right.shoulder.store(273, SeqCst);
+                    }
+                    if stage == "Committing verified calibration" && case == LateReleaseDrift {
+                        left.shoulder.store(3810, SeqCst);
+                    }
+                    if stage == "Checking right fixture" && case == ChangedRightFrame {
+                        right.change_frame.store(true, SeqCst);
+                    }
+                    if stage == "Checking left fixture" {
+                        let interim = Profile::read(&root)?;
+                        assert_eq!(interim.lift, measured);
+                        assert_eq!(interim.arms[0].envelope()[1], (53, 3800, -487));
+                        assert_eq!(interim.arms[1].envelope()[1], (173, 3921, 513));
+                    }
+                }
+                Ok(())
+            },
+            |r, _| checkpoint(r),
+            |r| {
+                assert!(!lifted.replace(true));
+                assert_eq!(writes(), 0);
+                assert_eq!(fs::read(root.join("profile.json"))?, original);
+                if case == LiftFault {
+                    return Err(io::Error::other("lift stopped"));
+                }
+                r(json!({"stage":"Lift complete"}))?;
+                left.shoulder.store(
+                    match case {
+                        LostSupport => 3550,
+                        GradualSettling => 3800,
+                        _ => 3822,
+                    },
+                    SeqCst,
+                );
+                right.shoulder.store(151, SeqCst);
+                Ok(measured.clone())
+            },
+        );
+        assert!(lifted.get());
+        let saved = Profile::read(&root).unwrap();
+        if matches!(
+            case,
+            SettledAfterLift | RetryOutsidePriorFrame | GradualSettling
+        ) {
+            result.unwrap();
+            let index = |key| stages.iter().position(|s| s == key).unwrap();
+            assert!(index("Lift complete") < index("Setting left arm home"));
+            assert!(index("Setting right arm home") < index("left shoulder_pan limit"));
+            assert_eq!(stages.iter().filter(|s| s.ends_with(" limit")).count(), 20);
+            assert_eq!(saved.lift, measured);
+            assert_eq!(saved.arms[0].envelope()[1], (53, 3800, -487));
+            assert_eq!(saved.arms[1].envelope()[1], (173, 3921, 513));
+            assert_eq!(saved.arms[0].envelope()[0], (1048, 3093, -1992));
+            for (port, arm) in ports.iter_mut().zip(&saved.arms) {
+                assert_eq!(port.envelope().unwrap(), arm.envelope());
+                assert!(arm
+                    .observation(port.raw().unwrap())
+                    .iter()
+                    .all(Option::is_some));
+                port.feedback(arm).unwrap();
+            }
+        } else if matches!(
+            case,
+            ChangedRightFrame | ChangedRightPose | LateReleaseDrift
+        ) {
+            let expected = match case {
+                ChangedRightFrame => "right servo settings changed",
+                ChangedRightPose => "right arm moved out",
+                LateReleaseDrift => "Left shoulder_lift settled outside measured travel",
+                _ => unreachable!(),
+            };
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains(expected), "{err}");
+            if case != LateReleaseDrift {
+                assert!(!stages.iter().any(|s| s == "right shoulder_pan limit"));
+            }
+            assert_eq!(saved.arms[0].envelope()[0].0, 988);
+        } else {
+            let expected = match case {
+                LiftFault => "lift stopped",
+                CancelAfterLift => "lease cancelled",
+                UnstableAfterLift => "pose steady",
+                LostSupport => "out of the supported pose",
+                _ => unreachable!(),
+            };
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains(expected), "{err}");
+            assert_eq!(writes(), 0);
+            assert_eq!(fs::read(root.join("profile.json")).unwrap(), original);
+            assert_eq!(
+                [ports[0].envelope().unwrap(), ports[1].envelope().unwrap()],
+                frames
+            );
+        }
+        assert!(!root.join(crate::calibration::homing::PENDING).exists());
+        assert!(ports.iter_mut().all(|port| port.released().unwrap()));
+        drop(ports);
+        lp.join().unwrap();
+        rp.join().unwrap();
+        fs::remove_file(root.join("profile.json")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn rc50_sweep_requires_acceleration_readback_and_restores_both_servos() {
+        let trace = Arc::new(LiftTrace::default());
+        let (mut arm, peer) = simulated_lift_arm(Side::Left, trace.clone());
+        trace.miss_acceleration.store(true, SeqCst);
+        let err = arm
+            .with_sweep_acceleration(|_| panic!("unverified acceleration"))
+            .unwrap_err();
+        assert!(err.to_string().contains("acceleration readback"));
+        assert!(arm.released().unwrap());
+        let err = arm
+            .with_sweep_acceleration(|_| Err(io::Error::other("cancelled")))
+            .unwrap_err();
+        assert_eq!(err.to_string(), "cancelled");
+        assert!(arm.released().unwrap());
+        drop(arm);
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn rc50_homes_after_lift_sweeps_both_arms_and_reloads() {
+        replay(Case::SettledAfterLift);
+    }
+
+    #[test]
+    fn rc50_rechecks_right_frame_and_pose_after_left_sweep() {
+        replay(Case::ChangedRightFrame);
+        replay(Case::ChangedRightPose);
+    }
+
+    #[test]
+    fn rc50_waits_for_gradual_settling_and_uses_the_fresh_sample() {
+        replay(Case::GradualSettling);
+    }
+
+    #[test]
+    fn rc50_does_not_commit_out_of_bounds_release_drift() {
+        replay(Case::LateReleaseDrift);
+    }
+
+    #[test]
+    fn rc50_retries_from_unhomed_3822_without_widening_travel() {
+        replay(Case::RetryOutsidePriorFrame);
+    }
+
+    #[test]
+    fn rc50_failed_lift_lease_loss_and_unstable_pose_never_write() {
+        for case in [
+            Case::LiftFault,
+            Case::CancelAfterLift,
+            Case::UnstableAfterLift,
+            Case::LostSupport,
+        ] {
+            replay(case);
+        }
+    }
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn recorded_rc49_coasting_shoulder_returns_and_saves_both_arms() {
@@ -220,11 +488,12 @@ fn recorded_rc49_coasting_shoulder_returns_and_saves_both_arms() {
 #[cfg(target_os = "linux")]
 fn recorded_rc49_frozen_after_retreat_still_releases_torque() {
     let (mut arm, peer) = simulated_follower(Side::Left, FollowerScenario::FrozenReturn);
+    let frame = (arm.envelope().unwrap(), arm.raw().unwrap());
     let err = calibrate_open_arm(
         &mut arm,
         Side::Left,
         true,
-        true,
+        Some(frame),
         &mut |_| Ok(()),
         |report, _| checkpoint(report),
     )
@@ -249,11 +518,15 @@ fn check_follower_limits(scenario: FollowerScenario) {
     let mut stages = Vec::new();
     let mut sweep = |index: usize| {
         let side = SIDES[index];
+        let frame = (
+            ports[index].envelope().unwrap(),
+            ports[index].raw().unwrap(),
+        );
         let (cal, home) = calibrate_open_arm(
             &mut ports[index],
             side,
             true,
-            true,
+            Some(frame),
             &mut |v| {
                 if let Some(stage) = v["stage"].as_str() {
                     stages.push(stage.to_owned());

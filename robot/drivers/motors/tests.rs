@@ -178,6 +178,34 @@ pub(crate) fn simulated_follower(
     side: Side,
     scenario: FollowerScenario,
 ) -> (Arm, std::thread::JoinHandle<()>) {
+    follower_bus(side, scenario, None)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub(crate) struct LiftTrace {
+    // The test can move the unpowered encoder independently of servo writes.
+    pub(crate) shoulder: std::sync::atomic::AtomicU16,
+    pub(crate) writes: std::sync::atomic::AtomicUsize,
+    pub(crate) change_frame: std::sync::atomic::AtomicBool,
+    pub(crate) miss_acceleration: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn simulated_lift_arm(
+    side: Side,
+    trace: std::sync::Arc<LiftTrace>,
+) -> (Arm, std::thread::JoinHandle<()>) {
+    follower_bus(side, FollowerScenario::Rc49, Some(trace))
+}
+
+#[cfg(target_os = "linux")]
+fn follower_bus(
+    side: Side,
+    scenario: FollowerScenario,
+    lift: Option<std::sync::Arc<LiftTrace>>,
+) -> (Arm, std::thread::JoinHandle<()>) {
+    use std::sync::atomic::Ordering::SeqCst;
     let (mut source, port) = pair();
     let peer = std::thread::spawn(move || {
         let mut edge_writes = 0;
@@ -191,7 +219,16 @@ pub(crate) fn simulated_follower(
         old[0].2 = -1902;
         frame[0].2 = old[0].2;
         let mut encoders = crate::calibration::homing::translated(pose, old, frame);
-        if side == Side::Left {
+        if lift.is_some() {
+            // Saved offsets on .141 after RC50 homed before lifting.
+            let offsets = match side {
+                Side::Left => [-1992, -509, 1987, -1839, 170, 1488],
+                Side::Right => [1971, 535, -442, 10, 792, -1645],
+            };
+            for (m, offset) in frame.iter_mut().zip(offsets) {
+                m.2 = offset;
+            }
+        } else if side == Side::Left {
             encoders[1] += 2;
         }
         let mut regs = [[0u8; 72]; 6];
@@ -211,6 +248,9 @@ pub(crate) fn simulated_follower(
             }
             r[36] = 1;
             r[55] = 1;
+            if i == 2 {
+                r[41] = 30;
+            }
         }
         let mut hdr = [0; 4];
         while source.read_exact(&mut hdr).is_ok() {
@@ -221,12 +261,27 @@ pub(crate) fn simulated_follower(
             match body[0] {
                 2 => {
                     let id = hdr[2];
+                    if let Some(trace) = &lift {
+                        if trace.change_frame.swap(false, SeqCst) {
+                            assert_eq!(regs[1][40], 0);
+                            regs[1][31] ^= 1;
+                        }
+                        let raw = trace.shoulder.load(SeqCst);
+                        if raw != 0 {
+                            assert_eq!(regs[1][40], 0);
+                            regs[1][56..58].copy_from_slice(&raw.to_le_bytes());
+                            trace.shoulder.store(0, SeqCst);
+                        }
+                    }
                     let r = &regs[(id - side.first()) as usize];
                     let mut buf = [0; 44];
                     let size = packet(id, 0, &r[reg..reg + n], &mut buf);
                     source.write_all(&buf[..size]).unwrap();
                 }
                 0x83 => {
+                    if let Some(trace) = &lift {
+                        trace.writes.fetch_add(1, SeqCst);
+                    }
                     for entry in body[3..body.len() - 1].chunks_exact(n + 1) {
                         let i = (entry[0] - side.first()) as usize;
                         if reg == 42
@@ -248,7 +303,20 @@ pub(crate) fn simulated_follower(
                         let r = &mut regs[i];
                         let word = |i: usize| u16::from_le_bytes([r[i], r[i + 1]]);
                         match reg {
+                            41 => {
+                                assert!(matches!(i, 1 | 2));
+                                assert_eq!((r[40], r[55], n), (0, 1, 1));
+                                if lift
+                                    .as_ref()
+                                    .is_some_and(|t| t.miss_acceleration.swap(false, SeqCst))
+                                {
+                                    continue;
+                                }
+                            }
                             40 => {
+                                if entry[1] == 1 && lift.is_some() && matches!(i, 1 | 2) {
+                                    assert_eq!(r[41], 180);
+                                }
                                 assert_eq!(r[55], 1);
                                 if side == Side::Right && i == 1 && r[40] == 1 && entry[1] == 0 {
                                     let rest = word(9) - 1;
@@ -259,6 +327,10 @@ pub(crate) fn simulated_follower(
                                 let goal = u16::from_le_bytes([entry[1], entry[2]]);
                                 assert!((word(9)..=word(11)).contains(&goal));
                                 if r[40] == 0 {
+                                    if i == 1 && lift.is_some() {
+                                        let rest = if side == Side::Left { 3800 } else { 173 };
+                                        assert_eq!((word(56), goal), (rest, rest));
+                                    }
                                     assert!(word(56).abs_diff(goal) <= 8);
                                     r[42..44].copy_from_slice(&goal.to_le_bytes());
                                     continue;
@@ -357,6 +429,7 @@ pub(crate) fn simulated_follower(
             }
         }
         assert!(regs.iter().all(|r| r[40] == 0 && r[55] == 1));
+        assert_eq!((regs[1][41], regs[2][41]), (0, 30));
     });
     (
         Arm {

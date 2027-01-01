@@ -71,9 +71,7 @@ impl Bench<'_> {
                 if self.chip.is_none() {
                     return Err(io::Error::other("Verify lift GPIO before calibration"));
                 }
-                homing::home(self.root, report)?;
-                checkpoint(report)?;
-                return motion::calibrate(self.root, self.chip, "homeFull", report);
+                return motion::home_full(self.root, self.chip, report);
             }
             "captureCalibration" | "inspectCalibration" => {
                 return motion::measure(self.root, job == "captureCalibration", report)
