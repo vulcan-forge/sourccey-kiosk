@@ -226,6 +226,13 @@ impl Arm {
         }
         self.send(254, 0x83, &args[..n])
     }
+    pub(crate) fn released(&mut self) -> io::Result<bool> {
+        let values = self.read_all::<1>(40)?;
+        if values.iter().any(|v| v[0] > 1) {
+            return Err(invalid("unexpected torque state"));
+        }
+        Ok(values == [[0]; 6])
+    }
     fn set_torque(&mut self, on: bool) -> io::Result<()> {
         let mut args = [0; 14];
         args[..2].copy_from_slice(&[40, 1]);

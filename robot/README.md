@@ -168,7 +168,11 @@ Remove these overrides and restart the idle service after testing.
 1. From **Settings > QA** test the IMU, battery, audio connections, LiDAR
    and five cameras individually. Confirm live images and actual sound separately.
 2. From **Robot > Calibrate** follow the pose guide. Standard calibration
-   releases torque, reads the fixture and uses the configured servo limits.
+   checks both arms. With torque already off, it samples both arms for up to
+   90 seconds without motor writes. Out-of-range samples show live feedback
+   and restart the one-second stability check. Stop cancels the session.
+   With holding torque active the original fixture checks precede release.
+   Neither path widens the programmed limits or authorizes motion.
    It retains previous lift limits or uses the initial ADC range if absent.
 3. Advanced calibration moves the lift and sweeps each arm in turn. It rejects
    incompatible servo settings, encoder wrap, early stops and failed returns.

@@ -295,6 +295,110 @@ fn inspect_fixture(side: Side) -> io::Result<ArmCalibration> {
     ArmCalibration::from_fixture(side, pose, limits)
 }
 
+// An out-of-range resting sample is useful feedback, not an instruction
+// to move. This path owns both ports and never sends a motor write.
+type Pose = [[u16; 6]; 2];
+type Limits = [[(u16, u16, i16); 6]; 2];
+
+#[derive(Default)]
+struct Capture {
+    anchor: Option<(Pose, Duration)>,
+}
+
+impl Capture {
+    fn sample(
+        &mut self,
+        pose: Pose,
+        limits: Limits,
+        elapsed: Duration,
+    ) -> Result<Option<[ArmCalibration; 2]>, String> {
+        let [left, right] =
+            std::array::from_fn(|i| ArmCalibration::from_fixture(SIDES[i], pose[i], limits[i]));
+        let arms = match (left, right) {
+            (Ok(l), Ok(r)) => [l, r],
+            (l, r) => {
+                self.anchor = None;
+                return Err([l.err(), r.err()]
+                    .into_iter()
+                    .flatten()
+                    .map(|e| e.to_string())
+                    .collect::<Vec<_>>()
+                    .join(". "));
+            }
+        };
+        if let Some((anchor, since)) = self.anchor {
+            let stable = anchor
+                .iter()
+                .flatten()
+                .zip(pose.iter().flatten())
+                .all(|(a, b)| a.abs_diff(*b) <= 8);
+            if stable {
+                return Ok(
+                    (elapsed.saturating_sub(since) >= Duration::from_secs(1)).then_some(arms)
+                );
+            }
+        }
+        self.anchor = Some((pose, elapsed));
+        Ok(None)
+    }
+}
+
+// None is possible only at entry, before sampling, when a supported
+// torque release still requires the original supervised procedure.
+fn passive_standard(root: &Path, report: &mut Report<'_>) -> io::Result<Option<Profile>> {
+    checkpoint(report)?;
+    let mut left = Arm::open(Side::Left)?;
+    let mut right = Arm::open(Side::Right)?;
+    let limits = [left.envelope()?, right.envelope()?];
+    if !left.released()? || !right.released()? {
+        return Ok(None);
+    }
+    let mut capture = Capture::default();
+    let started = Instant::now();
+    loop {
+        checkpoint(report)?;
+        if !left.released()? || !right.released()? {
+            return Err(io::Error::other(
+                "Torque changed during passive calibration",
+            ));
+        }
+        let pose = [left.raw()?, right.raw()?];
+        match capture.sample(pose, limits, started.elapsed()) {
+            Err(detail) => report(json!({"stage":"Waiting for calibration pose","detail":detail}))?,
+            Ok(None) => report(
+                json!({"stage":"Checking pose stability","detail":"Reading both arms with torque off."}),
+            )?,
+            Ok(Some(arms)) => {
+                let lift = calibrate_lift(root, None, false, report)?;
+                if [left.envelope()?, right.envelope()?] != limits
+                    || !left.released()?
+                    || !right.released()?
+                {
+                    return Err(io::Error::other(
+                        "Servo settings changed during calibration",
+                    ));
+                }
+                // Require the final independent read to fit the exact proposed profile.
+                let last = [left.raw()?, right.raw()?];
+                let valid = arms
+                    .iter()
+                    .zip(last)
+                    .all(|(arm, raw)| arm.observation(raw).iter().all(Option::is_some));
+                if valid && matches!(capture.sample(last, limits, started.elapsed()), Ok(Some(_))) {
+                    return Ok(Some(Profile { arms, lift }));
+                }
+                capture.anchor = None;
+            }
+        }
+        if started.elapsed() >= Duration::from_secs(90) {
+            return Err(io::Error::other(
+                "No stable validated pose in 90 seconds. Previous calibration retained.",
+            ));
+        }
+        wait(report, 150)?;
+    }
+}
+
 pub fn calibrate(
     root: &Path,
     chip: Option<i32>,
@@ -308,6 +412,12 @@ pub fn calibrate(
         "calibrate" => &[false],
         _ => return Err(io::Error::other("Unknown calibration")),
     };
+    if job == "calibrate" {
+        if let Some(profile) = passive_standard(root, report)? {
+            report(json!({"stage":"Committing verified calibration"}))?;
+            return profile.save(root, &mut || checkpoint(report));
+        }
+    }
     check_fixtures(report, inspect_fixture)?;
     let mut result: Option<Profile> = None;
     for (n, &full) in modes.iter().enumerate() {
@@ -471,6 +581,46 @@ mod tests {
             Side::Right => (173, 3921, 541),
         };
         ArmCalibration::from_fixture(side, pose, limits)
+    }
+
+    #[test]
+    fn standard_recovers_after_outside_samples_without_widening_either_range() {
+        let mut limits = [[(1, 4094, 0); 6]; 2];
+        limits[0][1] = (53, 3800, -456);
+        limits[1][1] = (173, 3921, 541);
+        let mut pose = [[2047; 6]; 2];
+        pose[0][1] = 3810;
+        pose[1][1] = 171;
+        let mut capture = Capture::default();
+        let why = capture.sample(pose, limits, Duration::ZERO).unwrap_err();
+        assert!(why.contains("Left shoulder lift") && why.contains("Right shoulder lift"));
+        pose[0][1] = 3758;
+        pose[1][1] = 239;
+        assert_eq!(
+            capture.sample(pose, limits, Duration::from_secs(1)),
+            Ok(None)
+        );
+        pose[0][1] = 3801;
+        assert!(capture
+            .sample(pose, limits, Duration::from_secs(2))
+            .is_err());
+        pose[0][1] = 3758;
+        assert_eq!(
+            capture.sample(pose, limits, Duration::from_secs(3)),
+            Ok(None)
+        );
+        pose[0][0] += 12;
+        assert_eq!(
+            capture.sample(pose, limits, Duration::from_secs(4)),
+            Ok(None)
+        );
+        let [l, r] = capture
+            .sample(pose, limits, Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert!(l.position(1, 3801).is_err());
+        assert!(r.position(1, 172).is_err());
+        assert!(l.position(1, 3758).is_ok() && r.position(1, 239).is_ok());
     }
 
     #[test]

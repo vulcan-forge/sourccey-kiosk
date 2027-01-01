@@ -257,7 +257,7 @@ impl Guide {
                     else {"The robot will move without recalibrating."};
                 (format!("Test {title}?"),format!("{description} {risk}"),"Start test")
             }
-            Job::Standard=>("Standard calibration".to_owned(), "Both arms will release holding torque. A successful calibration replaces the saved profile.".to_owned(), "Calibrate"),
+            Job::Standard=>("Standard calibration".to_owned(), "Holding torque may release. With torque already off, the robot waits up to 90 seconds for a stable pose. Only a verified calibration replaces the saved profile.".to_owned(), "Calibrate"),
         };
         view.append(&label(&warning, "rk-warn"));
         if job == Job::Qa {
