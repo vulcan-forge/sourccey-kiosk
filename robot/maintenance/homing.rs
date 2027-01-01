@@ -203,7 +203,18 @@ pub(super) fn check_home(root: &Path, report: &mut Report<'_>) -> io::Result<()>
     verify(predicted, predicted, &profile)?;
     for i in 0..2 {
         checkpoint(report)?;
-        ports[i].check_home_settings(old[i], target[i])?;
+        let locks = ports[i].check_home_settings(old[i], target[i])?;
+        // Exercise the readback sequence for each motor without unlocking
+        // EEPROM, writing settings, or creating a calibration journal.
+        for _ in 0..6 {
+            checkpoint(report)?;
+            let port = &mut ports[i];
+            if port.check_home_settings(old[i], target[i])? != locks {
+                return Err(io::Error::other(
+                    "Servo settings changed during homing check",
+                ));
+            }
+        }
     }
     Ok(())
 }

@@ -4,10 +4,10 @@ use crate::calibration::ArmCalibration;
 pub use crate::calibration::Side;
 use std::{
     fs::File,
-    io::{self, Error, ErrorKind, Read, Write},
-    time::Instant,
+    io::{self, Error, ErrorKind},
 };
 mod base;
+mod feetech;
 mod homing;
 pub use base::{body_velocity, wheels, Base, LiftSensor};
 
@@ -56,55 +56,6 @@ fn serial(_: Side) -> io::Result<File> {
     Err(unavailable())
 }
 
-fn checksum(data: &[u8]) -> u8 {
-    !data.iter().copied().fold(0u8, u8::wrapping_add)
-}
-fn packet(id: u8, op: u8, args: &[u8], buf: &mut [u8; 32]) -> usize {
-    let n = args.len();
-    buf[..5].copy_from_slice(&[255, 255, id, n as u8 + 2, op]);
-    buf[5..5 + n].copy_from_slice(args);
-    buf[5 + n] = checksum(&buf[2..5 + n]);
-    n + 6
-}
-fn validate_reply(response: &[u8], id: u8, bytes: usize) -> io::Result<()> {
-    if response.len() != bytes + 6
-        || response[..5] != [255, 255, id, bytes as u8 + 2, 0]
-        || checksum(&response[2..]) != 0
-    {
-        return Err(invalid("invalid Feetech response, checksum or servo fault"));
-    }
-    Ok(())
-}
-fn read_reply(port: &mut File, mut buf: &mut [u8]) -> io::Result<()> {
-    let start = Instant::now();
-    while !buf.is_empty() {
-        if start.elapsed().as_millis() >= 20 {
-            return Err(ErrorKind::TimedOut.into());
-        }
-        match port.read(buf) {
-            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
-            Ok(count) => buf = &mut buf[count..],
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                #[cfg(target_os = "linux")]
-                {
-                    use std::os::fd::AsRawFd;
-                    let mut fd = libc::pollfd {
-                        fd: port.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    // SAFETY: a single live pollfd, owned port, bounded wait.
-                    if unsafe { libc::poll(&mut fd, 1, 2) } < 0 {
-                        return Err(Error::last_os_error());
-                    }
-                }
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
 pub struct Arm {
     side: Side,
     port: File,
@@ -124,58 +75,6 @@ impl Arm {
         let mut arm = Self::open(side)?;
         arm.homing_reads = true;
         Ok(arm)
-    }
-    fn send(&mut self, id: u8, op: u8, args: &[u8]) -> io::Result<()> {
-        let mut msg = [0; 32];
-        let n = packet(id, op, args, &mut msg);
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            // SAFETY: discard stale input before the next transaction.
-            if unsafe { libc::tcflush(self.port.as_raw_fd(), libc::TCIFLUSH) } != 0 {
-                return Err(Error::last_os_error());
-            }
-        }
-        self.port.write_all(&msg[..n])
-    }
-    // Feetech SYNC_READ requests each servo in ID order in one bus cycle.
-    fn read_all<const N: usize>(&mut self, register: u8) -> io::Result<[[u8; N]; 6]> {
-        let first = self.side.first();
-        let mut args = [register, N as u8, 0, 0, 0, 0, 0, 0];
-        for (i, id) in args[2..].iter_mut().enumerate() {
-            *id = first + i as u8;
-        }
-        self.send(254, 0x82, &args)?;
-        let mut data = [0; 6 * 44];
-        let mut values = [[0; N]; 6];
-        let bytes = &mut data[..6 * (N + 6)];
-        match read_reply(&mut self.port, bytes) {
-            // Only the stationary, torque-off commissioning path can afford
-            // a longer transaction. Never replay a write or a servo fault.
-            Err(e) if self.homing_reads && e.kind() == ErrorKind::TimedOut => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                for (i, value) in values.iter_mut().enumerate() {
-                    let id = first + i as u8;
-                    self.send(id, 2, &[register, N as u8])?;
-                    let reply = &mut bytes[..N + 6];
-                    read_reply(&mut self.port, reply).map_err(|err| {
-                        Error::new(
-                            err.kind(),
-                            format!("Motor {id}, register {register}: {err}"),
-                        )
-                    })?;
-                    validate_reply(reply, id, N)?;
-                    value.copy_from_slice(&reply[5..5 + N]);
-                }
-                return Ok(values);
-            }
-            result => result?,
-        }
-        for (i, reply) in bytes.chunks_exact(N + 6).enumerate() {
-            validate_reply(reply, first + i as u8, N)?;
-            values[i].copy_from_slice(&reply[5..5 + N]);
-        }
-        Ok(values)
     }
     pub fn probe(&mut self) -> io::Result<[u16; 6]> {
         let result = self.read_all::<2>(3)?.map(u16::from_le_bytes);
@@ -351,7 +250,10 @@ impl Arm {
 
 #[cfg(test)]
 mod tests {
+    use super::feetech::{packet, validate_reply};
     use super::*;
+    #[cfg(target_os = "linux")]
+    use std::io::{Read, Write};
     #[cfg(target_os = "linux")]
     fn pair() -> (File, File) {
         use std::os::fd::FromRawFd;
@@ -392,7 +294,7 @@ mod tests {
             }
             let mut writes = Vec::new();
             let mut dropped = false;
-            let mut singles = 0;
+            let mut corrupted = false;
             loop {
                 let mut hdr = [0; 4];
                 if source.read_exact(&mut hdr).is_err() {
@@ -410,30 +312,26 @@ mod tests {
                         regs[1][reg..reg + n].copy_from_slice(&body[4..4 + n]);
                         continue;
                     }
-                    0x82 if reg == 55 && writes.len() == 4 && !dropped => {
+                    2 => {}
+                    _ => panic!("unexpected calibration instruction"),
+                }
+                let id = hdr[2];
+                let mut buf = [0; 32];
+                let size = packet(id, 0, &regs[(id - 1) as usize][reg..reg + n], &mut buf);
+                let out = &mut buf[..size];
+                if id == 2 && reg == 55 && writes.len() == 4 {
+                    if !dropped {
                         dropped = true;
                         continue;
                     }
-                    0x82 => {}
-                    2 => {
-                        singles += 1;
+                    if !corrupted {
+                        corrupted = true;
+                        out[size - 1] ^= 1;
                     }
-                    _ => panic!(),
                 }
-                let ids = if hdr[2] == 254 {
-                    &body[3..body.len() - 1]
-                } else {
-                    &hdr[2..3]
-                };
-                let mut out = vec![];
-                for &id in ids {
-                    let mut buf = [0; 32];
-                    let size = packet(id, 0, &regs[(id - 1) as usize][reg..reg + n], &mut buf);
-                    out.extend_from_slice(&buf[..size]);
-                }
-                source.write_all(&out).unwrap();
+                source.write_all(out).unwrap();
             }
-            (writes, singles)
+            (writes, corrupted)
         });
         let mut arm = Arm {
             side: Side::Left,
@@ -449,20 +347,63 @@ mod tests {
         assert_eq!(arm.envelope().unwrap(), new);
         arm.write_home(new, new, &mut || Ok(())).unwrap();
         drop(arm);
-        let (writes, singles) = peer.join().unwrap();
+        let (writes, corrupted) = peer.join().unwrap();
         assert_eq!(writes, [55, 31, 9, 55]);
-        assert!(singles >= 6);
+        assert!(corrupted);
     }
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn missing_homing_reply_falls_back_to_individual_reads_only() {
+    fn homing_stops_on_servo_fault_or_exhausted_read_retries() {
+        for fault in [false, true] {
+            let (mut source, port) = pair();
+            let peer = std::thread::spawn(move || {
+                let mut count = 0;
+                let mut one = [0; 8];
+                while source.read_exact(&mut one).is_ok() {
+                    assert_eq!(&one[2..7], &[7, 4, 2, 55, 1]);
+                    count += 1;
+                    assert!(count <= 6);
+                    let mut buf = [0; 32];
+                    let n = if fault {
+                        packet(7, 8, &[], &mut buf)
+                    } else {
+                        packet(7, 0, &[1], &mut buf)
+                    };
+                    if !fault {
+                        buf[n - 1] ^= 1;
+                    }
+                    source.write_all(&buf[..n]).unwrap();
+                }
+                count
+            });
+            let mut arm = Arm {
+                side: Side::Right,
+                port,
+                enabled: None,
+                homing_reads: true,
+            };
+            let err = arm.read_all::<1>(55).unwrap_err().to_string();
+            drop(arm);
+            assert_eq!(peer.join().unwrap(), if fault { 1 } else { 6 });
+            assert!(err.contains("motor 7, register 55"));
+            assert!(err.contains(if fault {
+                "servo fault 0x08"
+            } else {
+                "checksum mismatch"
+            }));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn missing_homing_reply_retries_individual_reads_only() {
         let (mut source, port) = pair();
         let peer = std::thread::spawn(move || {
-            let mut group = [0; 14];
-            source.read_exact(&mut group).unwrap();
-            assert_eq!(&group[4..7], &[0x82, 55, 1]);
-            // Drop the group response entirely. Only READ_DATA may follow.
+            let mut first = [0; 8];
+            source.read_exact(&mut first).unwrap();
+            assert_eq!(&first[2..7], &[1, 4, 2, 55, 1]);
+            // Drop the first response. Only READ_DATA may follow.
             for id in 1..=6 {
                 let mut one = [0; 8];
                 source.read_exact(&mut one).unwrap();

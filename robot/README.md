@@ -175,8 +175,11 @@ Remove these overrides and restart the idle service after testing.
    encoder coordinate from the old offset without first clearing limits.
    It verifies the saved profile and reads back the settings before completion.
    The existing lift calibration is retained. No powered movement is requested.
-   During stationary homing a timed-out group read falls back to one read
-   per servo. Failed writes are never replayed by that fallback.
+   Stationary homing reads each servo individually. As in the Python bus,
+   a timeout or damaged reply allows up to five read retries. A valid servo
+   fault stops the operation immediately. Reads never replay an EEPROM write.
+   The host journal records transient read errors with motor and register.
+   Normal motion keeps its single grouped read and deadline.
    Check **Robot > Logs** for motor readings and the last job error.
 3. **Advanced** opens the powered calibration dialog. Verify the pose,
    support and clearance, then tap **Calibrate**. The host checks torque
