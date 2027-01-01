@@ -194,16 +194,17 @@ fn touchscreen() {
     assert!(shown("Motion disabled").is_some());
     assert!(shown("Studio access").is_none());
     assert!(!shown("Steering locked").unwrap().is_sensitive());
-    assert!(!shown("↑ Forward").unwrap().is_sensitive());
+    assert!(shown("↑ Forward").is_none());
     assert!(!robot::key(gdk::Key::w, true));
     LOCKED.store(false, std::sync::atomic::Ordering::SeqCst);
     for _ in 0..40 {
         settle();
-        if shown("Start steering").is_some_and(|l| l.is_sensitive()) {
+        if shown("Start Robot").is_some_and(|l| l.is_sensitive()) {
             break;
         }
     }
-    tap(root, "Start steering");
+    assert!(shown("↑ Forward").is_none());
+    tap(root, "Start Robot");
     assert!(COMMANDS.lock().unwrap().is_empty());
     assert!(shown("↑ Forward").unwrap().is_sensitive());
     assert!(ACTIVE.load(std::sync::atomic::Ordering::SeqCst));
@@ -227,8 +228,13 @@ fn touchscreen() {
     }
     tap(root, "Stop Robot");
     assert!(!ACTIVE.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(shown("↑ Forward").is_none());
     tap(root, "Calibrate");
     assert_eq!(shell::route(), "calibrate");
+    tap(root, "Advanced   ›");
+    assert!(shown("Advanced calibration").is_some());
+    assert!(!ACTIVE.load(std::sync::atomic::Ordering::SeqCst));
+    tap(root, "Close");
     tap(root, "Settings");
     tap(root, "Calibration");
     assert_eq!(shell::route(), "calibrate");

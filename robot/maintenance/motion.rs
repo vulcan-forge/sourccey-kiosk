@@ -343,32 +343,80 @@ impl Capture {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum CaptureMode {
+    Inspect,
+    SaveIfReleased,
+    Supervised,
+}
+
+// A first tap can measure with either torque state. A scan cannot fall
+// through to a torque release or powered sweep, even after a retry.
+pub(super) fn measure(root: &Path, save: bool, report: &mut Report<'_>) -> io::Result<()> {
+    if let Some(profile) = passive_capture(
+        root,
+        report,
+        if save {
+            CaptureMode::SaveIfReleased
+        } else {
+            CaptureMode::Inspect
+        },
+    )? {
+        report(json!({"stage":"Saving verified calibration"}))?;
+        return profile.save(root, &mut || checkpoint(report));
+    }
+    report(json!({"stage":"Measurement complete","result":"measured"}))
+}
+
 // None is possible only at entry, before sampling, when a supported
 // torque release still requires the original supervised procedure.
 fn passive_standard(root: &Path, report: &mut Report<'_>) -> io::Result<Option<Profile>> {
+    passive_capture(root, report, CaptureMode::Supervised)
+}
+
+fn passive_capture(
+    root: &Path,
+    report: &mut Report<'_>,
+    mode: CaptureMode,
+) -> io::Result<Option<Profile>> {
     checkpoint(report)?;
     let mut left = Arm::open(Side::Left)?;
     let mut right = Arm::open(Side::Right)?;
     let limits = [left.envelope()?, right.envelope()?];
-    if !left.released()? || !right.released()? {
+    let torque_off = [left.released()?, right.released()?];
+    let released = torque_off == [true, true];
+    if !released && mode == CaptureMode::Supervised {
         return Ok(None);
     }
     let mut capture = Capture::default();
     let started = Instant::now();
     loop {
         checkpoint(report)?;
-        if !left.released()? || !right.released()? {
+        if [left.released()?, right.released()?] != torque_off {
             return Err(io::Error::other(
                 "Torque changed during passive calibration",
             ));
         }
         let pose = [left.raw()?, right.raw()?];
         match capture.sample(pose, limits, started.elapsed()) {
-            Err(detail) => report(json!({"stage":"Waiting for calibration pose","detail":detail}))?,
-            Ok(None) => report(
-                json!({"stage":"Checking pose stability","detail":"Reading both arms with torque off."}),
-            )?,
+            Err(detail) => {
+                let stage = if released {
+                    "Waiting for alignment · torque off"
+                } else {
+                    "Holding torque active · do not force joints"
+                };
+                report(json!({"stage":stage,"detail":detail}))?;
+                if started.elapsed() >= Duration::from_secs(90) {
+                    return Err(io::Error::other(detail));
+                }
+            }
+            Ok(None) => {
+                report(json!({"stage":"Checking pose stability","detail":"Reading both arms."}))?
+            }
             Ok(Some(arms)) => {
+                if !released || mode == CaptureMode::Inspect {
+                    return Ok(None);
+                }
                 let lift = calibrate_lift(root, None, false, report)?;
                 if [left.envelope()?, right.envelope()?] != limits
                     || !left.released()?
@@ -589,7 +637,7 @@ mod tests {
         limits[0][1] = (53, 3800, -456);
         limits[1][1] = (173, 3921, 541);
         let mut pose = [[2047; 6]; 2];
-        pose[0][1] = 3810;
+        pose[0][1] = 3813;
         pose[1][1] = 171;
         let mut capture = Capture::default();
         let why = capture.sample(pose, limits, Duration::ZERO).unwrap_err();

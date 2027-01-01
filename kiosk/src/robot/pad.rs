@@ -280,6 +280,7 @@ impl Pad {
     pub(super) fn disconnect(&self) {
         self.stop_input();
         self.session.replace(Session::default());
+        self.card.set_visible(false);
     }
 
     pub(super) fn render(&self, s: &Value) {
@@ -305,11 +306,8 @@ impl Pad {
         if !key.is_empty() && !can_drive(s, &session.epoch, key) {
             self.stop_input();
         }
-        // Keep the layout stable while starting. Never give the preview input
-        // focus or accept a direction until the host confirms this session.
-        let live = actions(s);
-        self.card
-            .set_visible(live || (valid && s["mode"] == "observe"));
+        let live = valid && actions(s) && s["stopping"] != true && !running(s);
+        self.card.set_visible(live);
         let message = if !live {
             ""
         } else if matches!(text(&control(s)["owner"]), "lan" | "cloud") {
@@ -322,7 +320,7 @@ impl Pad {
             ""
         };
         notice(&self.blocked, message);
-        self.manual.set_visible(message.is_empty());
+        self.manual.set_visible(live && message.is_empty());
         self.manual.set_sensitive(live && message.is_empty());
         for (&(key, _), b) in KEYS.iter().zip(&self.buttons) {
             b.set_sensitive(key.is_empty() || can_drive(s, &session.epoch, key));

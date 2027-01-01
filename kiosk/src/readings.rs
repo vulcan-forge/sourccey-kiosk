@@ -235,10 +235,32 @@ fn valid_pack(b: &Value) -> bool {
                 .as_f64()
                 .is_some_and(|n| (0.0..90.).contains(&n)))
 }
+// RC39 suppresses the percentage when the raw remaining counter is
+// just above full. Require agreement with both filtered gauge readings.
+fn full_pack_overrun(b: &Value) -> bool {
+    let Some((left, full)) = b["unfiltered_remaining_mah"]
+        .as_u64()
+        .zip(b["unfiltered_full_charge_mah"].as_u64())
+    else {
+        return false;
+    };
+    b["filtered_state_of_charge"] == 100
+        && b["filtered_max_capacity_ah"]
+            .as_f64()
+            .is_some_and(|v| v > 0. && v < 65.535)
+        && b["filtered_remaining_capacity_ah"] == b["filtered_max_capacity_ah"]
+        && left < u64::from(u16::MAX)
+        && left > full
+        && (left - full) * 200 < full
+}
+
 fn percent(b: &Value) -> Option<u8> {
+    if b["charge_conflict"] == true {
+        return (valid_pack(b) && full_pack_overrun(b)).then_some(100);
+    }
     b["state_of_charge"]
         .as_f64()
-        .filter(|n| valid_pack(b) && b["charge_conflict"] != true && (0.0..=100.).contains(n))
+        .filter(|n| valid_pack(b) && (0.0..=100.).contains(n))
         .map(|n| n.round() as u8)
 }
 fn battery_level(b: &Value, approximate: bool) -> String {
@@ -257,7 +279,7 @@ fn battery(b: &Value) {
     let valid = valid_pack(b);
     let value = percent(b);
     let current = b["current_a"].as_f64().filter(|_| valid);
-    let conflict = b["charge_conflict"] == true;
+    let conflict = b["charge_conflict"] == true && value.is_none();
     let charging = current.is_some_and(|v| v > 0.) && !conflict;
     let left = b["remaining_capacity_ah"].as_f64();
     let full = b["max_capacity_ah"].as_f64();
@@ -689,6 +711,11 @@ pub fn check_hardware_widgets() {
             text
         );
     }
+    let overrun = full_pack_fixture();
+    battery(&overrun);
+    let gauge = get("home-battery-level").unwrap().as_type::<gtk::Label>();
+    assert_eq!(gauge.text(), "≈100%");
+    assert!(gauge.label().contains("#34d399"));
     // First open must populate a previously cached level and icon even
     // when the next sample is identical.
     assert!(get("battery").is_none());
@@ -722,6 +749,16 @@ pub fn check_hardware_widgets() {
 }
 
 #[cfg(test)]
+fn full_pack_fixture() -> Value {
+    serde_json::json!({"age_s":2.4,"healthy":true,"voltage":13.928,"state_of_charge":-1,
+        "charge_conflict":true,"max_error":3,"chem_id":0x4203,
+        "remaining_capacity_ah":-1,"max_capacity_ah":-1,
+        "filtered_state_of_charge":100,"filtered_remaining_capacity_ah":12.572,
+        "filtered_max_capacity_ah":12.572,"unfiltered_remaining_mah":12573,
+        "unfiltered_full_charge_mah":12560})
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -743,6 +780,24 @@ mod tests {
         b["age_s"] = json!(15);
         assert!(!connected_pack(&b));
         assert_eq!(battery_level(&b, true), NA);
+    }
+    #[test]
+    fn full_charge_recovery_requires_fresh_consistent_counters() {
+        let b = full_pack_fixture();
+        assert_eq!(percent(&b), Some(100));
+        for (key, n) in [
+            ("age_s", 15),
+            ("unfiltered_remaining_mah", 12623),
+            ("filtered_state_of_charge", 99),
+            ("filtered_remaining_capacity_ah", 11),
+            ("unfiltered_full_charge_mah", 0),
+            ("chem_id", 0),
+            ("max_error", 90),
+        ] {
+            let mut invalid = b.clone();
+            invalid[key] = json!(n);
+            assert_eq!(percent(&invalid), None, "{key}");
+        }
     }
     #[test]
     fn invalid_or_stale_gauge_never_displays_a_percent() {

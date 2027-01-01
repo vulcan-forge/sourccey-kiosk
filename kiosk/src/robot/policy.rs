@@ -107,6 +107,34 @@ pub(super) fn studio_state(s: &Value, key: &str) -> &'static str {
     }
 }
 
+pub(super) fn travel_report(s: &Value) -> String {
+    s["sample"]["motors"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, motor)| {
+            let fault = &motor["outside_travel"];
+            Some(format!(
+                "{} · {} ticks (saved {}–{})",
+                name.replace('_', " "),
+                fault["ticks"].as_u64()?,
+                fault["min"].as_u64()?,
+                fault["max"].as_u64()?
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(super) fn calibration_needed(s: &Value) -> bool {
+    observing(s)
+        && !control(s)["start_blocker"].is_null()
+        && Job::Standard.allowed(s)
+        && s["sample"]["motors"]
+            .as_object()
+            .is_some_and(|motors| motors.values().any(|m| m["outside_travel"].is_object()))
+}
+
 pub(super) fn can_start(s: &Value) -> bool {
     current(s)
         && control(s)["start_blocker"].is_null()
@@ -252,6 +280,32 @@ impl Job {
     }
 }
 
+// A first tap cannot authorize torque release or a powered sweep.
+pub(super) fn capture_request(job: Job, s: &Value) -> Option<Value> {
+    if s["passive_calibration"] != true || !Job::Standard.allowed(s) {
+        return None;
+    }
+    let op = match job {
+        Job::Standard => "captureCalibration",
+        Job::Full => "inspectCalibration",
+        _ => return None,
+    };
+    Some(json!({"op":op,"confirmed":true,"epoch":s["epoch"]}))
+}
+
+pub(super) fn measured_job(s: &Value) -> Option<Job> {
+    let report = &s["maintenance"];
+    if report["result"] != "measured" || s["passive_calibration"] != true {
+        return None;
+    }
+    let job = match text(&report["job"]) {
+        "captureCalibration" => Job::Standard,
+        "inspectCalibration" => Job::Full,
+        _ => return None,
+    };
+    job.allowed(s).then_some(job)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +324,29 @@ mod tests {
         assert!(arm(&s, &[]).is_none());
         s["sample"]["control"]["start_blocker"] = Value::Null;
         assert!(arm(&s, &[]).is_some());
+    }
+
+    #[test]
+    fn blocked_shoulders_offer_inspection_without_authorizing_motion() {
+        let mut s = host();
+        s["sample"]["control"]["start_blocker"] = json!("Arm checks failed");
+        s["sample"]["motors"] =
+            json!({"left_shoulder_lift":{"outside_travel":{"ticks":3806,"min":53,"max":3595}}});
+        s["passive_calibration"] = json!(true);
+        s["lift_configured"] = json!(false);
+        assert_eq!(
+            travel_report(&s),
+            "left shoulder lift · 3806 ticks (saved 53–3595)"
+        );
+        assert!(calibration_needed(&s));
+        assert!(arm(&s, &[]).is_none());
+        assert_eq!(
+            capture_request(Job::Full, &s).unwrap()["op"],
+            "inspectCalibration"
+        );
+        assert!(!Job::Full.allowed(&s));
+        s["stopping"] = json!(true);
+        assert!(!calibration_needed(&s));
     }
 
     #[test]
@@ -301,6 +378,31 @@ mod tests {
         assert_eq!(chord(&["a", "w"]), "wa");
         assert_eq!(chord(&["a", "d"]), "");
         assert_eq!(chord(&["w", "a", "s"]), "");
+    }
+
+    #[test]
+    fn first_tap_never_authorizes_movement_or_promotes_a_failed_scan() {
+        let mut s = host();
+        assert!(capture_request(Job::Standard, &s).is_none());
+        s["passive_calibration"] = json!(true);
+        s["lift_configured"] = json!(false);
+        for (job, op) in [
+            (Job::Standard, "captureCalibration"),
+            (Job::Full, "inspectCalibration"),
+        ] {
+            let req = capture_request(job, &s).unwrap();
+            assert_eq!(req, json!({"op":op,"epoch":"A","confirmed":true}));
+            s["maintenance"] = json!({"job":op,"result":"failed"});
+            assert!(measured_job(&s).is_none());
+            s["maintenance"]["result"] = json!("measured");
+            assert_eq!(measured_job(&s).is_some(), job == Job::Standard);
+            s["lift_configured"] = json!(true);
+            assert!(measured_job(&s) == Some(job));
+            assert!(job.request(&s, "A", false).is_none());
+            s["lift_configured"] = json!(false);
+        }
+        s["stopping"] = json!(true);
+        assert!(capture_request(Job::Full, &s).is_none());
     }
 
     #[test]

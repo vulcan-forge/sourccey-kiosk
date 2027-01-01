@@ -135,7 +135,12 @@ mod station {
             if motion && !motion_allowed {
                 return Err("Motor maintenance requires the installed Kiosk host.");
             }
-            if motion && job != "untorque" {
+            if motion
+                && !matches!(
+                    job,
+                    "untorque" | "captureCalibration" | "inspectCalibration"
+                )
+            {
                 if r["poseReady"] != true {
                     return Err("Confirm the calibration pose.");
                 }
@@ -159,7 +164,7 @@ mod station {
             let now = Instant::now();
             let deadline = now
                 + Duration::from_secs(match job {
-                    "calibrate" => 120,
+                    "calibrate" | "captureCalibration" | "inspectCalibration" => 120,
                     "untorque" => 10,
                     _ => 600,
                 });
@@ -281,6 +286,15 @@ mod station {
                 }) {
                     self.preview = json!({"stage":self.status["stage"],"points":points});
                 }
+            }
+            if update["result"] == "measured"
+                && matches!(
+                    self.status["job"].as_str(),
+                    Some("captureCalibration" | "inspectCalibration")
+                )
+            {
+                self.finish("measured", "");
+                return;
             }
             if let Some(result @ ("passed" | "failed" | "cancelled")) = update["result"].as_str() {
                 self.finish(result, &error);
@@ -456,7 +470,8 @@ mod station {
                 "maintenancePulse" => {
                     jobs.pulse(r["session"].as_str().ok_or("Missing session")?, ready)
                 }
-                "qa" | "qaSection" | "calibrate" | "full" | "untorque" => {
+                "qa" | "qaSection" | "calibrate" | "full" | "untorque" | "captureCalibration"
+                | "inspectCalibration" => {
                     if !ready || r["confirmed"] != true || r["epoch"] != self.epoch {
                         return Err("Confirm the current session with actions off.");
                     }
@@ -506,7 +521,7 @@ mod station {
                     Ok((
                         json!({"protocol":1,"epoch":self.epoch,"mode":mode,"stopping":stopping,
                             "message":message,"sample":if fresh{self.sample.clone()}else{json!({})},
-                            "lift_configured":self.lift_configured,"maintenance_available":!self.paused,"maintenance_handoff":true,
+                            "passive_calibration":true,"lift_configured":self.lift_configured,"maintenance_available":!self.paused,"maintenance_handoff":true,
                             "untorque_available":ready && !running && self.motion_allowed,
                             "maintenance":jobs.status,"qa_sections":SECTIONS,"qa_results":jobs.results,
                             "pair_prompt":self.prompt.as_ref().filter(|(_,until)|ready && !running && Instant::now()<*until).map(|(s,_)|s),
@@ -752,6 +767,25 @@ mod tests {
         assert_eq!(view["sample"], json!({}));
         assert!(!s.jobs.lock().unwrap().alive("new"));
     }
+    #[test]
+    fn passive_measurement_never_promotes_to_a_powered_job() {
+        for op in ["captureCalibration", "inspectCalibration"] {
+            let mut s = watching();
+            s.motion_allowed = true;
+            let req = json!({"op":op,"epoch":"first","confirmed":true});
+            assert!(s.request(&req, 10., 0, token).unwrap().1.is_none());
+            let packet = s.request(&pulse(), 10., 0, token).unwrap().1.unwrap();
+            assert_eq!(packet["maintenance"], op);
+            let mut jobs = s.jobs.lock().unwrap();
+            jobs.report("new", json!({"result":"measured"}));
+            jobs.report("new", json!({"result":"passed"}));
+            assert!(!jobs.alive("new"));
+            drop(jobs);
+            let status = s.request(&json!({"op":"status"}), 10., 0, token).unwrap().0;
+            assert_eq!(status["maintenance"]["result"], "measured");
+        }
+    }
+
     #[test]
     fn installed_host_can_calibrate_without_powered_gpio() {
         assert!(!installed_host(std::path::Path::new(
@@ -1353,6 +1387,8 @@ mod linux {
                                     "remote"
                                         | "untorque"
                                         | "calibrate"
+                                        | "captureCalibration"
+                                        | "inspectCalibration"
                                         | "full"
                                         | "qa"
                                         | "qaSection"

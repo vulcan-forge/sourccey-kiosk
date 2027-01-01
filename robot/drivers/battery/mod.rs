@@ -26,10 +26,18 @@ pub(crate) fn read(bus: &impl Bus) -> io::Result<Value> {
     // inconsistent. A charge conflict does not imply a disconnected gauge.
     let raw_left = word(0x68).ok();
     let raw_full = word(0x6a).ok();
+    // The two capacity counters can cross at full charge. Accept only
+    // readings that still round to the same whole percent on both pairs.
+    let at_full = soc == 100 && full != u16::MAX && left == full && full > 0;
     let raw = raw_left
         .zip(raw_full)
-        .filter(|(a, b)| *b > 0 && *b < u16::MAX && a <= b)
-        .map(|(a, b)| 100. * a as f64 / b as f64);
+        .filter(|(a, b)| {
+            *b > 0
+                && *b < u16::MAX
+                && *a < u16::MAX
+                && (a <= b || (at_full && u32::from(a - b) * 200 < u32::from(*b)))
+        })
+        .map(|(a, b)| 100. * a.min(b) as f64 / b as f64);
     let conflict =
         full == 0 || left > full || soc > 100 || !raw.is_some_and(|r| (r - soc as f64).abs() < 15.);
     let mut data = json!({
@@ -60,6 +68,35 @@ pub(crate) fn read(bus: &impl Bus) -> io::Result<Value> {
 mod tests {
     use super::*;
     struct Gauge(u16, u16);
+    struct Full(u16);
+    impl Bus for Full {
+        fn read<const N: usize>(&self, a: u8, r: u8) -> io::Result<[u8; N]> {
+            let word: u16 = match r {
+                2 => 100,
+                4 | 6 => 12572,
+                0x68 => self.0,
+                0x6a => 12560,
+                _ => return Gauge(0, 13928).read(a, r),
+            };
+            Ok(word.to_le_bytes()[..N].try_into().unwrap())
+        }
+        fn write(&self, a: u8, v: &[u8]) -> io::Result<()> {
+            Gauge(0, 13928).write(a, v)
+        }
+    }
+    #[test]
+    fn full_pack_allows_only_sub_half_percent_overrun() {
+        for left in [12560, 12573, 12622] {
+            let d = read(&Full(left)).unwrap();
+            assert_eq!(d["charge_conflict"], false);
+            assert_eq!(d["state_of_charge"], 100);
+            assert_eq!(d["unfiltered_remaining_mah"], left);
+            assert_eq!(d["unfiltered_state_of_charge"], 100.);
+        }
+        for left in [12623, u16::MAX] {
+            assert_eq!(read(&Full(left)).unwrap()["charge_conflict"], true);
+        }
+    }
     impl Bus for Gauge {
         fn read<const N: usize>(&self, a: u8, r: u8) -> io::Result<[u8; N]> {
             assert_eq!(a, 0x55);

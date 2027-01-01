@@ -39,7 +39,7 @@ impl Controls {
         update.set_sensitive(false);
         update.set_hexpand(true);
         let start = row(10);
-        let start_text = Label::new(Some("Start steering"));
+        let start_text = Label::new(Some("Start Robot"));
         start.append(&glyph("play", 20, "#ffffff"));
         start.append(&start_text);
         let stop = row(10);
@@ -264,7 +264,7 @@ impl Controls {
         match self.target.get() {
             Some((false, _)) => false,
             Some((true, _)) => remote,
-            None => remote || can_start(s),
+            None => remote || can_start(s) || calibration_needed(s),
         }
     }
 
@@ -272,6 +272,11 @@ impl Controls {
         let status = self.status.borrow();
         let s = status.fresh();
         if !self.update.is_mapped() || !self.allowed(s) {
+            return;
+        }
+        if calibration_needed(s) {
+            drop(status);
+            navigate("calibrate");
             return;
         }
         let enable = s["mode"] != "remote";
@@ -329,14 +334,20 @@ impl Controls {
         let locked = !control(s)["start_blocker"].is_null() && !remote;
         self.start_text.set_text(if s["mode"] == "disarming" {
             "Stopping Robot…"
+        } else if calibration_needed(s) {
+            "Start Robot · Check pose"
         } else if locked {
             "Steering locked"
         } else if self.busy.get() || matches!(self.target.get(), Some((true, _))) {
             "Starting…"
         } else {
-            "Start steering"
+            "Start Robot"
         });
-        style(&self.update, "rk-start", !remote && !locked);
+        style(
+            &self.update,
+            "rk-start",
+            !remote && (!locked || calibration_needed(s)),
+        );
         style(&self.update, "rk-stop", remote);
         self.update.set_sensitive(self.allowed(s));
         notice(
@@ -351,6 +362,8 @@ impl Controls {
             &self.message,
             if s.is_null() {
                 "Robot service unavailable."
+            } else if calibration_needed(s) {
+                "Start opens calibration. After saving a valid pose, return here to start the robot."
             } else if locked && text(&s["message"]).is_empty() {
                 text(&control(s)["start_blocker"])
             } else if parts(s).is_none() {
@@ -379,7 +392,10 @@ impl Controls {
             &if faults.is_empty() {
                 String::new()
             } else {
-                format!("Outside calibrated range · {}", faults.join(", "))
+                format!(
+                    "Outside saved range · {}. Calibration is available with steering off.",
+                    faults.join(", ")
+                )
             },
         );
         let list = parts(s);

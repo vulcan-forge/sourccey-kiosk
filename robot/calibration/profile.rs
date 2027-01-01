@@ -171,12 +171,24 @@ impl ArmCalibration {
             let base = i32::from(pose[i]) - anchor;
             let low = (nominal[i].0 + base).max(i32::from(lo)).max(1);
             let high = (nominal[i].1 + base).min(i32::from(hi)).min(4094);
-            if !(low..=high).contains(&i32::from(pose[i]))
-                || high - low < (nominal[i].1 - nominal[i].0) * 9 / 10
-            {
+            let needed = (nominal[i].1 - nominal[i].0) * 9 / 10;
+            if !(low..=high).contains(&i32::from(pose[i])) || high - low < needed {
+                // Invert the overlap check to show the operator the usable pose
+                // interval. Never move the servo or change its programmed limits.
+                let min = i32::from(lo).max(1);
+                let max = i32::from(hi).min(4094);
+                let from = min.max(min + needed - nominal[i].1 + anchor);
+                let to = max.min(max - needed - nominal[i].0 + anchor);
+                let why = if max - min < needed || from > to {
+                    "insufficient programmed travel. Check servo setup".to_owned()
+                } else {
+                    format!("check alignment (fixture window {from}..{to})")
+                };
                 return Err(io::Error::other(format!(
-                    "{side:?} {} fixture has insufficient usable travel within the encoder and servo limits",
-                    JOINTS[i]
+                    "{side:?} {} (ID {}): {} ticks, {why}",
+                    JOINTS[i].replace('_', " "),
+                    side.first() + i as u8,
+                    pose[i]
                 )));
             }
             doc[JOINTS[i]] = json!(Motor {
@@ -217,6 +229,29 @@ mod tests {
         pose[1] = if side == Side::Left { 3800 } else { 296 };
         ArmCalibration::from_fixture(side, pose, [(1, 4094, 0); 6]).unwrap()
     }
+    #[test]
+    fn misaligned_pan_reports_the_window_without_extending_travel() {
+        let mut pose = [2047; 6];
+        pose[1] = 296;
+        pose[0] = 1024;
+        let mut limits = [(1, 4094, 0); 6];
+        limits[0] = (980, 3108, 0);
+        let why = ArmCalibration::from_fixture(Side::Right, pose, limits)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            why.contains("Right shoulder pan") && why.contains("fixture window 1834..2260"),
+            "{why}"
+        );
+        for ticks in [1833, 1834, 2260, 2261] {
+            pose[0] = ticks;
+            assert_eq!(
+                ArmCalibration::from_fixture(Side::Right, pose, limits).is_ok(),
+                (1834..=2260).contains(&ticks)
+            );
+        }
+    }
+
     #[test]
     fn fixture_does_not_cross_seams() {
         assert!(ArmCalibration::from_fixture(Side::Right, [1024; 6], [(1, 4094, 0); 6]).is_err());

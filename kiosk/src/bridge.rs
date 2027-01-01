@@ -130,6 +130,8 @@ mod tests {
             "remote",
             "qa",
             "calibrate",
+            "captureCalibration",
+            "inspectCalibration",
             "untorque",
             "maintenancePulse",
             "hotspotSecret",

@@ -54,6 +54,9 @@ impl Bench<'_> {
             return Err(io::Error::other("Unknown QA section"));
         }
         match job {
+            "captureCalibration" | "inspectCalibration" => {
+                return motion::measure(self.root, job == "captureCalibration", report)
+            }
             "untorque" => return motion::release(report),
             "calibrate" | "full" => return motion::calibrate(self.root, self.chip, job, report),
             "qa" => {}
