@@ -5,12 +5,13 @@
 <h1 align="center">Sourccey Kiosk</h1>
 
 <p align="center">
-  <strong>Sourccey is the #1 robot for developers.</strong>
+  Meet Sourccey. Your friendly developer robot.<br>
+  <strong>Sourccey is the #1 robot for developers!</strong>
 </p>
 
 <p align="center">
-  Give your AI agent read-only access to robot health metrics over MCP.<br>
-  Calibrate the arms, check hardware, and take full control of the drive and lift from the touchscreen.
+  Give your AI agent access to robot health metrics over MCP.<br>
+  Calibrate the arms, check hardware, and take full control of the robot from the touchscreen.
 </p>
 
 <p align="center">
@@ -25,15 +26,38 @@
   <a href="docs/screenshots/qa.png"><img src="docs/screenshots/qa.png" width="760" alt="Sourccey’s Robot QA screen showing the starting pose, arm alignment instructions and individual tests"></a>
 </p>
 
-<p align="center">
-  <a href="https://vulcanrobotics.ai/">Meet Sourccey.</a> Your friendly developer robot.
-</p>
-
 ## Connect an agent
 
-Try asking your agent to investigate a slow camera preview.
+### Set up Sourccey Kiosk with your AI agent
 
-> Take five device snapshots while the preview is open and five after I close it. Compare CPU usage, RAM usage and temperature. Flag missing readings and tell me what to measure next.
+1. Power on your robot and make sure you can reach its Raspberry Pi over SSH.
+2. **Copy the prompt below** into an AI agent with terminal access. Replace `robot-host` with your SSH alias or `user@hostname`.
+3. Review the agent’s plan before approving installation. Keep passwords and private keys out of chat.
+
+```text
+Set up Sourccey Kiosk on my robot over SSH at robot-host.
+Use https://github.com/vulcan-forge/sourccey-kiosk and read docs/pi-install.md.
+
+If the kiosk is installed, use it without reinstalling. For a fresh Pi,
+clone the repo on the Pi and run python3 setup/setup.py --preflight
+from the repo root. Confirm the robot is idle and show me the plan
+before I approve installing the latest signed release with --latest-stable.
+Preserve pairing and calibration. Do not enable motion.
+
+Follow docs/performance.md to connect this agent to the read-only MCP server.
+Call get_device_stats and show me CPU usage, RAM usage and temperature.
+```
+
+> [!TIP]
+> **Already running Sourccey Kiosk?** Use the same prompt. Your agent can connect to the installed kiosk without reinstalling it.
+
+### Try your first health check
+
+If a camera preview feels slow, ask your agent to compare the Pi’s workload.
+
+> Take five device snapshots while the preview is open. Wait for me to close it, then take five more. Compare CPU usage, RAM usage and temperature. Flag missing readings and tell me what to measure next.
+
+### Configure MCP manually
 
 On a provisioned robot, the built-in **Model Context Protocol (MCP)** server exposes one read-only tool, `get_device_stats`. Call it with `{}` for a fresh snapshot. It runs over standard input and output without opening a network port, requesting motor control or requiring `sudo`.
 
