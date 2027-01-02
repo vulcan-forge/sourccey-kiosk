@@ -5,8 +5,12 @@
 <h1 align="center">Sourccey Kiosk</h1>
 
 <p align="center">
-  <strong>Sourccey is our #1 robot for developers.</strong><br>
-  Give your AI agent live Raspberry Pi stats over MCP. Calibrate the arms, check hardware and run QA from the touchscreen.
+  <strong>Sourccey is the #1 robot for developers.</strong>
+</p>
+
+<p align="center">
+  Give your AI agent read-only access to robot health metrics over MCP.<br>
+  Calibrate the arms, check hardware, and take full control of the drive and lift from the touchscreen.
 </p>
 
 <p align="center">
@@ -19,6 +23,10 @@
 
 <p align="center">
   <a href="docs/screenshots/qa.png"><img src="docs/screenshots/qa.png" width="760" alt="Sourccey’s Robot QA screen showing the starting pose, arm alignment instructions and individual tests"></a>
+</p>
+
+<p align="center">
+  <a href="https://vulcanrobotics.ai/">Meet Sourccey.</a> Your friendly developer robot.
 </p>
 
 ## Connect an agent
