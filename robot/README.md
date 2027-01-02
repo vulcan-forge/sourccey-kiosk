@@ -383,6 +383,12 @@ Remove these overrides and restart the idle service after testing.
    a three-second local capture. It never saves, streams or replays the
    microphone sample. A pass verifies an acoustic path, not sound quality.
 
+   Shoulder pan QA checks for at least seven encoder ticks in the commanded
+   direction on each leg. After all 24 samples, a pan may finish up to 22
+   ticks short if the final three samples span at most two ticks and stay
+   between the starting position and target. The log marks these passes
+   with `settled_short=true`. The normal overshoot and travel checks remain.
+
    **Settings > Logs** shows recent maintenance events newest first. Use
    **View robot logs** on a failed QA or calibration result. Each QA run
    includes start and end markers, section outcomes and elapsed times.

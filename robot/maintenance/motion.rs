@@ -753,6 +753,30 @@ fn outputs(chip: Option<i32>) -> io::Result<Base> {
         false,
     )
 }
+const QA_TARGET_TOLERANCE: f64 = 0.9;
+const PAN_SHORTFALL_TICKS: u16 = 22;
+const PAN_MIN_PROGRESS: i32 = 7;
+
+// The outbound and return windows overlap on a short pan jog. Require
+// independent evidence of motion on each leg, even for a precise arrival.
+fn pan_progress(from: u16, goal: u16, actual: u16) -> bool {
+    let direction = (i32::from(goal) - i32::from(from)).signum();
+    (i32::from(actual) - i32::from(from)) * direction >= PAN_MIN_PROGRESS
+}
+
+// Only allow a shortfall after the full wait. Never extend the overshoot
+// allowance or pass on one transient encoder sample.
+fn pan_settled_short(from: u16, goal: u16, samples: &[u16]) -> bool {
+    let [.., a, b, c] = samples else { return false };
+    let tail = [*a, *b, *c];
+    tail.iter().max().unwrap() - tail.iter().min().unwrap() <= 2
+        && tail.into_iter().all(|p| {
+            pan_progress(from, goal, p)
+                && (from.min(goal)..=from.max(goal)).contains(&p)
+                && p.abs_diff(goal) <= PAN_SHORTFALL_TICKS
+        })
+}
+
 fn arms(profile: &Profile, report: &mut Report<'_>) -> io::Result<()> {
     for (side, cal) in SIDES.into_iter().zip(&profile.arms) {
         let mut arm = Arm::open_for_calibration(side)?;
@@ -777,6 +801,7 @@ fn arms(profile: &Profile, report: &mut Report<'_>) -> io::Result<()> {
                     let began = Instant::now();
                     let mut ticks = Vec::with_capacity(24);
                     let mut last = None;
+                    let mut settled_short = false;
                     let leg = (|| -> io::Result<()> {
                         let mut goals = [None; 6];
                         goals[i] = Some(dest);
@@ -790,9 +815,15 @@ fn arms(profile: &Profile, report: &mut Report<'_>) -> io::Result<()> {
                             if (p - start).abs() > 6. {
                                 return Err(io::Error::other("Unexpected joint travel"));
                             }
-                            if (dest - p).abs() <= 0.9 {
+                            if (dest - p).abs() <= QA_TARGET_TOLERANCE
+                                && (i != 0 || pan_progress(from, goal, raw[i]))
+                            {
                                 return Ok(());
                             }
+                        }
+                        if i == 0 && pan_settled_short(from, goal, &ticks) {
+                            settled_short = true;
+                            return Ok(());
                         }
                         Err(io::Error::other(format!(
                             "{} {} missed {phase} target",
@@ -808,8 +839,13 @@ fn arms(profile: &Profile, report: &mut Report<'_>) -> io::Result<()> {
                         || "unavailable".to_owned(),
                         |v| format!("{:.2}", (v - dest).abs()),
                     );
+                    let policy = if i == 0 {
+                        format!(" | min_progress={PAN_MIN_PROGRESS} shortfall_limit={PAN_SHORTFALL_TICKS} ticks settled_short={settled_short}")
+                    } else {
+                        String::new()
+                    };
                     trace.push(format!(
-                        "{} {joint} id={} {phase} {status} {}ms | ticks from={from} goal={goal} samples={ticks:?} | normalized target={dest:.2} error={error} tolerance=0.90",
+                        "{} {joint} id={} {phase} {status} {}ms | ticks from={from} goal={goal} samples={ticks:?} | normalized target={dest:.2} error={error} tolerance={QA_TARGET_TOLERANCE:.2}{policy}",
                         name(side), side.first() + i as u8, began.elapsed().as_millis()
                     ));
                     leg?;

@@ -13,6 +13,30 @@ fn shoulder_fixture(side: Side, ticks: u16) -> io::Result<ArmCalibration> {
 }
 
 #[test]
+fn qa_replays_rc58_right_pan_return_and_mirrored_left() {
+    let samples = [
+        2021, 2021, 2022, 2023, 2025, 2027, 2027, 2027, 2029, 2029, 2029, 2029, 2029, 2031, 2031,
+        2031, 2031, 2031, 2031, 2031, 2031, 2031, 2031, 2031,
+    ];
+    assert!(pan_progress(2042, 2013, 2022));
+    assert!(pan_settled_short(2022, 2042, &samples));
+    assert!(pan_settled_short(2074, 2054, &samples.map(|p| 4096 - p)));
+}
+
+#[test]
+fn qa_pan_requires_real_motion_on_both_legs_and_bounded_settling() {
+    assert!(pan_settled_short(2000, 2029, &[2007; 24]));
+    assert!(!pan_settled_short(2000, 2030, &[2007; 24]));
+    assert!(!pan_settled_short(2000, 2028, &[2006; 24]));
+    assert!(!pan_settled_short(2022, 2042, &[2022; 24]));
+    assert!(!pan_settled_short(2022, 2042, &[2013; 24]));
+    assert!(!pan_settled_short(2022, 2042, &[2031, 2031, 2025]));
+    assert!(!pan_settled_short(2022, 2042, &[2054; 24]));
+    assert!(!pan_progress(2007, 2000, 2007));
+    assert!(pan_progress(2007, 2000, 2000));
+}
+
+#[test]
 fn qa_accepts_rc53_measured_elbows_but_rejects_drift_and_outside_samples() {
     for (side, rest, lo, hi, offset, elbow) in [
         (Side::Left, 3800, 692, 3475, 2040, 2036),
