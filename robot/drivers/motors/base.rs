@@ -225,9 +225,11 @@ impl LiftSensor {
         let value = cal.position(self.adc()?)?;
         self.check_feedback(value)
     }
-    pub(crate) fn read_qa(&mut self, cal: &LiftCalibration) -> io::Result<f64> {
-        let value = cal.qa_position(self.adc()?)?;
-        self.check_feedback(value)
+    /// Keep the ADC count and checked position from the same physical sample.
+    pub(crate) fn read_qa(&mut self, cal: &LiftCalibration) -> io::Result<(u16, f64)> {
+        let raw = self.adc()?;
+        let position = self.check_feedback(cal.qa_position(raw)?)?;
+        Ok((raw, position))
     }
     fn check_feedback(&mut self, value: f64) -> io::Result<f64> {
         if self.previous.is_some_and(|x| (value - x).abs() > 40.) {

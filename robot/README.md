@@ -383,6 +383,15 @@ Remove these overrides and restart the idle service after testing.
    a three-second local capture. It never saves, streams or replays the
    microphone sample. A pass verifies an acoustic path, not sound quality.
 
+   During the first five lift samples, before forward progress, QA can
+   pause the drive once for a reverse reading of up to four ADC counts
+   and two normalized units. With power off, it allows five 20 ms intervals
+   for two consecutive readings inside the original limits. This uses the
+   existing 15 samples and keeps the original target. Persistent reversal,
+   excess travel or another reversal after resuming fails QA. The final
+   displacement must exceed four counts after a pause or two otherwise.
+   Logs include raw samples and the zero-based index of any pause.
+
    Shoulder pan QA checks for at least seven encoder ticks in the commanded
    direction on each leg. After all 24 samples, a pan may finish up to 22
    ticks short if the final three samples span at most two ticks and stay

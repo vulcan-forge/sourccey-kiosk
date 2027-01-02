@@ -1,6 +1,7 @@
 //! Kiosk calibration and QA orchestration. The hardware owner runs each
 //! sweep and return under one supervised torque lease.
 mod feedback;
+mod lift_qa;
 mod paired;
 use paired::{Pair, Watch};
 mod return_ramp;
@@ -864,41 +865,20 @@ fn arms(profile: &Profile, report: &mut Report<'_>) -> io::Result<()> {
 fn lift(profile: &Profile, chip: Option<i32>, report: &mut Report<'_>) -> io::Result<()> {
     let mut sensor = LiftSensor::open()?;
     let mut base = outputs(chip)?;
-    let sign = if sensor.read_qa(&profile.lift)? > 0. {
-        -1.
-    } else {
-        1.
-    };
+    let (_, position) = sensor.read_qa(&profile.lift)?;
+    let sign = if position > 0. { -1. } else { 1. };
     for dir in [sign, -sign] {
         report(json!({"stage":if dir>0.{"Lift up"}else{"Lift down"}}))?;
-        let before = sensor.read_qa(&profile.lift)?;
-        let target = (before + dir * 7.).clamp(-100., 100.);
-        let mut last = before;
-        let jog = (|| -> io::Result<()> {
-            for _ in 0..15 {
-                checkpoint(report)?;
-                let cur = sensor.read_qa(&profile.lift)?;
-                last = cur;
-                if !(-0.5..=15.).contains(&((cur - before) * dir)) {
-                    return Err(io::Error::other("Lift travel outside envelope"));
-                }
-                base.lift(cur, target)?;
-                wait(report, 20)?;
-            }
-            Ok(())
-        })();
-        // Stop immediately on a rejected sample or lease loss, too.
-        base.stop_lift()?;
-        eprintln!(
-            "Maintenance qa lift normalized start={before:.2} target={target:.2} last={last:.2}"
-        );
-        jog?;
-        wait(report, 150)?;
-        let settled = sensor.read_qa(&profile.lift)?;
-        eprintln!("Maintenance qa lift settled={settled:.2}");
-        if !(0.5..=15.).contains(&((settled - before) * dir)) {
-            return Err(io::Error::other("Lift feedback mismatch"));
-        }
+        lift_qa::jog(
+            dir,
+            || sensor.read_qa(&profile.lift),
+            |command| match command {
+                lift_qa::Command::Stop => base.stop_lift(),
+                lift_qa::Command::Drive { current, target } => base.lift(current, target),
+            },
+            report,
+            wait,
+        )?;
     }
     Ok(())
 }
