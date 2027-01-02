@@ -90,6 +90,7 @@ mod station {
         deadline: Instant,
         sent: bool,
         staggered_arms: bool,
+        sound_test: bool,
     }
     impl Lease {
         fn valid(&self, now: Instant) -> bool {
@@ -182,6 +183,9 @@ mod station {
                 sent: once,
                 // Only the originally confirmed request may opt in. A later
                 // pulse renews consent but cannot change the motion plan.
+                sound_test: job == "qa"
+                    && matches!(section, None | Some("audio"))
+                    && r["soundTest"] == true,
                 staggered_arms: job == "homeFull" && r["staggeredArms"] == true,
             });
             let packet =
@@ -205,6 +209,9 @@ mod station {
                 }
                 lease.sent = true;
                 let mut packet = json!({"maintenance":self.status["job"],"section":self.status["section"],"session":session});
+                if lease.sound_test {
+                    packet["soundTest"] = json!(true);
+                }
                 if lease.staggered_arms {
                     packet["staggeredArms"] = json!(true);
                 }
@@ -855,6 +862,19 @@ mod tests {
             let packet = s.request(&heartbeat, 10., 0, token).unwrap().1.unwrap();
             assert_eq!(packet["staggeredArms"] == true, op == "homeFull" && opt_in);
             assert!(s.request(&pulse(), 10., 0, token).unwrap().1.is_none());
+        }
+    }
+    #[test]
+    fn audio_capture_requires_initial_consent() {
+        for (section, opt_in) in [("audio", true), ("audio", false), ("imu", true)] {
+            let mut s = watching();
+            let mut start = qa(section);
+            start["soundTest"] = json!(opt_in);
+            s.request(&start, 10., 0, token).unwrap();
+            let mut heartbeat = pulse();
+            heartbeat["soundTest"] = json!(!opt_in);
+            let packet = s.request(&heartbeat, 10., 0, token).unwrap().1.unwrap();
+            assert_eq!(packet["soundTest"] == true, section == "audio" && opt_in);
         }
     }
     #[test]

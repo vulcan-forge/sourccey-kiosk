@@ -13,6 +13,32 @@ fn shoulder_fixture(side: Side, ticks: u16) -> io::Result<ArmCalibration> {
 }
 
 #[test]
+fn qa_accepts_rc53_measured_elbows_but_rejects_drift_and_outside_samples() {
+    for (side, rest, lo, hi, offset, elbow) in [
+        (Side::Left, 3800, 692, 3475, 2040, 2036),
+        (Side::Right, 173, 603, 3308, -390, 2045),
+    ] {
+        let mut cal = shoulder_fixture(side, rest).unwrap();
+        cal.motors[2].range_min = lo;
+        cal.motors[2].range_max = hi;
+        cal.motors[2].homing_offset = offset;
+        let mut pose = [2047; 6];
+        pose[1] = rest;
+        pose[2] = elbow;
+        assert!(arm_fixture(side, pose, cal.envelope())
+            .unwrap_err()
+            .to_string()
+            .contains("insufficient programmed travel"));
+        qa_pose(&cal, pose, pose).unwrap();
+        let mut moved = pose;
+        moved[2] += HOME_STABILITY_TICKS + 1;
+        assert!(qa_pose(&cal, pose, moved).is_err());
+        moved[2] = hi + 1;
+        assert!(qa_pose(&cal, moved, moved).is_err());
+    }
+}
+
+#[test]
 fn raw_inspection_can_finish_while_arming_is_invalid() {
     let mut pose = [[2047; 6]; 2];
     pose[0][1] = 3813;

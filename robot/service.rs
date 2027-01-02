@@ -120,11 +120,9 @@ fn publish(
     sample: Samples,
     sensors: Arc<Sensors>,
     cameras: Arc<Cameras>,
+    audio: Option<Arc<Audio>>,
     #[cfg(feature = "relay")] relay: Option<Relay>,
 ) -> io::Result<()> {
-    let audio = Audio::standalone()
-        .map_err(|e| eprintln!("Audio unavailable: {e}"))
-        .ok();
     let mut socket = if !flag("SOURCCEY_NATIVE_LAN") {
         None
     } else {
@@ -227,7 +225,7 @@ fn publish(
             let map = cameras.health();
             let mut report = json!({"at":snapshot.at as f64/1000.,"pid":std::process::id(),"native_version":env!("CARGO_PKG_VERSION"),
                 "control":data["control"],"capabilities":data["capabilities"],"cameras":map,"motors":data["motors"],
-                "events":audio.as_ref().map_or_else(||json!({}),Audio::status),"imu":data["imu"]["healthy"],"lidar":data["lidar"]["healthy"],
+                "events":audio.as_deref().map_or_else(||json!({}),Audio::status),"imu":data["imu"]["healthy"],"lidar":data["lidar"]["healthy"],
                 "battery":(data["battery"]["healthy"]==true).then_some(&data["battery"])});
             report["control"]["start_blocker"] = json!(snapshot.status.start_blocker);
             report["control"]["studio_enabled"] = json!(lan_control);
@@ -397,7 +395,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
     };
     let sensors = Arc::new(Sensors::start());
     let cameras = Arc::new(Cameras::start());
-    let publishers = (sensors.clone(), cameras.clone());
+    let audio = Audio::standalone()
+        .map(Arc::new)
+        .map_err(|e| eprintln!("Audio unavailable: {e}"))
+        .ok();
+    let publishers = (sensors.clone(), cameras.clone(), audio.clone());
     #[cfg(feature = "relay")]
     let relay = service.relay.clone();
     let profile = service.connector.profile().clone();
@@ -410,6 +412,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
                 sample,
                 publishers.0,
                 publishers.1,
+                publishers.2,
                 #[cfg(feature = "relay")]
                 relay,
             )
@@ -480,11 +483,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
                         }
                         Ok(())
                     };
-                    let result = bench.run_with_cadence(
+                    let result = bench.run_with_options(
                         job,
                         msg["section"].as_str(),
                         &mut report,
                         msg["staggeredArms"] == true,
+                        if msg["soundTest"] == true {
+                            sourccey_host::maintenance::AudioCheck::Tones(audio.as_deref())
+                        } else {
+                            sourccey_host::maintenance::AudioCheck::Connections
+                        },
                     );
                     let summary = match result {
                         Ok(()) => json!({"stage":"Complete","result":"passed"}),

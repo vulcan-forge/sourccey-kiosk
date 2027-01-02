@@ -4,29 +4,17 @@ const SECTIONS: [(&str, &str, &str); 9] = [
     (
         "calibration",
         "Calibration",
-        "Standard → full reset → standard. Replaces saved ranges.",
+        "Verify saved settings or calibrate if missing.",
     ),
-    (
-        "arms",
-        "Arms and grippers",
-        "Move and verify all 12 joints using saved calibration.",
-    ),
-    (
-        "lift",
-        "Lift",
-        "Move up and down and check position feedback.",
-    ),
-    (
-        "wheels",
-        "Wheels",
-        "Send six drive commands. Watch the wheels to confirm rotation.",
-    ),
+    ("arms", "Arms and grippers", "Test all 12 joints."),
+    ("lift", "Lift", "Check travel and feedback."),
+    ("wheels", "Wheels", "Watch all six directions."),
     ("imu", "IMU", "Check acceleration readings."),
     ("battery", "Battery", "Read pack voltage from the gauge."),
     (
         "audio",
-        "Audio connections",
-        "Detect the microphone and speakers. Use Audio to test sound.",
+        "Speaker and microphone",
+        "Listen for two test tones.",
     ),
     ("lidar", "LiDAR", "Preview the front scanner’s returns."),
     (
@@ -129,24 +117,12 @@ impl Tests {
         for (i, (name, description)) in [
             (
                 "Calibration",
-                "Standard → full reset → standard. Left arm first, then right.",
+                "Check saved settings or calibrate if missing.",
             ),
-            (
-                "Arms and lift",
-                "Check all 12 joints including grippers, then raise and lower the lift.",
-            ),
-            (
-                "Wheels",
-                "Forward and back, strafe both ways, turn both ways.",
-            ),
-            (
-                "Sensors and audio",
-                "Check IMU, battery and audio connections. View the live LiDAR scan.",
-            ),
-            (
-                "Cameras",
-                "Preview the three front cameras and both wrists.",
-            ),
+            ("Arms and lift", "Test 12 joints and lift travel."),
+            ("Wheels", "Watch all six directions."),
+            ("Sensors and audio", "IMU, battery, audio and LiDAR."),
+            ("Cameras", "Check all five views."),
         ]
         .iter()
         .enumerate()
@@ -210,7 +186,7 @@ impl Tests {
         notice(
             &self.hint,
             if s["qa_sections"].is_array() {
-                "Results reset when the host restarts or a new full QA begins."
+                "New runs and host restarts clear results."
             } else {
                 "Update the robot runtime to run individual tests."
             },

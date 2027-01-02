@@ -822,6 +822,46 @@ fn lift(profile: &Profile, chip: Option<i32>, report: &mut Report<'_>) -> io::Re
     }
     Ok(())
 }
+// Advanced calibration already measured the stops. Reconstructing factory
+// ranges here can reject a valid elbow or overwrite a measured profile.
+fn qa_pose(cal: &ArmCalibration, first: [u16; 6], second: [u16; 6]) -> io::Result<()> {
+    verify_travel(cal, first)?;
+    verify_travel(cal, second)?;
+    if first
+        .into_iter()
+        .zip(second)
+        .any(|(a, b)| a.abs_diff(b) > HOME_STABILITY_TICKS)
+    {
+        return Err(io::Error::other("Support both arms and retry QA"));
+    }
+    Ok(())
+}
+
+fn qa_calibration(root: &Path, chip: Option<i32>, report: &mut Report<'_>) -> io::Result<()> {
+    let profile = match Profile::read(root) {
+        Ok(profile) => profile,
+        // Preserve the full factory sequence for uncommissioned robots only.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return calibrate(root, chip, "qa", report)
+        }
+        Err(e) => return Err(io::Error::other(format!("Check saved calibration: {e}"))),
+    };
+    report(json!({"stage":"Checking saved calibration"}))?;
+    LiftSensor::open()?.read(&profile.lift)?;
+    for (side, cal) in SIDES.into_iter().zip(&profile.arms) {
+        checkpoint(report)?;
+        let mut arm = Arm::open_for_calibration(side)?;
+        // Check offsets, range containment, operating mode, protection
+        // settings, torque off and feedback before the separate jog test.
+        arm.check_sweep_feedback(cal.envelope())?;
+        let first = arm.raw()?;
+        wait(report, 70)?;
+        qa_pose(cal, first, arm.raw()?)
+            .map_err(|e| io::Error::other(format!("{} arm: {e}", name(side))))?;
+    }
+    checkpoint(report)
+}
+
 pub fn qa(
     section: &str,
     root: &Path,
@@ -829,7 +869,7 @@ pub fn qa(
     report: &mut Report<'_>,
 ) -> io::Result<()> {
     match section {
-        "calibration" => calibrate(root, chip, "qa", report),
+        "calibration" => qa_calibration(root, chip, report),
         "arms" => arms(&Profile::read(root)?, report),
         "lift" => lift(&Profile::read(root)?, chip, report),
         "wheels" => {

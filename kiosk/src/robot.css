@@ -13,9 +13,9 @@
 .rk-good { color: #4ade80; }
 .rk-title { font-size: 18px; font-weight: 700; }
 .rk-arrow { font-size: 23px; color: #9daaba; }
-.robot-page button.rk-start, .robot-page button.rk-stop, button.rk-stop { color: white; font-size: 16px; font-weight: 700; min-height: 48px; }
-.robot-page button.rk-start { background: #16a34a; border-color: #22c55e; }
-.robot-page button.rk-start:hover { background: #15803d; }
+button.rk-qa-run, .robot-page button.rk-start, .robot-page button.rk-stop, button.rk-stop { color: white; font-size: 16px; font-weight: 700; min-height: 48px; }
+button.rk-qa-run, .robot-page button.rk-start { background: #16a34a; border-color: #22c55e; }
+button.rk-qa-run:hover, .robot-page button.rk-start:hover { background: #15803d; }
 .robot-page button.rk-stop, button.rk-stop { background: #dc2626; border-color: #ef4444; }
 .robot-page button.rk-stop:hover, button.rk-stop:hover { background: #b91c1c; }
 .robot-page button.rk-disclosure, .robot-page button.rk-options, .robot-page button.rk-back { background: transparent; border-color: transparent; padding: 0; min-height: 42px; }
@@ -37,7 +37,7 @@
 .rk-consent check { min-width: 24px; min-height: 24px; }
 
 .robot-page .rk-pad button:disabled { background: #151f2b; border-color: #243142; color: #8694a5; }
-.robot-page button.rk-start:disabled { background: #23303f; border-color: #334155; color: #a4b1c1; }
+button.rk-qa-run:disabled, .robot-page button.rk-start:disabled { background: #23303f; border-color: #334155; color: #a4b1c1; }
 .rk-controls { border-radius: 12px; padding: 20px; }
 .rk-controls button.rk-disclosure { background: #161f2b; border: 1px solid rgba(255,255,255,0.07); padding: 0 14px; }
 .rk-controls button.rk-start, .rk-controls button.rk-stop { min-height: 54px; }

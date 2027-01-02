@@ -225,7 +225,7 @@ RP1 chip number for the lift and wheels. A GPIO setting also makes base
 control available to the host. Keep network control and relay disabled.
 Remove these overrides and restart the idle service after testing.
 
-1. From **Settings > QA** test the IMU, battery, audio connections, LiDAR
+1. From **Settings > QA** test the IMU, battery, speaker and microphone, LiDAR
    and five cameras individually. Confirm live images and actual sound separately.
 2. **Robot > Calibrate > Calibrate** is local commissioning. Support
    both arms in the pictured pose and verify torque is off before tapping.
@@ -369,10 +369,16 @@ Remove these overrides and restart the idle service after testing.
    wall-clock timing on simulated buses. The movement, load and clearance
    of real arms still require supervised physical validation.
 
-4. Full QA checks the IMU, repeats standard, advanced and standard calibration,
-   retains the measured ranges, jogs twelve joints and tests lift feedback.
+4. Full QA checks the IMU and verifies saved calibration against the lift
+   sensor, servo settings and two stable arm samples. Only a missing profile
+   triggers the factory standard, advanced and standard calibration sequence.
+   A damaged profile stops QA. QA then jogs twelve joints and tests lift feedback.
    Confirm all six wheel directions visually. A pass means commands completed.
    The robot has no wheel feedback in this test. Sensor checks follow.
+   Enable both switches in **Settings > Audio** before full QA or the audio
+   test. QA checks both connections and listens for two speaker tones during
+   a three-second local capture. It never saves, streams or replays the
+   microphone sample. A pass verifies an acoustic path, not sound quality.
 5. Stay on the screen. Stop on any unexpected behavior. The Rust worker checks
    for cancellation and a 1.5 s UI heartbeat lease between operations. This is
    not a measured stop time. Use the independent cutoff for emergencies.

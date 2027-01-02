@@ -28,6 +28,12 @@ fn wait(f: &mut Report<'_>, ms: u64) -> io::Result<()> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum AudioCheck<'a> {
+    Connections,
+    Tones(Option<&'a crate::drivers::audio::Audio>),
+}
+
 pub struct Bench<'a> {
     pub root: &'a Path,
     pub chip: Option<i32>,
@@ -61,6 +67,23 @@ impl Bench<'_> {
         report: &mut Report<'_>,
         staggered_arms: bool,
     ) -> io::Result<()> {
+        self.run_with_options(
+            job,
+            section,
+            report,
+            staggered_arms,
+            AudioCheck::Connections,
+        )
+    }
+
+    pub fn run_with_options(
+        &self,
+        job: &str,
+        section: Option<&str>,
+        report: &mut Report<'_>,
+        staggered_arms: bool,
+        sound_test: AudioCheck<'_>,
+    ) -> io::Result<()> {
         checkpoint(report)?;
         if section.is_some_and(|n| job != "qa" || !CHECKS.contains(&n)) {
             return Err(io::Error::other("Unknown QA section"));
@@ -92,9 +115,14 @@ impl Bench<'_> {
             "qa" => {}
             _ => return Err(io::Error::other("Unknown job")),
         }
-        self.qa(section, report)
+        self.qa(section, report, sound_test)
     }
-    fn qa(&self, section: Option<&str>, report: &mut Report<'_>) -> io::Result<()> {
+    fn qa(
+        &self,
+        section: Option<&str>,
+        report: &mut Report<'_>,
+        sound_test: AudioCheck<'_>,
+    ) -> io::Result<()> {
         let mut failures = Vec::new();
         for name in CHECKS {
             let precheck = name == "imu" && section.is_some_and(is_motion);
@@ -105,7 +133,7 @@ impl Bench<'_> {
             let result = if is_motion(name) {
                 motion::qa(name, self.root, self.chip, report)
             } else {
-                sensors::check(name, self.sensors, self.cameras, report)
+                sensors::check(name, self.sensors, self.cameras, sound_test, report)
             };
             checkpoint(report)?;
             match result {

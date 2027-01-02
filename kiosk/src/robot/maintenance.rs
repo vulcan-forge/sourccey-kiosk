@@ -104,11 +104,11 @@ impl Guide {
         warning.set_visible(false);
         idle.append(&warning);
         let start = if qa {
-            icon_button("play", "Run QA", "#160d05")
+            icon_button("play", "Run QA", "#ffffff")
         } else {
             icon_button("tools", "Calibrate", "#160d05")
         };
-        start.add_css_class("primary");
+        start.add_css_class(if qa { "rk-qa-run" } else { "primary" });
         start.set_sensitive(false);
         idle.append(&start);
         let advanced = Button::with_label("Advanced");
@@ -297,7 +297,7 @@ impl Guide {
                 }
                 let epoch = text(&s["epoch"]).to_owned();
                 drop(status);
-                if job.moving() || job == Job::Standard {
+                if job.moving() || job == Job::Standard || job == Job::Section("audio") {
                     g.confirm(job, epoch);
                 } else {
                     g.run(job, &epoch, false);
@@ -318,12 +318,13 @@ impl Guide {
         let view = column(12);
         let (headline,warning,action)=match job {
             Job::Full=>("Advanced calibration".to_owned(),
-                "Use when standard calibration cannot restore full travel. Start in the pictured pose with torque off. After the lift, both arms may move at once. This replaces saved motor settings.".to_owned(),"Calibrate"),
+                "Start in the pictured pose with torque off. Both arms may move together after the lift. This replaces motor settings.".to_owned(),"Calibrate"),
             Job::Qa=>("Run robot QA?".to_owned(),
-                "Full reset included. Standard calibration, full reset one arm at a time, then standard calibration again. The last pass verifies the pose and keeps the measured ranges.".to_owned(),"Start QA"),
+                "Arms, lift and wheels will move. Without a saved profile, QA runs a full calibration.".to_owned(),"Start QA"),
+            Job::Section("audio")=>("Test audio?".to_owned(),"Enable speaker and microphone in Settings > Audio.".to_owned(),"Test audio"),
             Job::Section(key)=>{
                 let Some((title,description))=section(key) else {return};
-                let risk=if key=="calibration" {"The lift and both arms will move to their limits, one arm at a time."}
+                let risk=if key=="calibration" {"Without a saved profile, the lift and arms move to their limits."}
                     else {"The robot will move without recalibrating."};
                 (format!("Test {title}?"),format!("{description} {risk}"),"Start test")
             }
@@ -331,15 +332,30 @@ impl Guide {
         };
         view.append(&label(&warning, "rk-warn"));
         if job == Job::Qa {
-            view.append(&label("QA moves all joints, grippers and lift, then commands six wheel directions. Watch the wheels to verify rotation. It checks the IMU, battery, audio connections and LiDAR, then previews all five cameras locally.","rk-step"));
+            view.append(&label(
+                "Watch all six wheel directions and check the camera views.",
+                "rk-step",
+            ));
         }
-        view.append(&label("Support the arms against dropping when torque releases. Keep hands and objects clear. Keep the hardware power cutoff within reach.","rk-step"));
+        if matches!(job, Job::Qa | Job::Section("audio")) {
+            view.append(&label(
+                "The microphone listens for two tones for 3 seconds. No audio is saved.",
+                "rk-step",
+            ));
+        }
+        if job != Job::Section("audio") {
+            view.append(&label(
+            "Support both arms against drops. Stay clear and keep the power cutoff within reach.",
+            "rk-step",
+        ));
+        }
         let check = gtk::CheckButton::new();
         check.add_css_class("rk-consent");
         let consent=match job {
+            Job::Section("audio")=>"Allow this sound test.",
             Job::Standard=>"Both arms are supported in the calibration pose and the area is clear.",
-            Job::Full=>"The robot is secure. Both arms are supported against drops and their paths stay clear of each other.",
-            Job::Qa|Job::Section("calibration")=>"I accept the reset. The robot is posed on a secure stand with wheels and travel paths clear.",
+            Job::Full=>"Robot secured. Arm paths are clear of each other.",
+            Job::Qa|Job::Section("calibration")=>"I accept calibration if needed. Robot posed on a secure stand, wheels raised and paths clear.",
             _=>"The robot is posed on a secure stand with wheels and travel paths clear.",
         };
         check.set_child(Some(&label(consent, "rk-step")));
@@ -351,7 +367,9 @@ impl Guide {
         cancel.connect_clicked(|_| navigate("close"));
         line.append(&cancel);
         let start = Button::with_label(action);
-        start.add_css_class(if job == Job::Full {
+        start.add_css_class(if job == Job::Qa {
+            "rk-qa-run"
+        } else if job == Job::Full {
             "primary"
         } else {
             "rk-stop"
@@ -601,16 +619,7 @@ impl Guide {
                     .as_str()
                     .filter(|e| !e.is_empty())
                     .unwrap_or("Check service logs.");
-                let check = if key.is_empty() || key == "calibration" {
-                    " Verify calibration before restarting."
-                } else {
-                    ""
-                };
-                format!(
-                    "{name} {}\n{} · {error}{check}",
-                    text(&report["result"]),
-                    text(&report["stage"])
-                )
+                format!("{name}: {error}")
             } else {
                 String::new()
             };
@@ -630,7 +639,7 @@ impl Guide {
                 if let Some(job) = next {
                     self.consent_epoch.replace(epoch.to_owned());
                     let (notice, action) = if job == Job::Full {
-                        ("I confirm the home pose and servo writes. After the lift, both arms may move at once. Both are supported against drops and their paths stay clear of each other. Base secured, wheels clear, cutoff within reach.", "Move lift and arms, then save")
+                        ("I confirm the pose and servo writes. Arms supported for simultaneous motion, paths clear, base secure, wheels raised and cutoff in reach.", "Move lift and arms, then save")
                     } else {
                         ("Both arms are supported for torque release. The area is clear and cutoff within reach.", "Release torque & calibrate")
                     };

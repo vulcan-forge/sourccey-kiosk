@@ -15,6 +15,7 @@ pub fn check(
     section: &str,
     sensors: &Sensors,
     cameras: &Cameras,
+    sound_test: super::AudioCheck<'_>,
     report: &mut dyn FnMut(Value) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut ui = Ui {
@@ -37,7 +38,14 @@ pub fn check(
             (ui.report)(json!({"stage":"Audio · checking connections"}))?;
             let connected = audio::presence()
                 .map_err(|err| io::Error::other(format!("Cannot check audio profile: {err}")))?;
-            check_audio(connected, &mut ui)
+            check_audio(connected, &mut ui)?;
+            match sound_test {
+                super::AudioCheck::Connections => Ok(()), // Legacy clients only requested connection checks.
+                super::AudioCheck::Tones(None) => {
+                    Err(io::Error::other("Audio service unavailable"))
+                }
+                super::AudioCheck::Tones(Some(audio)) => audio.qa(ui.report),
+            }
         }
         "cameras" => check_cameras(|| cameras.frames(), &mut ui),
         _ => Err(io::Error::new(
@@ -74,10 +82,7 @@ fn check_audio(connected: [bool; 2], ui: &mut Ui<'_>) -> io::Result<()> {
                 "Missing or ambiguous {name} device"
             )));
         }
-        ui.label(
-            &format!("Audio · {name} connected"),
-            "Device check only · use Audio to test sound",
-        )?;
+        (ui.report)(json!({"stage":format!("Checking {name}")}))?;
     }
     Ok(())
 }

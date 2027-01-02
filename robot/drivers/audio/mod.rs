@@ -15,12 +15,23 @@ pub fn presence() -> io::Result<[bool; 2]> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+#[cfg(any(test, target_os = "linux"))]
+mod tones;
+
 pub struct Audio {
     session: String,
     #[cfg(target_os = "linux")]
     service: linux::Service,
 }
 impl Audio {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn qa(&self, report: &mut dyn FnMut(Value) -> io::Result<()>) -> io::Result<()> {
+        self.service.qa(report)
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn qa(&self, _: &mut dyn FnMut(Value) -> io::Result<()>) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     pub fn start() -> io::Result<Self> {
         Self::open(false)
     }
@@ -241,6 +252,79 @@ mod linux {
                 path,
             })
         }
+        pub(super) fn qa(&self, report: &mut dyn FnMut(Value) -> io::Result<()>) -> io::Result<()> {
+            let shared = &self.shared;
+            let speaker = shared
+                .route(false)
+                .ok_or_else(|| io::Error::other("Speaker unavailable"))?;
+            let mic = shared
+                .route(true)
+                .ok_or_else(|| io::Error::other("Microphone unavailable"))?;
+            report(
+                json!({"stage":"Listening for speaker tones","detail":"3 seconds. No audio saved."}),
+            )?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            {
+                let mut state = shared.state.lock().unwrap();
+                if state.active.is_some() {
+                    return Err(io::Error::other("Audio busy"));
+                }
+                state
+                    .switches
+                    .test(&json!({"direction":"microphone"}))
+                    .map_err(|_| {
+                        io::Error::other("Enable speaker and microphone in Settings > Audio")
+                    })?;
+                state.active = Some(cancel.clone());
+                state.capturing = true;
+            }
+            // Use the existing ALSA owner and cancellation flag. Never send
+            // captured PCM to the speaker, kiosk, logs or filesystem.
+            let result = thread::scope(|scope| -> io::Result<()> {
+                let capture = scope.spawn(|| shared.alsa(&mic, None, &cancel));
+                let start = Instant::now();
+                let mut playback = None;
+                while !capture.is_finished()
+                    || playback.as_ref().is_some_and(
+                        |p: &thread::ScopedJoinHandle<'_, Result<Vec<u8>>>| !p.is_finished(),
+                    )
+                {
+                    if let Err(e) = report(Value::Null) {
+                        cancel.store(true, Ordering::Relaxed);
+                        return Err(e);
+                    }
+                    if playback.is_none()
+                        && start.elapsed() >= Duration::from_millis(500)
+                        && !capture.is_finished()
+                    {
+                        playback = Some(
+                            scope.spawn(|| shared.alsa(&speaker, Some(tones::signal()), &cancel)),
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                let pcm = capture
+                    .join()
+                    .map_err(|_| io::Error::other("Microphone worker failed"))?
+                    .map_err(io::Error::other)?;
+                playback
+                    .ok_or_else(|| io::Error::other("Microphone stopped early"))?
+                    .join()
+                    .map_err(|_| io::Error::other("Speaker worker failed"))?
+                    .map_err(io::Error::other)?;
+                if pcm.len() != 96000 || !tones::heard(&pcm) {
+                    return Err(io::Error::other(
+                        "Tones not detected. Check speaker and microphone.",
+                    ));
+                }
+                Ok(())
+            });
+            let mut state = shared.state.lock().unwrap();
+            state.active = None;
+            state.capturing = false;
+            result
+        }
+
         pub fn closed(&self) -> bool {
             self.shared.quit.load(Ordering::Relaxed)
         }

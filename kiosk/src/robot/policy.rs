@@ -259,7 +259,8 @@ impl Job {
     pub(super) fn request(self, s: &Value, epoch: &str, confirmed: bool) -> Option<Value> {
         if !self.allowed(s)
             || s["epoch"] != epoch
-            || ((self.moving() || self == Self::Standard) && !confirmed)
+            || ((self.moving() || matches!(self, Self::Standard | Self::Section("audio")))
+                && !confirmed)
         {
             return None;
         }
@@ -277,6 +278,9 @@ impl Job {
             request["op"] = json!("homeFull");
             request["writeHome"] = json!(true);
             request["staggeredArms"] = json!(true);
+        }
+        if matches!(self, Self::Qa | Self::Section("audio")) {
+            request["soundTest"] = json!(true);
         }
         if let Self::Section(id) = self {
             request["section"] = json!(id);
@@ -324,7 +328,7 @@ mod tests {
             "sample":{"control":{"actions_enabled":false},"capabilities":{"base_ready":true,"lift_ready":true,
             "connector":{"version":1,"device":"unit","boot":"B","revision":"r","parts":["base"]}}},
             "maintenance_available":true,"maintenance_handoff":true,"untorque_available":true,
-            "qa_sections":["wheels","calibration","lidar"]})
+            "qa_sections":["wheels","calibration","lidar","audio"]})
     }
     #[test]
     fn start_requires_host_clearance_even_with_a_valid_connector() {
@@ -459,6 +463,11 @@ mod tests {
     fn confirmations_cannot_cross_epochs_or_promote_sensor_tests() {
         let mut s = host();
         assert!(Job::Qa.request(&s, "A", false).is_none());
+        assert!(Job::Section("audio").request(&s, "A", false).is_none());
+        assert_eq!(
+            Job::Section("audio").request(&s, "A", true).unwrap()["soundTest"],
+            true
+        );
         assert!(Job::Full.request(&s, "B", true).is_none());
         let req = Job::Section("wheels").request(&s, "A", true).unwrap();
         assert_eq!(req["motionReady"], true);
