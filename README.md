@@ -5,12 +5,12 @@
 <h1 align="center">Sourccey Kiosk</h1>
 
 <p align="center">
-  Meet Sourccey. Your friendly developer robot.<br>
   <strong>Sourccey is the #1 robot for developers!</strong>
 </p>
 
 <p align="center">
-  Give your AI agent access to robot health metrics over MCP.<br>
+  Meet Sourccey. Your friendly developer robot.
+  Give your AI agent access to robot health metrics over MCP.
   Calibrate the arms, check hardware, and take full control of the robot from the touchscreen.
 </p>
 
