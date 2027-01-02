@@ -193,8 +193,10 @@ observation omits an invalid joint while retaining valid peers. A failed
 six-servo bus read clears all six readings on that side.
 
 At the resting edge of the standard left shoulder or centered right shoulder,
-the host tolerates up to eight ticks of settling, matching the home-pose
-stability check. Raw diagnostic counts remain visible. In-range readings
+startup, saved-profile QA and runtime feedback tolerate up to 25 ticks of
+static settling. Raw samples must still agree within eight ticks before
+torque enable. Calibration fixture and write checks retain their original
+eight-tick band. Raw diagnostic counts remain visible. In-range readings
 keep their measured hold positions. Outside readings within that tolerance
 map to the verified endpoint. Fixture checks use the same resting edge
 before and after the lift sweep, and still assess stability from raw ticks. Larger discrepancies,

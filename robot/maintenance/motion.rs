@@ -830,8 +830,8 @@ fn lift(profile: &Profile, chip: Option<i32>, report: &mut Report<'_>) -> io::Re
 // Advanced calibration already measured the stops. Reconstructing factory
 // ranges here can reject a valid elbow or overwrite a measured profile.
 fn qa_pose(cal: &ArmCalibration, first: [u16; 6], second: [u16; 6]) -> io::Result<()> {
-    verify_travel(cal, first)?;
-    verify_travel(cal, second)?;
+    verify_travel(cal, cal.resting_pose(first))?;
+    verify_travel(cal, cal.resting_pose(second))?;
     if first
         .into_iter()
         .zip(second)

@@ -39,6 +39,25 @@ fn qa_accepts_rc53_measured_elbows_but_rejects_drift_and_outside_samples() {
 }
 
 #[test]
+fn qa_accepts_rc56_hanging_shoulders_without_masking_drift() {
+    for (side, home, observed, edge, outside) in [
+        (Side::Right, 173, 163, 148, 147),
+        (Side::Left, 3800, 3810, 3825, 3826),
+    ] {
+        let cal = shoulder_fixture(side, home).unwrap();
+        let mut raw = [2047; 6];
+        raw[1] = observed;
+        qa_pose(&cal, raw, raw).unwrap();
+        let mut settled = raw;
+        settled[1] = edge;
+        qa_pose(&cal, settled, settled).unwrap();
+        assert!(qa_pose(&cal, raw, settled).is_err());
+        settled[1] = outside;
+        assert!(qa_pose(&cal, settled, settled).is_err());
+    }
+}
+
+#[test]
 fn raw_inspection_can_finish_while_arming_is_invalid() {
     let mut pose = [[2047; 6]; 2];
     pose[0][1] = 3813;

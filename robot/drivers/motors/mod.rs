@@ -127,7 +127,7 @@ impl Arm {
             return Err(invalid("wrong calibration side"));
         }
         let mut out = [0.; 6];
-        for (i, value) in self.raw()?.into_iter().enumerate() {
+        for (i, value) in c.resting_pose(self.raw()?).into_iter().enumerate() {
             out[i] = c.position(i, value)?;
         }
         Ok(out)
@@ -392,11 +392,11 @@ impl Arm {
             return Err(invalid("arm disabled"));
         }
         let raw = self.raw()?;
-        let now = self
+        let cal = self
             .enabled
             .as_ref()
-            .ok_or_else(|| invalid("arm disabled"))?
-            .hold_targets(raw)?;
+            .ok_or_else(|| invalid("arm disabled"))?;
+        let now = cal.hold_targets(cal.resting_pose(raw))?;
         self.goals(now.map(Some))
     }
     /// Only after local authorization. Refuse stale calibration, wrong mode,
@@ -415,7 +415,8 @@ impl Arm {
         }
         self.probe()?;
         self.verify_settings(c.envelope())?;
-        let now = c.hold_targets(self.raw()?)?;
+        let first = self.raw()?;
+        let now = c.hold_targets(c.resting_pose(first))?;
         check()?;
         self.goals(now.map(Some))?;
         let goals = if self.calibration_reads {
@@ -433,14 +434,7 @@ impl Arm {
             } else {
                 self.raw()?
             };
-            c.hold_targets(fresh)?;
-            if fresh
-                .into_iter()
-                .zip(now)
-                .any(|(v, g)| v.abs_diff(g) > crate::calibration::HOME_STABILITY_TICKS)
-            {
-                return Err(invalid("Pose changed before torque enable"));
-            }
+            c.verify_hold_pose(first, fresh)?;
         }
         // A delayed read must not outlive operator consent.
         check()?;

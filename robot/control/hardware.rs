@@ -54,7 +54,7 @@ impl Hardware {
                 // A resting servo can sit outside its calibrated travel. Keep the
                 // passive bus for valid joints but preserve the startup interlock.
                 let raw = arm.startup_pose()?;
-                let pose = cal.observation(raw);
+                let pose = cal.observation(cal.resting_pose(raw));
                 for (index, reading) in pose.iter().enumerate() {
                     if reading.is_none() {
                         let motor = cal.motors[index];
@@ -256,7 +256,7 @@ impl Board for Hardware {
             let slots = &mut self.state[i * 6..i * 6 + 6];
             if self.base.is_none() {
                 if let Ok(raw) = b.arm.raw() {
-                    slots.copy_from_slice(&b.cal.observation(raw));
+                    slots.copy_from_slice(&b.cal.observation(b.cal.resting_pose(raw)));
                     self.travel_faults[i * 6..i * 6 + 6].copy_from_slice(&b.cal.travel_faults(raw));
                 } else {
                     slots.fill(None);

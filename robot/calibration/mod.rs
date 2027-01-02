@@ -36,6 +36,8 @@ impl Side {
 
 /// Maximum change during the existing home-pose stability check.
 pub(crate) const HOME_STABILITY_TICKS: u16 = 8;
+/// Static sag at the commissioned hanging stop, independent of pose stability.
+const SHOULDER_REST_TICKS: u16 = 25;
 
 /// Only the shoulder's commissioned, hanging end is also a fixture stop.
 /// Other joints, legacy frames, opposite ends and encoder seams stay strict.
@@ -53,9 +55,13 @@ pub(crate) fn shoulder_rest(side: Side, lo: u16, hi: u16) -> Option<u16> {
 }
 
 pub(crate) fn shoulder_sample(side: Side, lo: u16, hi: u16, raw: u16) -> u16 {
-    if !(lo..=hi).contains(&raw) && (1..4095).contains(&raw) {
+    shoulder_sample_with_limit(side, lo, hi, raw, HOME_STABILITY_TICKS)
+}
+
+fn shoulder_sample_with_limit(side: Side, lo: u16, hi: u16, raw: u16, limit: u16) -> u16 {
+    if hi.saturating_sub(lo) > 2 * limit && !(lo..=hi).contains(&raw) && (1..4095).contains(&raw) {
         if let Some(rest) = shoulder_rest(side, lo, hi) {
-            if raw.abs_diff(rest) <= HOME_STABILITY_TICKS {
+            if raw.abs_diff(rest) <= limit {
                 return rest;
             }
         }
@@ -130,8 +136,35 @@ impl ArmCalibration {
         })
     }
 
-    /// Apply the same measurement policy to observation and verified hold
-    /// targets. A measurement must never be sent directly as a goal.
+    /// Only use this for an already commissioned arm. Calibration and
+    /// EEPROM verification must still see the original encoder samples.
+    pub(crate) fn resting_pose(&self, mut raw: [u16; 6]) -> [u16; 6] {
+        let m = self.motors[1];
+        raw[1] = shoulder_sample_with_limit(
+            self.side,
+            m.range_min,
+            m.range_max,
+            raw[1],
+            SHOULDER_REST_TICKS,
+        );
+        raw
+    }
+
+    pub(crate) fn verify_hold_pose(&self, first: [u16; 6], fresh: [u16; 6]) -> io::Result<()> {
+        self.hold_targets(self.resting_pose(fresh))?;
+        // Compare raw samples, not a clamped goal, so normalization cannot
+        // conceal movement between the two reads before torque enable.
+        if first
+            .into_iter()
+            .zip(fresh)
+            .any(|(a, b)| a.abs_diff(b) > HOME_STABILITY_TICKS)
+        {
+            return Err(Error::other("Pose changed before torque enable"));
+        }
+        Ok(())
+    }
+
+    /// A measurement must never be sent directly as a goal.
     pub(crate) fn hold_targets(&self, mut raw: [u16; 6]) -> io::Result<[u16; 6]> {
         let m = self.motors[1];
         raw[1] = shoulder_sample(self.side, m.range_min, m.range_max, raw[1]);
@@ -341,6 +374,38 @@ mod tests {
         assert_eq!(shoulder_sample(Side::Right, 2047, 2048, 2049), 2049);
         assert_eq!(shoulder_sample(Side::Left, 3799, 3800, 3801), 3801);
         assert_eq!(shoulder_sample(Side::Right, 2047, 2048, 2046), 2046);
+    }
+    #[test]
+    fn commissioned_shoulders_allow_static_sag_but_not_motion() {
+        for (side, lo, hi, rest, sign, opposite) in [
+            (Side::Right, 173, 3921, 173, -1, 3922),
+            (Side::Left, 53, 3800, 3800, 1, 52),
+        ] {
+            let mut cal = ArmCalibration::parse(&fixture(side), side).unwrap();
+            cal.motors[1].range_min = lo;
+            cal.motors[1].range_max = hi;
+            let pose = |delta: i32| {
+                let mut raw = [1500; 6];
+                raw[1] = (rest + delta * sign) as u16;
+                raw
+            };
+            for d in 0..=25 {
+                let raw = pose(d);
+                let normalized = cal.resting_pose(raw);
+                assert!(cal.observation(normalized).iter().all(Option::is_some));
+                assert_eq!(cal.hold_targets(normalized).unwrap()[1], rest as u16);
+                cal.verify_hold_pose(raw, raw).unwrap();
+            }
+            assert_eq!(cal.resting_pose(pose(-10)), pose(-10));
+            assert!(cal.verify_hold_pose(pose(25), pose(16)).is_err());
+            assert!(cal.verify_hold_pose(pose(25), pose(17)).is_ok());
+            for bad in [pose(26)[1], opposite, 0, 4095] {
+                let mut raw = pose(0);
+                raw[1] = bad;
+                assert!(cal.observation(cal.resting_pose(raw))[1].is_none());
+                assert!(cal.verify_hold_pose(raw, raw).is_err());
+            }
+        }
     }
     #[test]
     fn bounded_shoulder_rest_error_never_expands_goals() {
