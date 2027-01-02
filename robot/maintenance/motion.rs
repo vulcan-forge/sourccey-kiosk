@@ -947,6 +947,17 @@ fn qa_calibration(root: &Path, chip: Option<i32>, report: &mut Report<'_>) -> io
     checkpoint(report)
 }
 
+// Wheel directions as observed on the QA stand. Correct the longitudinal
+// pair here only, without remapping manual steering or Studio commands.
+const QA_WHEEL_STEPS: [(&str, f64, f64, f64); 6] = [
+    ("Forward", -0.8, 0., 0.),
+    ("Backward", 0.8, 0., 0.),
+    ("Left", 0., 0.8, 0.),
+    ("Right", 0., -0.8, 0.),
+    ("Rotate left", 0., 0., 0.8),
+    ("Rotate right", 0., 0., -0.8),
+];
+
 pub fn qa(
     section: &str,
     root: &Path,
@@ -959,24 +970,20 @@ pub fn qa(
         "lift" => lift(&Profile::read(root)?, chip, report),
         "wheels" => {
             let mut base = outputs(chip)?;
-            for (label, x, y, t) in [
-                ("Forward", 1., 0., 0.),
-                ("Backward", -1., 0., 0.),
-                ("Left", 0., 1., 0.),
-                ("Right", 0., -1., 0.),
-                ("Rotate left", 0., 0., 1.),
-                ("Rotate right", 0., 0., -1.),
-            ] {
+            for (label, x, y, t) in QA_WHEEL_STEPS {
                 report(
                     json!({"stage":label,"detail":"Watch wheel rotation. No encoder feedback."}),
                 )?;
+                // The 180 ms pulse is shorter than the 350 ms status poll.
+                // Announce it during the stopped interval, before driving.
+                wait(report, 450)?;
                 for _ in 0..9 {
                     checkpoint(report)?;
-                    base.drive(x * 0.8, y * 0.8, t * 0.8)?;
+                    base.drive(x, y, t)?;
                     wait(report, 20)?;
                 }
                 base.stop()?;
-                wait(report, 650)?;
+                wait(report, 200)?;
             }
             Ok(())
         }

@@ -24,6 +24,18 @@ button.rk-qa-run:hover, .robot-page button.rk-start:hover { background: #15803d;
 .robot-page button.rk-disclosure:hover, .robot-page button.rk-options:hover, .robot-page button.rk-back:hover { background: rgba(255,255,255,0.04); }
 .robot-page button.rk-selected { background: #fb923c; color: #160d05; border-color: #fdba74; }
 .robot-page .rk-pad button { font-size: 14px; min-height: 48px; padding: 0 5px; }
+.robot-page button.rk-view-logs {
+    min-height: 48px;
+    padding: 0 16px;
+    border: 1px solid #ac6c35;
+    border-radius: 12px;
+    background: #38281e;
+    color: #fdba74;
+    font-size: 16px;
+    font-weight: 700;
+}
+.robot-page button.rk-view-logs:hover { background: #493123; }
+.robot-page button.rk-view-logs:active { background: #603c24; }
 .rk-log { background: #080e17; border-radius: 8px; padding: 12px; color: #b9c9d9; font: 13px monospace; }
 .rk-pose-card { border: 1px solid #344154; border-radius: 18px; background: #111b28; }
 .rk-visual { background: #172a40; }

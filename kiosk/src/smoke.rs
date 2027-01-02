@@ -64,6 +64,7 @@ fn shutdown_on_unix_signals() {
 static LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static COMMANDS: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+static QA_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CALIBRATING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub fn reply(input: &Value) -> Result<Value, String> {
     Ok(match input["op"].as_str().unwrap_or_default() {
@@ -73,12 +74,16 @@ pub fn reply(input: &Value) -> Result<Value, String> {
                 .load(std::sync::atomic::Ordering::SeqCst)
                 .then_some("Motion disabled");
             let job = CALIBRATING.load(std::sync::atomic::Ordering::SeqCst);
-            let maintenance = if job == 0 {
+            let maintenance = if QA_FAILED.load(std::sync::atomic::Ordering::SeqCst) {
+                json!({"job":"qa","result":"failed","error":"Audio <test> failed"})
+            } else if job == 3 {
+                json!({"job":"homeFull","result":"failed","error":"Fixture moved"})
+            } else if job == 0 {
                 json!({"job":"homeCalibration","result":"failed","error":"outside saved range"})
             } else {
                 json!({"job":if job==1 {"homeCalibration"} else {"homeFull"},"result":"running","stage":"Calibrating…"})
             };
-            json!({"protocol":1,"maintenance":maintenance,"mode":if active{"remote"}else{"observe"},"epoch":"test-only","runtime":{"implementation":"native"},
+            json!({"protocol":1,"maintenance":maintenance,"mode":if active{"remote"}else{"observe"},"epoch":if job == 3 {"after-failure"} else {"test-only"},"runtime":{"implementation":"native"},
                 "maintenance_available":true,"maintenance_handoff":true,"untorque_available":true,"lift_configured":true,"homing_calibration":true,"passive_calibration":true,"sample":{"pid":1,"control":{"actions_enabled":active,"studio_enabled":false,"start_blocker":blocker},"cameras":{"front_left":true},"capabilities":{"base_ready":true,
                     "connector":{"version":1,"boot":"test","device":"fixture","revision":"rev1","parts":["base"]}}}})
         }
@@ -124,6 +129,7 @@ pub fn reply(input: &Value) -> Result<Value, String> {
         "system" => json!({"ip":"192.0.2.1","passwordChanged":true}),
         "get_update_status" => json!({"state":"idle","configured":false}),
         "calibration" => json!({"left":{"saved":true},"right":{"saved":true}}),
+        "logs" if input["maintenanceFirst"] == true => json!("Maintenance qa audio failed"),
         "logs" => json!({}),
         "environmentStatus" => json!({}),
         "robotDisplay" if input["name"] == "poll" => json!({"agent":true}),
@@ -159,6 +165,7 @@ fn find(root: &gtk::Widget, f: &impl Fn(&gtk::Widget) -> bool) -> Option<gtk::Wi
 fn tap(root: &gtk::Widget, s: &str) {
     let w = find(root, &|w| {
         w.is_sensitive()
+            && w.ancestor(gtk::Button::static_type()).is_some()
             && w.downcast_ref::<gtk::Label>()
                 .is_some_and(|l| l.text().as_str() == s)
     })
@@ -289,8 +296,17 @@ fn touchscreen() {
     }
     tap(root, "Calibrate");
     assert_eq!(CALIBRATING.load(std::sync::atomic::Ordering::SeqCst), 2);
-    tap(root, "Stop now");
-    tap(root, "Settings");
+    assert!(shown("View robot logs").is_none());
+    CALIBRATING.store(3, std::sync::atomic::Ordering::SeqCst);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while shown("View robot logs").is_none() && std::time::Instant::now() < deadline {
+        settle();
+    }
+    tap(root, "View robot logs");
+    assert_eq!(shell::route(), "logs");
+    assert!(shown("All Logs").is_some());
+    CALIBRATING.store(0, std::sync::atomic::Ordering::SeqCst);
+    // Logs already has the Settings sidebar.
     tap(root, "Calibration");
     assert_eq!(shell::route(), "calibrate");
     tap(root, "Settings");
@@ -313,7 +329,31 @@ fn touchscreen() {
     assert!(shell::blocked());
     navigate("close");
     tap(root, "Audio");
+    QA_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
     tap(root, "QA");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while shown("View robot logs").is_none() && std::time::Instant::now() < deadline {
+        settle();
+    }
+    assert!(shown("Robot QA: Audio <test> failed").is_some());
+    tap(root, "View robot logs");
+    assert_eq!(shell::route(), "logs");
+    assert!(shown("All Logs").is_some());
+    let log_loaded = || {
+        find(root, &|w| {
+            w.downcast_ref::<gtk::TextView>().is_some_and(|view| {
+                let b = view.buffer();
+                b.text(&b.start_iter(), &b.end_iter(), false)
+                    .contains("Maintenance qa audio failed")
+            })
+        })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while log_loaded().is_none() && std::time::Instant::now() < deadline {
+        settle();
+    }
+    assert!(log_loaded().is_some());
+    QA_FAILED.store(false, std::sync::atomic::Ordering::SeqCst);
     tap(root, "System");
     tap(root, "Kiosk Updates");
     assert_eq!(shell::route(), "setup");

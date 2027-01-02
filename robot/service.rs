@@ -528,7 +528,9 @@ pub fn run(args: &[String]) -> io::Result<()> {
                         Ok(()) => json!({"stage":"Complete","result":"passed"}),
                         Err(e) => {
                             // A cancelled lease discards late kiosk reports. Preserve cleanup failures.
-                            eprintln!("Maintenance {job} at {last_stage} failed: {e}");
+                            // QA can continue after a sensor failure. The last
+                            // stage may have passed, so keep it as context only.
+                            eprintln!("Maintenance {job} failed: {e} (last stage: {last_stage})");
                             json!({"stage":"Stopped","error":e.to_string(),"result":"failed"})
                         }
                     };

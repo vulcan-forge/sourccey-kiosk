@@ -313,10 +313,20 @@ mod linux {
                     .join()
                     .map_err(|_| io::Error::other("Speaker worker failed"))?
                     .map_err(io::Error::other)?;
-                if pcm.len() != 96000 || !tones::heard(&pcm) {
-                    return Err(io::Error::other(
-                        "Tones not detected. Check speaker and microphone.",
-                    ));
+                if pcm.len() != 96000 {
+                    return Err(io::Error::other("Incomplete microphone sample"));
+                }
+                let tones = tones::detect(&pcm);
+                let level = policy::level(&pcm);
+                eprintln!("Maintenance qa audio input={level}dBFS 800/1200Hz baseline_rms={:?} peak_rms={:?} hits={:?} matched={}",
+                    tones.baseline, tones.peak, tones.hits, tones.matched);
+                if !tones.matched {
+                    let reason = match tones.hits {
+                        _ if level <= -70 => "Microphone input too quiet. Check the microphone.",
+                        [0, 0] => "No test tones heard. Check the speaker and microphone.",
+                        _ => "Incomplete tone sequence. Retry audio in a quieter area.",
+                    };
+                    return Err(io::Error::other(reason));
                 }
                 Ok(())
             });

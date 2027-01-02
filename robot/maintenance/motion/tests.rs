@@ -1,6 +1,27 @@
 use super::*;
 #[cfg(target_os = "linux")]
 use crate::drivers::motors::{simulated_follower, FollowerScenario};
+#[test]
+fn qa_labels_match_wheel_polarity_in_front_then_rear_order() {
+    let commands = QA_WHEEL_STEPS.map(|(label, x, y, theta)| {
+        (
+            label,
+            crate::drivers::motors::wheels(x, y, theta, false).unwrap(),
+        )
+    });
+    assert_eq!(
+        commands,
+        [
+            ("Forward", [-0.8, 0.8, -0.8, 0.8]),
+            ("Backward", [0.8, -0.8, 0.8, -0.8]),
+            ("Left", [-0.8, -0.8, 0.8, 0.8]),
+            ("Right", [0.8, 0.8, -0.8, -0.8]),
+            ("Rotate left", [0.8; 4]),
+            ("Rotate right", [-0.8; 4]),
+        ]
+    );
+}
+
 fn shoulder_fixture(side: Side, ticks: u16) -> io::Result<ArmCalibration> {
     let mut pose = [2047; 6];
     pose[1] = ticks;
