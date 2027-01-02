@@ -2,6 +2,7 @@
   "/usr/bin/robot-control": "deploy/robot/control.py",
   "/usr/bin/sourccey-kiosk": "deploy/session/sourccey-kiosk",
   "/usr/bin/sourccey-kiosk-session": "deploy/session/sourccey-kiosk-session",
+  "/usr/lib/sourccey-kiosk/firmware-version": "deploy/firmware-version",
   "/usr/lib/sourccey-kiosk/progress.py": "deploy/progress.py",
   "/usr/lib/sourccey-kiosk/provision/hardware_setup.py": "deploy/hardware_setup.py",
   "/usr/lib/sourccey-kiosk/provision/migrate_profile.py": "deploy/migrate_profile.py",

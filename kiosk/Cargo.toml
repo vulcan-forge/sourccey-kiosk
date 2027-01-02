@@ -1,6 +1,6 @@
 [package]
 name = "sourccey-gtk4"
-version = "0.0.2"
+version = "0.0.3-rc.1"
 edition = "2021"
 publish = false
 autolib = false

@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "sourccey-host"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1214,7 +1214,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vulcan-camera"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=b2db018ec414deff8a6d90f53297b0f1b1b6d354#b2db018ec414deff8a6d90f53297b0f1b1b6d354"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 dependencies = [
  "jpeg-encoder",
  "libc",
@@ -1229,7 +1229,7 @@ dependencies = [
 [[package]]
 name = "vulcan-connector"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=b2db018ec414deff8a6d90f53297b0f1b1b6d354#b2db018ec414deff8a6d90f53297b0f1b1b6d354"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 dependencies = [
  "libc",
  "libloading",
@@ -1242,12 +1242,12 @@ dependencies = [
 [[package]]
 name = "vulcan-core"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=b2db018ec414deff8a6d90f53297b0f1b1b6d354#b2db018ec414deff8a6d90f53297b0f1b1b6d354"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 
 [[package]]
 name = "vulcan-feetech"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=b2db018ec414deff8a6d90f53297b0f1b1b6d354#b2db018ec414deff8a6d90f53297b0f1b1b6d354"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 dependencies = [
  "libc",
 ]
@@ -1255,7 +1255,7 @@ dependencies = [
 [[package]]
 name = "vulcan-sensors"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=b2db018ec414deff8a6d90f53297b0f1b1b6d354#b2db018ec414deff8a6d90f53297b0f1b1b6d354"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 dependencies = [
  "libc",
  "serde",
@@ -1265,7 +1265,7 @@ dependencies = [
 [[package]]
 name = "vulcan-sourccey-arm"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=b2db018ec414deff8a6d90f53297b0f1b1b6d354#b2db018ec414deff8a6d90f53297b0f1b1b6d354"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 dependencies = [
  "libc",
  "serde",
@@ -1277,7 +1277,7 @@ dependencies = [
 [[package]]
 name = "vulcan-sourccey-base"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=b2db018ec414deff8a6d90f53297b0f1b1b6d354#b2db018ec414deff8a6d90f53297b0f1b1b6d354"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 dependencies = [
  "libloading",
  "vulcan-sourccey-arm",

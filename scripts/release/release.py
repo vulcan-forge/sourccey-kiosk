@@ -65,6 +65,8 @@ def validate(tag: str, root: Path = ROOT) -> str:
         for package in lock["package"]
         if package["name"] == "sourccey-gtk4"
     )
+    if (root / "deploy/firmware-version").read_text().strip() != version:
+        raise ValueError("Discovery firmware and tag must have the same version.")
     if versions != [version, version]:
         raise ValueError("Tag, kiosk/Cargo.toml and Cargo.lock must have the same version.")
     return version

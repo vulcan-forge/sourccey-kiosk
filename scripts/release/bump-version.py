@@ -28,4 +28,5 @@ path.write_text(
         count=1,
     )
 )
+(ROOT / "deploy/firmware-version").write_text(version + "\n")
 print(f"Release declarations set to {version}.")

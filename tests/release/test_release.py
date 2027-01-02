@@ -20,6 +20,16 @@ class ReleaseTests(ReleaseFixture):
         version = release.current_version()
         self.assertEqual(release.validate("v" + version), version)
 
+    def test_discovery_stamp_tracks_the_release(self):
+        root = self.root / "stamp"
+        (root / "deploy").mkdir(parents=True)
+        (root / "kiosk").mkdir()
+        for name in ["Cargo.toml", "Cargo.lock"]:
+            (root / "kiosk" / name).write_bytes((release.ROOT / "kiosk" / name).read_bytes())
+        (root / "deploy/firmware-version").write_text("stale")
+        with self.assertRaisesRegex(ValueError, "Discovery firmware"):
+            release.validate("v" + release.current_version(), root)
+
     def test_mismatched_tag_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "same version"):
             release.validate("v999.0.0")
