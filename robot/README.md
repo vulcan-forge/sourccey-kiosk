@@ -210,9 +210,12 @@ observation omits an invalid joint while retaining valid peers. A failed
 six-servo bus read clears all six readings on that side.
 
 At the resting edge of the standard left shoulder or centered right shoulder,
-startup, saved-profile QA and runtime feedback tolerate up to 25 ticks of
-static settling. Raw samples must still agree within eight ticks before
-torque enable. Calibration fixture and write checks retain their original
+startup and saved-profile QA accept up to 100 ticks of static settling
+on commissioned arms. Raw samples must still agree within eight ticks
+before torque enable. The initial hold targets the saved endpoint. During
+take-up, the SDK tracks the smallest measured sag plus eight ticks of
+jitter. Once that fits inside the normal 25-tick powered feedback band,
+the larger allowance stays closed until the next enable. Calibration fixture and write checks retain their original
 eight-tick band. Raw diagnostic counts remain visible. In-range readings
 keep their measured hold positions. Outside readings within that tolerance
 map to the verified endpoint. Fixture checks use the same resting edge

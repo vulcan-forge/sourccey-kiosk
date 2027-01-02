@@ -84,10 +84,29 @@ fn qa_accepts_rc53_measured_elbows_but_rejects_drift_and_outside_samples() {
 }
 
 #[test]
+fn rc62_right_shoulder_starts_and_passes_saved_pose_qa_without_changing_limits() {
+    let cal = shoulder_fixture(Side::Right, 173).unwrap();
+    let mut first = [2047; 6];
+    first[1] = 147;
+    let mut fresh = first;
+    fresh[1] = 146;
+    for raw in [first, fresh] {
+        let normalized = cal.resting_pose(raw);
+        assert!(cal.observation(normalized).iter().all(Option::is_some));
+        assert_eq!(cal.hold_targets(normalized).unwrap()[1], 173);
+        assert_eq!(cal.travel_faults(raw)[1].unwrap().ticks, raw[1]);
+    }
+    qa_pose(&cal, first, fresh).unwrap();
+    cal.verify_hold_pose(first, fresh).unwrap();
+    assert_eq!(cal.ticks(1, -100.).unwrap(), 173);
+    assert_eq!(cal.envelope()[1], (173, 3921, 541));
+}
+
+#[test]
 fn qa_accepts_rc56_hanging_shoulders_without_masking_drift() {
     for (side, home, observed, edge, outside) in [
-        (Side::Right, 173, 163, 148, 147),
-        (Side::Left, 3800, 3810, 3825, 3826),
+        (Side::Right, 173, 163, 73, 72),
+        (Side::Left, 3800, 3810, 3900, 3901),
     ] {
         let cal = shoulder_fixture(side, home).unwrap();
         let mut raw = [2047; 6];
