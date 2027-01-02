@@ -49,7 +49,18 @@ fn is_motion(name: &str) -> bool {
     CHECKS[1..5].contains(&name)
 }
 impl Bench<'_> {
+    // Keep existing callers on the sequential motion plan.
     pub fn run(&self, job: &str, section: Option<&str>, report: &mut Report<'_>) -> io::Result<()> {
+        self.run_with_cadence(job, section, report, false)
+    }
+
+    pub fn run_with_cadence(
+        &self,
+        job: &str,
+        section: Option<&str>,
+        report: &mut Report<'_>,
+        staggered_arms: bool,
+    ) -> io::Result<()> {
         checkpoint(report)?;
         if section.is_some_and(|n| job != "qa" || !CHECKS.contains(&n)) {
             return Err(io::Error::other("Unknown QA section"));
@@ -71,7 +82,7 @@ impl Bench<'_> {
                 if self.chip.is_none() {
                     return Err(io::Error::other("Verify lift GPIO before calibration"));
                 }
-                return motion::home_full(self.root, self.chip, report);
+                return motion::home_full(self.root, self.chip, report, staggered_arms);
             }
             "captureCalibration" | "inspectCalibration" => {
                 return motion::measure(self.root, job == "captureCalibration", report)

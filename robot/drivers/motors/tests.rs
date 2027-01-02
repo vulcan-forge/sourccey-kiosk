@@ -171,6 +171,7 @@ pub(crate) enum FollowerScenario {
     Rc48,
     Rc49,
     Rc51,
+    Rc52,
     FrozenReturn,
 }
 
@@ -190,6 +191,10 @@ pub(crate) struct LiftTrace {
     pub(crate) writes: std::sync::atomic::AtomicUsize,
     pub(crate) change_frame: std::sync::atomic::AtomicBool,
     pub(crate) miss_acceleration: std::sync::atomic::AtomicBool,
+    pub(crate) pan_fault: std::sync::atomic::AtomicBool,
+    pub(crate) wide_coast: std::sync::atomic::AtomicBool,
+    pub(crate) first_pan: std::sync::OnceLock<std::time::Instant>,
+    pub(crate) first_lift: std::sync::OnceLock<std::time::Instant>,
 }
 
 #[cfg(target_os = "linux")]
@@ -211,6 +216,7 @@ fn follower_bus(
     let (mut source, port) = pair();
     let peer = std::thread::spawn(move || {
         let mut edge_writes = 0;
+        let mut midpoint_reads = 0;
         let mut pose = [2047; 6];
         pose[1] = if side == Side::Left { 3800 } else { 296 };
         let mut frame = ArmCalibration::homed(side, pose, [(1, 4094, 0); 6])
@@ -233,6 +239,8 @@ fn follower_bus(
             if scenario == FollowerScenario::Rc51 {
                 // .141 immediately before the RC51 post-lift homing step.
                 frame[1].2 = if side == Side::Left { -465 } else { 536 };
+            } else if scenario == FollowerScenario::Rc52 {
+                frame[1].2 = if side == Side::Left { -467 } else { 583 };
             }
         } else if side == Side::Left {
             encoders[1] += 2;
@@ -268,6 +276,15 @@ fn follower_bus(
                 2 => {
                     let id = hdr[2];
                     if let Some(trace) = &lift {
+                        // Inject a holding-joint fault on the first powered pan
+                        // sample. Neither bus should finish a sweep after this.
+                        if (id, reg, n) == (side.first() + 1, 69, 2)
+                            && trace.first_pan.get().is_some()
+                            && regs[1][40] == 1
+                            && trace.pan_fault.swap(false, SeqCst)
+                        {
+                            regs[1][69..71].copy_from_slice(&376u16.to_le_bytes());
+                        }
                         if trace.change_frame.swap(false, SeqCst) {
                             assert_eq!(regs[1][40], 0);
                             regs[1][31] ^= 1;
@@ -294,6 +311,28 @@ fn follower_bus(
                     {
                         regs[1][56..58].copy_from_slice(&3929u16.to_le_bytes());
                     }
+                    // RC52 logged the final target, 1644 and current 10. Model a
+                    // sample just before the crossing and a subsequent correction.
+                    if scenario == FollowerScenario::Rc52
+                        && side == Side::Right
+                        && id == side.first() + 1
+                        && (reg, n) == (56, 2)
+                        && regs[1][40] == 1
+                        && regs[1][42..44] == 1669u16.to_le_bytes()
+                    {
+                        midpoint_reads += 1;
+                        let next: u16 = if midpoint_reads != 1 {
+                            1669
+                        } else if lift
+                            .as_ref()
+                            .is_some_and(|trace| trace.wide_coast.load(SeqCst))
+                        {
+                            1579 // Synthetic RC53 boundary, 90 ticks past goal.
+                        } else {
+                            1644 // Recorded on RC52.
+                        };
+                        regs[1][56..58].copy_from_slice(&next.to_le_bytes());
+                    }
                 }
                 0x83 => {
                     if let Some(trace) = &lift {
@@ -306,6 +345,12 @@ fn follower_bus(
                             && regs[i][40] == 1
                             && body[3..body.len() - 1].len() == 3
                         {
+                            if scenario == FollowerScenario::Rc52 && side == Side::Right {
+                                assert!(
+                                    midpoint_reads >= 5,
+                                    "distal motion before shoulder settled"
+                                );
+                            }
                             let shoulder = u16::from_le_bytes([regs[1][56], regs[1][57]]);
                             let expected = if side == Side::Left {
                                 2304
@@ -352,6 +397,23 @@ fn follower_bus(
                                     r[42..44].copy_from_slice(&goal.to_le_bytes());
                                     continue;
                                 }
+                                if let Some(trace) = &lift {
+                                    if word(56) != goal && body[3..body.len() - 1].len() == 3 {
+                                        match i {
+                                            0 => {
+                                                trace
+                                                    .first_pan
+                                                    .get_or_init(std::time::Instant::now);
+                                            }
+                                            1 => {
+                                                trace
+                                                    .first_lift
+                                                    .get_or_init(std::time::Instant::now);
+                                            }
+                                            _ => (),
+                                        }
+                                    }
+                                }
                                 // Stops just short of commanded travel. Keep the
                                 // unswept home side free on lift and gripper.
                                 let (mut low, mut high, _) = frame[i];
@@ -369,7 +431,7 @@ fn follower_bus(
                                 }
                                 use FollowerScenario::*;
                                 let actual = if i == 1
-                                    && matches!(scenario, Rc48 | Rc49 | Rc51 | FrozenReturn)
+                                    && matches!(scenario, Rc48 | Rc49 | Rc51 | Rc52 | FrozenReturn)
                                 {
                                     // The search, hold and interval zero all request the same
                                     // edge, but RC49's encoder continued coasting on .141.
@@ -377,6 +439,8 @@ fn follower_bus(
                                         (Side::Left, Rc48) => (53, [43; 3], 118),
                                         (Side::Right, Rc48) => (3921, [3931; 3], 3856),
                                         (Side::Right, Rc51) => (3921, [3920, 3936, 3936], 3860),
+                                        (Side::Right, Rc52) => (3921, [3930; 3], 3855),
+                                        (Side::Left, Rc52) => (53, [47, 46, 46], 121),
                                         (Side::Left, _) => (53, [52, 51, 42], 126),
                                         (Side::Right, _) => (3921, [3922, 3923, 3932], 3848),
                                     };
@@ -391,6 +455,11 @@ fn follower_bus(
                                         } else {
                                             goal
                                         }
+                                    } else if scenario == Rc52
+                                        && side == Side::Right
+                                        && goal == 1669
+                                    {
+                                        1674
                                     } else if edge_writes == 0 && scenario != Rc48 {
                                         // Delayed tracking before the stop exercises partial
                                         // commands and the early feedback path on both buses.
@@ -404,24 +473,27 @@ fn follower_bus(
                                 } else {
                                     goal.clamp(low, high)
                                 };
-                                let current: u16 =
-                                    if i == 1 && matches!(scenario, Rc49 | Rc51 | FrozenReturn) {
-                                        if edge_writes == 1 {
-                                            u16::from(scenario == Rc51 && side == Side::Right)
-                                        } else {
-                                            3
-                                        }
-                                    } else if scenario == CurrentTrip && actual != goal {
-                                        if i == 1 {
-                                            376
-                                        } else {
-                                            76
-                                        }
-                                    } else if side == Side::Left && i == 0 && actual == 1048 {
-                                        42
+                                let current: u16 = if i == 1
+                                    && matches!(scenario, Rc49 | Rc51 | Rc52 | FrozenReturn)
+                                {
+                                    if scenario == Rc52 && goal == 1669 {
+                                        10
+                                    } else if edge_writes == 1 {
+                                        u16::from(scenario == Rc51 && side == Side::Right)
                                     } else {
-                                        2
-                                    };
+                                        3
+                                    }
+                                } else if scenario == CurrentTrip && actual != goal {
+                                    if i == 1 {
+                                        376
+                                    } else {
+                                        76
+                                    }
+                                } else if side == Side::Left && i == 0 && actual == 1048 {
+                                    42
+                                } else {
+                                    2
+                                };
                                 r[69..71].copy_from_slice(&current.to_le_bytes());
                                 r[56..58].copy_from_slice(&actual.to_le_bytes());
                             }

@@ -261,11 +261,30 @@ Remove these overrides and restart the idle service after testing.
    supported pose by more than the existing 45-tick fixture tolerance
    during the lift, the host stops before any arm writes. The new lift
    measurements and default arm frames are saved together before the
-   sequential arm sweeps. The host checks both the verified frame and
-   the supported pose again before each arm sweep. Keep the full path clear
-   and support each arm through its travel. Contact with an obstacle can resemble a mechanical limit.
-   The shoulder stays partway raised during elbow, wrist and jaw searches,
-   then returns to the supported start before torque release.
+   arm sweeps. The host rechecks the frame and supported pose immediately
+   before powering each arm. Secure both arms against a fall throughout
+   travel, including on cancellation or fault. Contact with an obstacle
+   can resemble a mechanical limit.
+
+   **Staggered motion** applies to Advanced calibration on the updated
+   touchscreen. Confirm that both arm paths stay clear of each other and
+   the surroundings throughout their full travel. The host cannot sense
+   obstacles or certify clearance. The left pan returns to center first.
+   The right worker waits at least three seconds after verified left lift
+   movement and until the left shoulder has reached its working height.
+   It then checks the right fixture and starts the right pan. The right
+   arm waits for the left to finish each corresponding joint before
+   starting it. The left shoulder returns home only after the right
+   shoulder has finished its lift survey and returned to its working pose.
+   Powered waits monitor pose, current, torque, command echo and consent.
+   A fault or lost lease cancels both sweeps. Both arms can drop when
+   torque releases. The host saves measured travel only after both arms
+   are back at their fixtures with torque off.
+
+   The initial confirmed `homeFull` request opts in with
+   `staggeredArms: true`. Heartbeats cannot change this choice. Older
+   clients, `full`, factory QA and the existing Rust `Bench::run` entry
+   point keep their previous sequential behavior.
 
    Each direction uses the Python travel budget. Pan and elbow use up to
    40 steps of 50 ticks, wrists 25 of 50, jaw 33 of 50, and shoulder lift
@@ -307,7 +326,12 @@ Remove these overrides and restart the idle service after testing.
    starts after the first inward command. If feedback lags, the ramp
    issues partial steps to stay within 100 ticks of the encoder. Reverse
    drift does not count toward travel. The host monitors at least 500 ms
-   of settling after sending the final target. A joint still approaching
+   of settling after sending the final target. For the first two 100 ms
+   samples only, a shoulder can coast up to 90 ticks past the target.
+   The extra allowance only applies where the programmed range has room.
+   No goal or saved limit changes. The third sample must be back within
+   45 ticks. The approach, 110-tick jump check, current limits and final
+   stability requirements still apply. A joint still approaching
    that pose can take up to 300 ms more to meet the same stability check.
    The last three readings must stay within 45 ticks of home and span at
    most eight ticks. The host also verifies the final pose of all six
@@ -322,7 +346,7 @@ Remove these overrides and restart the idle service after testing.
    both arms' hardware settings with the journal before restoring a matched
    profile. Removing the journal alone cannot repair a partial write.
    The host intentionally keeps the installed travel and protection limits,
-   uses sequential arms and preserves the Studio protocol 3 mirrored jaw
+   retains separate serial ownership and preserves the Studio protocol 3 mirrored jaw
    mapping. Connection-time PID writes and automatic EEPROM unlocks for
    routine torque changes stay disabled. Servo faults stop calibration.
 
@@ -338,7 +362,12 @@ Remove these overrides and restart the idle service after testing.
    both arms' measured limits, torque release and reload. A second replay
    starts at the lift and checks the logged shoulder offsets before and
    after homing as well as the final profile.
-   A supervised run is still required to confirm physical motion and speed.
+   Run `cargo test --locked --release rc52_ -- --test-threads=1` to replay
+   the right shoulder reaching 1644 on its return to 1669 with both
+   schedules, including a cancellation case. Run
+   `cargo test --locked --release rc52_timed -- --ignored --nocapture` for
+   wall-clock timing on simulated buses. The movement, load and clearance
+   of real arms still require supervised physical validation.
 
 4. Full QA checks the IMU, repeats standard, advanced and standard calibration,
    retains the measured ranges, jogs twelve joints and tests lift feedback.
@@ -354,6 +383,27 @@ that commit. Keep a backup. Check status after cancellation, power loss or a
 restart. Measure actual stop latency and inspect the fixture before enabling
 any network control. Remote audio, mixer control and some hosted actions are
 still incomplete. See the repository's `docs/robot-runtime.md` for migration.
+
+### Reusing the calibration code
+
+Keep serial access in the supervised host. The Rust `Bench::run` entry point
+remains sequential. `Bench::run_with_cadence` accepts the confirmed motion
+plan for `homeFull`. Both paths use the same single-arm implementation.
+
+| Module | Responsibility |
+| --- | --- |
+| `drivers/motors` | Own a port and perform checked Feetech reads, writes and torque transitions. |
+| `maintenance/motion/feedback.rs` | Validate feedback, current and missed steps. |
+| `maintenance/motion/sweep.rs` | Search for a measured endpoint. |
+| `maintenance/motion/return_ramp.rs` | Return to a pose and verify settling. |
+| `maintenance/motion/paired.rs` | Coordinate two scoped port owners, serialize lease checks and cancel peers. |
+| `maintenance/homing.rs` | Validate frames, update offsets and commit the profile. |
+
+For a new robot, define its working poses and allowed phase overlap before
+enabling paired sweeps. Exercise the motion plan with simulated ports,
+including an error on each side and cancellation during overlap. Keep
+the progress callback on the owner thread and the final save after both
+workers have returned.
 
 ## Dedicated LAN command channel
 

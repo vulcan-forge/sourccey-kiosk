@@ -24,6 +24,7 @@ struct ReturnRamp {
     request: u16,
     step: u16,
     shoulder: bool,
+    coast_limit: u16,
 }
 
 impl ReturnRamp {
@@ -43,6 +44,7 @@ impl ReturnRamp {
             request: from,
             step: super::joint_step(joint),
             shoulder: joint == 1,
+            coast_limit: FIXTURE_TOLERANCE,
         }
     }
 
@@ -66,13 +68,63 @@ impl ReturnRamp {
         }
     }
 
+    // Bound the *observed* coast by the room beyond this shoulder target.
+    // The clamped value is only used to calculate a distance, never sent.
+    fn allow_shoulder_coast(
+        &mut self,
+        clip: impl FnOnce(u16) -> io::Result<u16>,
+    ) -> io::Result<()> {
+        const MAX_COAST: u16 = 90;
+        if self.shoulder && self.from != self.target {
+            let edge = if self.from > self.target {
+                self.target.saturating_sub(MAX_COAST)
+            } else {
+                self.target.saturating_add(MAX_COAST).min(4095)
+            };
+            let room = clip(edge)?.abs_diff(self.target);
+            self.coast_limit = room.clamp(FIXTURE_TOLERANCE, MAX_COAST);
+        }
+        Ok(())
+    }
+
+    // A commanded return may briefly coast through its goal. Only the
+    // first two 100 ms samples can use extra room. Sample three starts
+    // the unchanged three-reading fixture stability test.
+    fn travel(&self, after: u16) -> io::Result<Travel> {
+        if self.shoulder
+            && self.interval == self.intervals
+            && self.goal() == self.target
+            && self.settling < 3
+        {
+            let past = (self.from > self.target && after < self.target)
+                || (self.from < self.target && after > self.target);
+            if past {
+                let allowed = if self.settling < 2 {
+                    self.coast_limit
+                } else {
+                    FIXTURE_TOLERANCE
+                };
+                if after.abs_diff(self.target) > allowed {
+                    return Err(io::Error::other("Shoulder coast exceeded return allowance"));
+                }
+                if self.from > self.target && after < self.actual {
+                    return Ok(Travel::Decreasing);
+                }
+                if self.from < self.target && after > self.actual {
+                    return Ok(Travel::Increasing);
+                }
+            }
+        }
+        Ok(Travel::ToFixture(self.target))
+    }
+
     // Called after checking the goal and torque.
     fn observe(&mut self, after: u16, current: u16, threshold: u16) -> io::Result<bool> {
         let goal = self.goal();
         let state = check_feedback(
             self.actual,
             after,
-            Travel::ToFixture(self.target),
+            self.travel(after)?,
             current,
             threshold,
             &mut self.stalled,
@@ -137,6 +189,7 @@ pub(super) fn return_to_fixture(
     origin: [u16; 6],
     report: &mut Report<'_>,
     sample_wait: SweepWait,
+    watch: Option<super::Watch<'_>>,
 ) -> io::Result<[u16; 6]> {
     let started = Instant::now();
     let raw = arm.raw()?[i];
@@ -144,6 +197,7 @@ pub(super) fn return_to_fixture(
     // past the last legal goal. Interval zero checks the measured starting
     // pose so a stationary motor can receive its first inward command.
     let mut ramp = ReturnRamp::new(raw, origin[i], i);
+    ramp.allow_shoulder_coast(|edge| arm.calibration_goal(i, edge))?;
     let mut samples = 0;
     let threshold = current_limit(i);
     let mut last_goal = None;
@@ -168,12 +222,17 @@ pub(super) fn return_to_fixture(
                 let pose = arm.raw()?;
                 let current = moving_current(i, arm.currents()?)?;
                 arm.verify_step(i, goal)?;
+                if let Some(watch) = watch {
+                    watch.held(i, pose)?;
+                }
                 Ok((pose, current))
             },
         )?;
+        let previous = ramp.actual;
         if ramp.observe(pose[i], current, threshold).map_err(|err| {
+            let delta = i32::from(pose[i]) - i32::from(previous);
             io::Error::other(format!(
-                "{err} (from {}, now {}, goal {goal}, target {}, current {current}/{threshold}, {samples} samples in {} ms)",
+                "{err} (from {}, previous {previous}, now {}, delta {delta:+}, goal {goal}, target {}, current {current}/{threshold}, {samples} samples in {} ms)",
                 ramp.from, pose[i], ramp.target, started.elapsed().as_millis()
             ))
         })? {
@@ -251,6 +310,110 @@ mod tests {
             assert!(!drifting.observe(2059, 2, 75).unwrap());
         }
         assert!(drifting.observe(2069, 2, 75).is_err());
+    }
+
+    fn shoulder_at_final_goal(from: u16, target: u16) -> ReturnRamp {
+        let mut ramp = ReturnRamp::new(from, target, 1);
+        for _ in 0..ramp.intervals {
+            assert!(!ramp.observe(ramp.goal(), 10, 375).unwrap());
+        }
+        assert_eq!(ramp.goal(), target);
+        assert_eq!(ramp.settling, 0);
+        ramp
+    }
+
+    #[test]
+    fn rc52_shoulder_crossing_requires_a_full_stable_dwell_on_both_sides() {
+        // .141 recorded 3930 -> 1644 at goal 1669, current 10/375.
+        // Model a preceding sample five ticks short or just over the goal.
+        for (from, target, near, past, coast) in
+            [(3930, 1669, 1674, 1667, 1644), (46, 2304, 2299, 2306, 2329)]
+        {
+            for first in [near, past] {
+                for rest in [coast, target] {
+                    let mut ramp = shoulder_at_final_goal(from, target);
+                    for (i, pos) in [first, coast, rest, rest, rest].into_iter().enumerate() {
+                        assert_eq!(ramp.goal(), target);
+                        assert_eq!(ramp.wait_ms(), 100);
+                        assert_eq!(ramp.observe(pos, 10, 375).unwrap(), i == 4);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rc53_transient_coast_is_symmetric_and_never_a_new_target() {
+        for (start, target, sign) in [(3930, 1669, -1i32), (46, 2304, 1)] {
+            let pos = |offset: i32| (i32::from(target) + sign * offset) as u16;
+            for ticks in [46, 65, 89, 90, 91] {
+                let mut r = shoulder_at_final_goal(start, target);
+                r.allow_shoulder_coast(Ok).unwrap();
+                assert!(!r.observe(pos(-5), 10, 375).unwrap());
+                let coast = r.observe(pos(ticks), 10, 375);
+                if ticks > 90 {
+                    assert!(coast.is_err());
+                    continue;
+                }
+                assert!(!coast.unwrap());
+                for n in 0..3 {
+                    assert_eq!(r.goal(), target);
+                    assert_eq!(r.observe(pos(25), 10, 375).unwrap(), n == 2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rc53_coast_does_not_relax_fixture_current_jump_or_edge_checks() {
+        let new = || {
+            let mut r = shoulder_at_final_goal(3930, 1669);
+            r.allow_shoulder_coast(Ok).unwrap();
+            r
+        };
+        let mut late = new();
+        assert!(!late.observe(1674, 10, 375).unwrap());
+        assert!(!late.observe(1579, 10, 375).unwrap());
+        assert!(late.observe(1623, 10, 375).is_err());
+        let mut high = new();
+        high.observe(1674, 10, 375).unwrap();
+        assert!(high.observe(1579, 376, 375).is_err());
+        assert!(new().observe(1579, 10, 375).is_err()); // 165-tick jump
+        let mut edge = shoulder_at_final_goal(1669, 173);
+        edge.allow_shoulder_coast(|p| Ok(p.clamp(173, 3921)))
+            .unwrap();
+        edge.observe(178, 10, 375).unwrap();
+        assert!(edge.observe(127, 10, 375).is_err());
+        let mut partial = new();
+        partial.allow_shoulder_coast(|p| Ok(p.max(1609))).unwrap();
+        partial.observe(1674, 10, 375).unwrap();
+        assert!(partial.observe(1608, 10, 375).is_err());
+        let mut other = ReturnRamp::new(3093, 2047, 0);
+        other
+            .allow_shoulder_coast(|_| panic!("not a shoulder"))
+            .unwrap();
+        assert_eq!(other.coast_limit, FIXTURE_TOLERANCE);
+    }
+
+    #[test]
+    fn rc52_shoulder_return_rejects_reverse_jumps_excess_current_and_late_drift() {
+        let new = || shoulder_at_final_goal(3930, 1669);
+        let mut approaching = ReturnRamp::new(3930, 1669, 1);
+        assert!(!approaching.observe(3930, 10, 375).unwrap());
+        assert!(approaching.observe(3943, 10, 375).is_err());
+        // The previous waypoint is 1744. A 120-tick jump is invalid even
+        // though the destination is within 45 ticks of the target.
+        assert!(new().observe(1624, 10, 375).is_err());
+        for (after, current) in [(1687, 10), (1623, 10), (1644, 376)] {
+            let mut ramp = new();
+            assert!(!ramp.observe(1674, 10, 375).unwrap());
+            assert!(ramp.observe(after, current, 375).is_err());
+        }
+        let mut drift = new();
+        for pos in [1674, 1667, 1665] {
+            assert!(!drift.observe(pos, 10, 375).unwrap());
+        }
+        assert!(drift.observe(1644, 10, 375).is_err());
     }
 
     #[test]

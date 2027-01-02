@@ -1,6 +1,8 @@
 //! Kiosk calibration and QA orchestration. The hardware owner runs each
 //! sweep and return under one supervised torque lease.
 mod feedback;
+mod paired;
+use paired::{Pair, Watch};
 mod return_ramp;
 mod sweep;
 use super::{checkpoint, wait, Report};
@@ -51,16 +53,33 @@ pub fn release(report: &mut Report<'_>) -> io::Result<()> {
 fn powered<T>(
     arm: &mut Arm,
     profile: &ArmCalibration,
+    pair: Option<&Pair>,
     report: &mut Report<'_>,
     run: impl FnOnce(&mut Arm, &mut Report<'_>) -> io::Result<T>,
 ) -> io::Result<T> {
     checkpoint(report)?;
-    arm.enable_checked(profile, &mut || checkpoint(report))?;
-    let result = run(arm, report);
+    arm.enable_checked(profile, &mut || checkpoint(report))
+        .inspect_err(|_| {
+            if let Some(pair) = pair {
+                pair.stop();
+            }
+        })?;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(arm, report)))
+        .unwrap_or_else(|_| Err(io::Error::other("Powered calibration worker panicked")));
+    if let (Some(pair), Err(error)) = (pair, &result) {
+        pair.stop();
+        eprintln!("Stopping both arm sweeps before torque release: {error}");
+    }
     // Neither cancellation nor a failed sample may skip cleanup.
     let hold = arm.hold();
+    if let (Some(pair), Err(_)) = (pair, &hold) {
+        pair.stop();
+    }
     let release = arm.release();
     if let Err(err) = release {
+        if let Some(pair) = pair {
+            pair.stop();
+        }
         let cause = result
             .as_ref()
             .err()
@@ -139,7 +158,7 @@ fn calibrate_arm(
 ) -> io::Result<(ArmCalibration, [u16; 6])> {
     report(json!({"stage":format!("Checking {} fixture", name(side))}))?;
     let mut arm = Arm::open_for_calibration(side)?;
-    calibrate_open_arm(&mut arm, side, full, None, report, wait)
+    calibrate_open_arm(&mut arm, side, full, None, report, wait, None)
 }
 
 fn calibrate_open_arm(
@@ -149,12 +168,13 @@ fn calibrate_open_arm(
     homed_frame: Option<(crate::calibration::homing::Envelope, [u16; 6])>,
     report: &mut Report<'_>,
     sample_wait: SweepWait,
+    pair: Option<&Pair>,
 ) -> io::Result<(ArmCalibration, [u16; 6])> {
     let label = name(side);
     let envelope = arm.envelope()?;
     checkpoint(report)?;
-    // The right arm waits for the whole left sweep. Recheck the exact
-    // verified frame before taking any action on that port.
+    // A staggered worker can start much later than homing. Recheck
+    // its frame and supported pose before any powered command.
     if let Some((expected, _)) = homed_frame {
         if envelope != expected || !arm.released()? {
             return Err(io::Error::other(format!(
@@ -189,6 +209,9 @@ fn calibrate_open_arm(
         let sweep = |a: &mut Arm, r: &mut Report<'_>| {
             let mut working = start;
             for index in 0..cal.motors.len() {
+                if let Some(pair) = pair {
+                    pair.enter(side, index, a, working, r)?;
+                }
                 let m = cal.motors[index];
                 let home = start[index];
                 let (mut lo, mut hi) = initial_range(side, index, home, m.range_min, m.range_max);
@@ -209,9 +232,15 @@ fn calibrate_open_arm(
                     let context = |phase: &str, err: io::Error| {
                         io::Error::other(format!("{label} {} {phase}: {err}", JOINTS[index]))
                     };
-                    let measured = search_limit(a, index, end, r, sample_wait).map_err(|e| {
-                        context(if positive { "increasing" } else { "decreasing" }, e)
-                    })?;
+                    let watch = pair.map(|pair| Watch {
+                        pair,
+                        side,
+                        working,
+                    });
+                    let measured =
+                        search_limit(a, index, end, r, sample_wait, watch).map_err(|e| {
+                            context(if positive { "increasing" } else { "decreasing" }, e)
+                        })?;
                     // A measured limit must lie on the surveyed side of home.
                     if (positive && measured <= home) || (!positive && measured >= home) {
                         return Err(context(
@@ -227,7 +256,7 @@ fn calibrate_open_arm(
                     if index == 1 {
                         working[1] = shoulder_working_pose(side, home, lo, hi)?;
                     }
-                    let pose = return_to_fixture(a, index, working, r, sample_wait)
+                    let pose = return_to_fixture(a, index, working, r, sample_wait, watch)
                         .map_err(|e| context("return", e))?;
                     // Narrow only the edges already surveyed. The opposite
                     // edge on a two-way search is still unmeasured.
@@ -248,19 +277,31 @@ fn calibrate_open_arm(
                 }
                 cal.motors[index].range_min = lo;
                 cal.motors[index].range_max = hi;
+                if let Some(pair) = pair {
+                    pair.finish(side, index);
+                }
             }
             // Bring the shoulder back to its supported starting point before
             // torque release. No mid-sweep pose is ever saved as home.
-            return_to_fixture(a, 1, start, r, sample_wait).map_err(|e| {
+            let final_phase = cal.motors.len();
+            if let Some(pair) = pair {
+                pair.enter(side, final_phase, a, working, r)?;
+            }
+            let watch = pair.map(|pair| Watch {
+                pair,
+                side,
+                working,
+            });
+            return_to_fixture(a, 1, start, r, sample_wait, watch).map_err(|e| {
                 io::Error::other(format!("{label} shoulder_lift final return: {e}"))
             })?;
             return_verified(start, a.raw()?)
         };
         checkpoint(report)?;
         if homed_frame.is_some() {
-            arm.with_sweep_acceleration(|a| powered(a, &original, report, sweep))?;
+            arm.with_sweep_acceleration(|a| powered(a, &original, pair, report, sweep))?;
         } else {
-            powered(arm, &original, report, sweep)?;
+            powered(arm, &original, pair, report, sweep)?;
         }
     }
     let released = arm.raw()?;
@@ -273,6 +314,9 @@ fn calibrate_open_arm(
         released
     };
     verify_travel(&cal, observed)?;
+    if let Some(pair) = pair {
+        pair.finish(side, cal.motors.len());
+    }
     Ok((cal, start))
 }
 
@@ -562,12 +606,17 @@ fn passive_capture(root: &Path, report: &mut Report<'_>, mode: CaptureMode) -> i
     }
 }
 
-pub(super) fn home_full(root: &Path, chip: Option<i32>, report: &mut Report<'_>) -> io::Result<()> {
+pub(super) fn home_full(
+    root: &Path,
+    chip: Option<i32>,
+    report: &mut Report<'_>,
+    staggered_arms: bool,
+) -> io::Result<()> {
     let mut ports = [
         Arm::open_for_calibration(Side::Left)?,
         Arm::open_for_calibration(Side::Right)?,
     ];
-    home_full_ports(root, &mut ports, report, wait, |r| {
+    home_full_ports(root, &mut ports, report, wait, staggered_arms, |r| {
         calibrate_lift(root, chip, true, r)
     })
 }
@@ -579,6 +628,7 @@ fn home_full_ports(
     ports: &mut [Arm; 2],
     report: &mut Report<'_>,
     sample_wait: SweepWait,
+    staggered_arms: bool,
     measure_lift: impl FnOnce(&mut Report<'_>) -> io::Result<LiftCalibration>,
 ) -> io::Result<()> {
     use super::homing;
@@ -596,19 +646,35 @@ fn home_full_ports(
         }
         arm_fixture(side, ports[i].raw()?, limits)
     })?;
-    let mut fixtures = [[0; 6]; 2];
-    for (i, side) in SIDES.into_iter().enumerate() {
-        report(json!({"stage":format!("Checking {} fixture", name(side))}))?;
-        let expected = profile.arms[i].envelope();
-        (profile.arms[i], fixtures[i]) = calibrate_open_arm(
-            &mut ports[i],
+    let sweep = |side, arm: &mut Arm, pair: Option<&Pair>, r: &mut Report<'_>| {
+        let i = usize::from(side == Side::Right);
+        if let (Side::Right, Some(pair)) = (side, pair) {
+            pair.await_pan(r, sample_wait)?;
+        }
+        r(json!({"stage":format!("Checking {} fixture", name(side))}))?;
+        calibrate_open_arm(
+            arm,
             side,
             true,
-            Some((expected, home[i])),
-            report,
+            Some((profile.arms[i].envelope(), home[i])),
+            r,
             sample_wait,
-        )?;
-    }
+            pair,
+        )
+    };
+    let [(left, l), (right, r)] = if staggered_arms {
+        paired::run(ports, report, |side, arm, pair, r| {
+            sweep(side, arm, Some(pair), r)
+        })?
+    } else {
+        [
+            sweep(Side::Left, &mut ports[0], None, report)?,
+            sweep(Side::Right, &mut ports[1], None, report)?,
+        ]
+    };
+    profile.arms = [left, right];
+    let fixtures = [l, r];
+    checkpoint(report)?;
     report(json!({"stage":"Committing verified calibration"}))?;
     homing::save_measured_ports(root, &mut profile, fixtures, ports, report)
 }
@@ -690,7 +756,7 @@ fn outputs(chip: Option<i32>) -> io::Result<Base> {
 fn arms(profile: &Profile, report: &mut Report<'_>) -> io::Result<()> {
     for (side, cal) in SIDES.into_iter().zip(&profile.arms) {
         let mut arm = Arm::open_for_calibration(side)?;
-        powered(&mut arm, cal, report, |a, r| {
+        powered(&mut arm, cal, None, report, |a, r| {
             for (i, joint) in JOINTS.iter().enumerate() {
                 r(json!({"stage":format!("{} arm · {joint}",name(side))}))?;
                 let start = a.feedback(cal)?[i];

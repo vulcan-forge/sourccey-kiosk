@@ -276,6 +276,7 @@ impl Job {
         if self == Self::Full && s["homing_calibration"] == true {
             request["op"] = json!("homeFull");
             request["writeHome"] = json!(true);
+            request["staggeredArms"] = json!(true);
         }
         if let Self::Section(id) = self {
             request["section"] = json!(id);
@@ -431,7 +432,16 @@ mod tests {
         assert_eq!(inspect["op"], "inspectCalibration");
         assert!(inspect["writeHome"].is_null());
         assert!(Job::Full.request(&s, "A", false).is_none());
-        assert_eq!(Job::Full.request(&s, "A", true).unwrap()["op"], "homeFull");
+        let full = Job::Full.request(&s, "A", true).unwrap();
+        assert_eq!(full["op"], "homeFull");
+        assert_eq!(full["staggeredArms"], true);
+        assert!(inspect.get("staggeredArms").is_none());
+        assert!(set.get("staggeredArms").is_none());
+        s["homing_calibration"] = json!(false);
+        for job in [Job::Full, Job::Qa, Job::Section("calibration")] {
+            let legacy = job.request(&s, "A", true).unwrap();
+            assert!(legacy.get("staggeredArms").is_none());
+        }
     }
     #[test]
     fn standard_requires_confirmation_but_no_lift_gpio() {

@@ -480,7 +480,12 @@ pub fn run(args: &[String]) -> io::Result<()> {
                         }
                         Ok(())
                     };
-                    let result = bench.run(job, msg["section"].as_str(), &mut report);
+                    let result = bench.run_with_cadence(
+                        job,
+                        msg["section"].as_str(),
+                        &mut report,
+                        msg["staggeredArms"] == true,
+                    );
                     let summary = match result {
                         Ok(()) => json!({"stage":"Complete","result":"passed"}),
                         Err(e) => {

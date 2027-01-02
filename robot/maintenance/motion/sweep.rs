@@ -141,6 +141,7 @@ pub(super) fn search_limit(
     bound: u16,
     report: &mut Report<'_>,
     sample_wait: SweepWait,
+    watch: Option<super::Watch<'_>>,
 ) -> io::Result<u16> {
     let mut actual = arm.raw()?[i];
     let search = Search::new(i, actual, bound);
@@ -184,6 +185,9 @@ pub(super) fn search_limit(
             peak_current = peak_current.max(current);
             let pose = arm.raw()?;
             arm.verify_step(i, goal)?;
+            if let Some(watch) = watch {
+                watch.held(i, pose)?;
+            }
             Ok((pose, current))
         })?;
         last_ms = elapsed;
@@ -208,6 +212,11 @@ pub(super) fn search_limit(
         .map_err(context)?;
         if state != Feedback::CurrentLimit {
             plateau.observe(actual, after, stalled).map_err(context)?;
+            if stalled == 0 {
+                if let Some(watch) = watch {
+                    watch.progress(i, after)?;
+                }
+            }
         }
         if search.finished(state, goal, after).map_err(context)? {
             if after != goal || state == Feedback::CurrentLimit {

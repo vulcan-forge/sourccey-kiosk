@@ -318,7 +318,7 @@ impl Guide {
         let view = column(12);
         let (headline,warning,action)=match job {
             Job::Full=>("Advanced calibration".to_owned(),
-                "Use this when standard calibration doesn’t restore full travel. Start in the pictured pose with torque off. The lift moves first, then each arm. This replaces the saved motor settings.".to_owned(),"Calibrate"),
+                "Use when standard calibration cannot restore full travel. Start in the pictured pose with torque off. After the lift, both arms may move at once. This replaces saved motor settings.".to_owned(),"Calibrate"),
             Job::Qa=>("Run robot QA?".to_owned(),
                 "Full reset included. Standard calibration, full reset one arm at a time, then standard calibration again. The last pass verifies the pose and keeps the measured ranges.".to_owned(),"Start QA"),
             Job::Section(key)=>{
@@ -338,7 +338,7 @@ impl Guide {
         check.add_css_class("rk-consent");
         let consent=match job {
             Job::Standard=>"Both arms are supported in the calibration pose and the area is clear.",
-            Job::Full=>"The robot is supported and the full movement area is clear.",
+            Job::Full=>"The robot is secure. Both arms are supported against drops and their paths stay clear of each other.",
             Job::Qa|Job::Section("calibration")=>"I accept the reset. The robot is posed on a secure stand with wheels and travel paths clear.",
             _=>"The robot is posed on a secure stand with wheels and travel paths clear.",
         };
@@ -630,7 +630,7 @@ impl Guide {
                 if let Some(job) = next {
                     self.consent_epoch.replace(epoch.to_owned());
                     let (notice, action) = if job == Job::Full {
-                        ("I confirm the home pose and servo writes. Arms supported, base secured, wheels and full travel clear, cutoff within reach.", "Move lift and arms, then save")
+                        ("I confirm the home pose and servo writes. After the lift, both arms may move at once. Both are supported against drops and their paths stay clear of each other. Base secured, wheels clear, cutoff within reach.", "Move lift and arms, then save")
                     } else {
                         ("Both arms are supported for torque release. The area is clear and cutoff within reach.", "Release torque & calibrate")
                     };

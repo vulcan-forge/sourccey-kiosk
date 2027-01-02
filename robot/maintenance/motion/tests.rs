@@ -140,9 +140,9 @@ fn recorded_rc47_pan_and_partial_last_step_return_without_pushing_past_stop() {
         let (mut arm, peer) = crate::drivers::motors::pan_bus(start, stop, false, true);
         let origin = [2047, 3800, 2047, 2047, 2047, 2047];
         let sample: SweepWait = |r, _| checkpoint(r);
-        let result = search_limit(&mut arm, 0, 988, &mut |_| Ok(()), sample);
+        let result = search_limit(&mut arm, 0, 988, &mut |_| Ok(()), sample, None);
         assert_eq!(result.unwrap(), stop);
-        let pose = return_to_fixture(&mut arm, 0, origin, &mut |_| Ok(()), sample).unwrap();
+        let pose = return_to_fixture(&mut arm, 0, origin, &mut |_| Ok(()), sample, None).unwrap();
         assert_eq!(pose, origin);
         arm.release().unwrap();
         drop(arm);
@@ -158,7 +158,7 @@ fn recorded_rc47_pan_and_partial_last_step_return_without_pushing_past_stop() {
 fn recorded_left_pan_round_trips_through_feetech_bus() {
     let (mut arm, peer) = crate::drivers::motors::simulated_pan_return();
     let origin = [2047, 3800, 2047, 2047, 2047, 2047];
-    let result = return_to_fixture(&mut arm, 0, origin, &mut |_| Ok(()), wait);
+    let result = return_to_fixture(&mut arm, 0, origin, &mut |_| Ok(()), wait, None);
     arm.release().unwrap();
     drop(arm);
     let commands = peer.join().unwrap();
@@ -195,9 +195,9 @@ fn timed_rc48_shoulder_climb_and_return() {
     let mut working = cal.hold_targets(raw).unwrap();
     working[1] = 2304;
     arm.enable(&cal).unwrap();
-    let stop = search_limit(&mut arm, 1, 53, &mut |_| Ok(()), wait).unwrap();
+    let stop = search_limit(&mut arm, 1, 53, &mut |_| Ok(()), wait, None).unwrap();
     assert_eq!(stop, 43);
-    let returned = return_to_fixture(&mut arm, 1, working, &mut |_| Ok(()), wait).unwrap();
+    let returned = return_to_fixture(&mut arm, 1, working, &mut |_| Ok(()), wait, None).unwrap();
     assert_eq!(returned, working);
     arm.release().unwrap();
     drop(arm);
@@ -224,6 +224,13 @@ mod advanced {
     enum Case {
         SettledAfterLift,
         Rc51Crossing,
+        Rc52Return,
+        Rc52Paired,
+        Rc52Cancel,
+        Rc52LeftFault,
+        Rc52RightFault,
+        Rc52Timed,
+        Rc53WideCoast,
         RetryOutsidePriorFrame,
         LiftFault,
         CancelAfterLift,
@@ -247,7 +254,16 @@ mod advanced {
         ));
         let left = Arc::new(LiftTrace::default());
         let right = Arc::new(LiftTrace::default());
-        let (scenario, before, homed) = if case == Rc51Crossing {
+        left.pan_fault.store(case == Rc52LeftFault, SeqCst);
+        right.pan_fault.store(case == Rc52RightFault, SeqCst);
+        right.wide_coast.store(case == Rc53WideCoast, SeqCst);
+        let paired = matches!(
+            case,
+            Rc52Paired | Rc52Cancel | Rc52LeftFault | Rc52RightFault | Rc52Timed | Rc53WideCoast
+        );
+        let (scenario, before, homed) = if paired || case == Rc52Return {
+            (FollowerScenario::Rc52, [-467, 583], [-466, 562])
+        } else if case == Rc51Crossing {
             (FollowerScenario::Rc51, [-465, 536], [-465, 535])
         } else {
             (FollowerScenario::Rc49, [-509, 535], [-487, 513])
@@ -322,6 +338,9 @@ mod advanced {
                 }
                 if let Some(stage) = event["stage"].as_str() {
                     stages.push(stage.to_owned());
+                    if stage == "right shoulder_pan limit" && case == Rc52Cancel {
+                        return Err(io::Error::other("operator stopped paired sweep"));
+                    }
                     if stage == "Checking right fixture" && case == ChangedRightPose {
                         right.shoulder.store(273, SeqCst);
                     }
@@ -340,7 +359,12 @@ mod advanced {
                 }
                 Ok(())
             },
-            |r, _| checkpoint(r),
+            if case == Rc52Timed {
+                wait
+            } else {
+                |r, _| checkpoint(r)
+            },
+            paired,
             |r| {
                 assert!(!lifted.replace(true));
                 assert_eq!(writes(), 0);
@@ -353,13 +377,22 @@ mod advanced {
                     match case {
                         LostSupport => 3550,
                         GradualSettling | Rc51Crossing => 3800,
+                        Rc52Paired | Rc52Timed | Rc52Cancel | Rc52Return | Rc52LeftFault
+                        | Rc52RightFault | Rc53WideCoast => 3801,
                         _ => 3822,
                     },
                     SeqCst,
                 );
-                right
-                    .shoulder
-                    .store(if case == Rc51Crossing { 172 } else { 151 }, SeqCst);
+                right.shoulder.store(
+                    if scenario == FollowerScenario::Rc52 {
+                        152
+                    } else if case == Rc51Crossing {
+                        172
+                    } else {
+                        151
+                    },
+                    SeqCst,
+                );
                 Ok(measured.clone())
             },
         );
@@ -367,13 +400,44 @@ mod advanced {
         let saved = Profile::read(&root).unwrap();
         if matches!(
             case,
-            SettledAfterLift | Rc51Crossing | RetryOutsidePriorFrame | GradualSettling
+            SettledAfterLift
+                | Rc51Crossing
+                | RetryOutsidePriorFrame
+                | GradualSettling
+                | Rc52Return
+                | Rc52Paired
+                | Rc52Timed
+                | Rc53WideCoast
         ) {
             result.unwrap();
-            let index = |key| stages.iter().position(|s| s == key).unwrap();
+            let index = |key: &str| stages.iter().position(|s| s == key).unwrap();
             assert!(index("Lift complete") < index("Setting left arm home"));
             assert!(index("Setting right arm home") < index("left shoulder_pan limit"));
             assert_eq!(stages.iter().filter(|s| s.ends_with(" limit")).count(), 20);
+            assert!(index("left shoulder_lift limit") < index("Checking right fixture"));
+            if paired {
+                for joint in JOINTS {
+                    let left = format!("left {joint} limit");
+                    let right = format!("right {joint} limit");
+                    assert!(
+                        stages.iter().rposition(|stage| stage == &left).unwrap() < index(&right)
+                    );
+                }
+                if case == Rc52Timed {
+                    let offset = right
+                        .first_pan
+                        .get()
+                        .unwrap()
+                        .duration_since(*left.first_lift.get().unwrap());
+                    eprintln!(
+                        "First right pan command followed first left lift command by {offset:?}"
+                    );
+                    assert!((Duration::from_secs(3)..=Duration::from_secs(6)).contains(&offset));
+                    assert!(index("right shoulder_pan limit") < index("left elbow_flex limit"));
+                }
+            } else {
+                assert!(index("left gripper limit") < index("Checking right fixture"));
+            }
             assert_eq!(saved.lift, measured);
             assert_eq!(saved.arms[0].envelope()[1], (53, 3800, homed[0]));
             assert_eq!(saved.arms[1].envelope()[1], (173, 3921, homed[1]));
@@ -386,6 +450,20 @@ mod advanced {
                     .all(Option::is_some));
                 port.feedback(arm).unwrap();
             }
+        } else if matches!(case, Rc52Cancel | Rc52LeftFault | Rc52RightFault) {
+            let err = result.unwrap_err().to_string();
+            if case == Rc52Cancel {
+                assert!(err.contains("operator stopped paired sweep"), "{err}");
+            } else {
+                assert!(err.contains("Excess holding current"), "{err}");
+                assert_eq!(right.first_pan.get().is_some(), case == Rc52RightFault);
+                assert!(right.first_lift.get().is_none());
+            }
+            assert!(!stages
+                .iter()
+                .any(|s| s == "Committing verified calibration"));
+            assert_eq!(saved.arms[0].envelope()[0].0, 988);
+            assert_eq!(saved.arms[1].envelope()[1].2, homed[1]);
         } else if matches!(
             case,
             ChangedRightFrame | ChangedRightPose | LateReleaseDrift
@@ -445,6 +523,34 @@ mod advanced {
         assert!(arm.released().unwrap());
         drop(arm);
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn rc53_paired_wide_coast_returns_and_reloads_without_widening_limits() {
+        replay(Case::Rc53WideCoast);
+    }
+
+    #[test]
+    fn rc52_right_midpoint_coast_and_stable_return_serial_and_paired() {
+        replay(Case::Rc52Return);
+        replay(Case::Rc52Paired);
+    }
+
+    #[test]
+    fn rc52_paired_fault_on_either_bus_releases_both_and_retains_defaults() {
+        replay(Case::Rc52LeftFault);
+        replay(Case::Rc52RightFault);
+    }
+
+    #[test]
+    fn rc52_cancellation_at_right_pan_releases_both_without_committing_limits() {
+        replay(Case::Rc52Cancel);
+    }
+
+    #[test]
+    #[ignore = "wall-clock calibration using simulated lift and Feetech ports"]
+    fn rc52_timed_paired_sweeps() {
+        replay(Case::Rc52Timed);
     }
 
     #[test]
@@ -515,6 +621,7 @@ fn recorded_rc49_frozen_after_retreat_still_releases_torque() {
         Some(frame),
         &mut |_| Ok(()),
         |report, _| checkpoint(report),
+        None,
     )
     .err()
     .unwrap()
@@ -556,6 +663,7 @@ fn check_follower_limits(scenario: FollowerScenario) {
                 Ok(())
             },
             |report, _| checkpoint(report),
+            None,
         )
         .unwrap();
         assert!(ports[index].released().unwrap());
@@ -663,7 +771,7 @@ fn simulated_pan_sweep_checks_readback_and_releases_after_errors() {
         (2129, false, false, "Unconfirmed step"),
     ] {
         let (mut arm, peer) = crate::drivers::motors::simulated_pan(stop, missing, torque);
-        let result = search_limit(&mut arm, 0, 2147, &mut |_| Ok(()), wait);
+        let result = search_limit(&mut arm, 0, 2147, &mut |_| Ok(()), wait, None);
         arm.release().unwrap();
         drop(arm);
         let commands = peer.join().unwrap();

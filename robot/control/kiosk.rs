@@ -89,6 +89,7 @@ mod station {
         pulse: Instant,
         deadline: Instant,
         sent: bool,
+        staggered_arms: bool,
     }
     impl Lease {
         fn valid(&self, now: Instant) -> bool {
@@ -179,6 +180,9 @@ mod station {
                 pulse: if once { deadline } else { now + PULSE },
                 deadline,
                 sent: once,
+                // Only the originally confirmed request may opt in. A later
+                // pulse renews consent but cannot change the motion plan.
+                staggered_arms: job == "homeFull" && r["staggeredArms"] == true,
             });
             let packet =
                 once.then(|| json!({"maintenance":job,"section":section,"session":session}));
@@ -200,9 +204,11 @@ mod station {
                     return Err("Observation session changed.");
                 }
                 lease.sent = true;
-                Some(
-                    json!({"maintenance":self.status["job"],"section":self.status["section"],"session":session}),
-                )
+                let mut packet = json!({"maintenance":self.status["job"],"section":self.status["section"],"session":session});
+                if lease.staggered_arms {
+                    packet["staggeredArms"] = json!(true);
+                }
+                Some(packet)
             } else {
                 None
             };
@@ -808,6 +814,47 @@ mod tests {
                 s.request(&pulse(), 10., 0, token).unwrap().1.unwrap()["maintenance"],
                 op
             );
+        }
+    }
+    #[test]
+    fn staggered_arms_require_initial_home_full_consent() {
+        let request = json!({"op":"homeFull","epoch":"first","confirmed":true,"poseReady":true,
+            "writeHome":true,"motionReady":true,"resetAcknowledged":true,"staggeredArms":true});
+        let ready = || {
+            let mut s = watching();
+            s.motion_allowed = true;
+            s.lift_configured = true;
+            s
+        };
+        for key in [
+            "confirmed",
+            "poseReady",
+            "writeHome",
+            "motionReady",
+            "resetAcknowledged",
+        ] {
+            let mut missing = request.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(ready().request(&missing, 10., 0, token).is_err());
+        }
+        for (op, opt_in) in [
+            ("homeFull", true),
+            ("homeFull", false),
+            ("full", true),
+            ("qa", true),
+        ] {
+            let mut s = ready();
+            let mut start = request.clone();
+            start["op"] = json!(op);
+            if !opt_in {
+                start.as_object_mut().unwrap().remove("staggeredArms");
+            }
+            assert!(s.request(&start, 10., 0, token).unwrap().1.is_none());
+            let mut heartbeat = pulse();
+            heartbeat["staggeredArms"] = json!(!opt_in);
+            let packet = s.request(&heartbeat, 10., 0, token).unwrap().1.unwrap();
+            assert_eq!(packet["staggeredArms"] == true, op == "homeFull" && opt_in);
+            assert!(s.request(&pulse(), 10., 0, token).unwrap().1.is_none());
         }
     }
     #[test]
