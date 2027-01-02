@@ -329,7 +329,7 @@ impl Guide {
             ),
             Job::Section("audio") => (
                 "Test audio?".to_owned(),
-                "Enable both switches in Settings > Audio.",
+                "Test the speaker and microphone.",
                 "Test audio",
             ),
             Job::Section("calibration") => (

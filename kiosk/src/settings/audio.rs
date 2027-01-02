@@ -497,7 +497,9 @@ pub(super) fn build(page: &gtk::Box, head: &gtk::Box) {
     page.append(&m.alerts);
     page.append(&columns);
     page.append(&m.notice);
-    page.append(&info("Preferences are saved on the robot. A restart never resumes recording. Audio works with motor actions off."));
+    page.append(&info(
+        "Allowed devices default on at startup. The microphone only listens during a test.",
+    ));
     // Status reads begun before a mutation must never replace the command's reply.
     let weak = Rc::downgrade(&m);
     page.connect_map(move |_| {

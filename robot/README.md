@@ -375,8 +375,9 @@ Remove these overrides and restart the idle service after testing.
    A damaged profile stops QA. QA then jogs twelve joints and tests lift feedback.
    Confirm all six wheel directions visually. A pass means commands completed.
    The robot has no wheel feedback in this test. Sensor checks follow.
-   Enable both switches in **Settings > Audio** before full QA or the audio
-   test. QA checks both connections and listens for two speaker tones during
+   On host startup, both local audio switches default on where policy permits.
+   Disable either in **Settings > Audio** for the current session. Startup
+   opens no audio stream. Confirmed QA listens for two speaker tones during
    a three-second local capture. It never saves, streams or replays the
    microphone sample. A pass verifies an acoustic path, not sound quality.
 5. Stay on the screen. Stop on any unexpected behavior. The Rust worker checks

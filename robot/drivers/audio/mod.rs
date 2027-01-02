@@ -73,8 +73,9 @@ mod policy {
     impl Permissions {
         pub fn read(config: &Value) -> Self {
             Self {
-                playback: false,
-                microphone: false,
+                // Allow local diagnostics by default, without opening either PCM.
+                playback: config["playback_allowed"] == true,
+                microphone: config["microphone_allowed"] == true,
                 speaker_allowed: config["playback_allowed"] == true,
                 mic_allowed: config["microphone_allowed"] == true,
             }
@@ -557,17 +558,32 @@ mod linux {
 mod tests {
     use super::{policy::*, *};
     #[test]
-    fn permission_is_not_activation() {
+    fn defaults_respect_direction_policy() {
         let mut p = Permissions::read(&json!({"microphone_allowed":false,"playback_allowed":true}));
         let mut mic = json!({"direction":"microphone","enabled":true});
         assert!(p.switch(&mic).is_err());
         assert!(p.test(&mic).is_err());
         mic["direction"] = json!("playback");
+        assert_eq!(p.test(&mic), Ok(false));
+        p.switch(&json!({"direction":"playback","enabled":false}))
+            .unwrap();
         assert!(p.test(&mic).is_err());
         p.switch(&mic).unwrap();
         assert_eq!(p.test(&mic), Ok(false));
         mic["direction"] = json!("microphone");
         assert!(p.test(&mic).is_err());
+    }
+    #[test]
+    fn local_qa_starts_ready_only_when_both_directions_allowed() {
+        let req = json!({"direction":"microphone"});
+        let mut p = Permissions::read(&json!({"microphone_allowed":true,"playback_allowed":true}));
+        assert_eq!(p.test(&req), Ok(true));
+        p.switch(&json!({"direction":"microphone","enabled":false}))
+            .unwrap();
+        assert!(p.test(&req).is_err());
+        assert!(p.playback);
+        let blocked = Permissions::read(&json!({}));
+        assert!(!blocked.microphone && !blocked.playback);
     }
     #[test]
     fn default_route_requires_unambiguous_device() {
