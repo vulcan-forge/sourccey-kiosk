@@ -43,6 +43,12 @@ if [[ $2 == test ]]; then
     exit "$result"
   else
     cargo test --release --locked --all-features
+    # Manual checks without a candidate tag also exercise the real delays
+    # on simulated serial ports. Keep these out of timed release builds.
+    if [[ -z ${RELEASE_TAG:-} ]]; then
+      cargo test --release --locked --all-features --lib -- --ignored --test-threads=1 \
+        timed_rc48_shoulder_climb_and_return rc52_timed_paired_sweeps
+    fi
     python3 -m unittest discover -s tests
   fi
 fi
