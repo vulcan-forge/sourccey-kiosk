@@ -98,9 +98,11 @@ protocol 3, including older calibration imports. Studio and the host share
 wire constants from `vulcan-core`. Run the SDK interop tests before updating
 the host's pinned revision.
 
-With LAN control explicitly enabled, open Robot and select Studio access
-before Start Robot. No selection means Studio can only observe. Stop before
-changing the selection. Local drive uses its own socket. A selected part still
+With LAN control explicitly enabled, Robot shows the installed parts above
+the drive pad. All are selected initially. Deselect any parts to keep local,
+then tap Control Robot. A session with no parts selected is observation-only
+for Studio. Stop before changing access. Power-up, reconnection and viewing
+the page do not start a session. Local drive uses its own socket. A selected part still
 requires healthy feedback, local authorization and an available lease.
 The native LAN receiver checks the full binding and rejects duplicate
 command IDs, unknown fields, expired packets and mixed requests containing a
@@ -127,3 +129,18 @@ p95. Waiting on socket writability measured 0.819 ms median and 0.983 ms p95.
 This isolates the wait for the first packet. It excludes discovery, camera
 capture, UI rendering, actual robot control and the Pi network. The active
 motor loop never waits for the observation socket.
+
+## Wheel direction and action changes
+
+Studio and the touchscreen send positive body X for Forward. The host passes
+the Sourccey installation's longitudinal inversion to the SDK when opening
+the physical base. QA uses the same constructor and body frame. For pure
+Forward, the expected front-left, front-right, rear-left and rear-right signs
+are minus, plus, minus, plus. Backward reverses all four signs. Lateral and
+yaw commands keep their original signs. Reported velocity is the requested
+body velocity. There is no wheel encoder confirmation.
+
+The touchscreen reads the supervisor's cached status at 35 ms intervals
+during the first 800 ms of a requested change, then at 120 ms intervals
+until confirmation or timeout. Idle views retain the 500 ms interval.
+The host continues to accept Stop independently of movement permissions.

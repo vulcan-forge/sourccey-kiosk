@@ -6,7 +6,8 @@ fn qa_labels_match_wheel_polarity_in_front_then_rear_order() {
     let commands = QA_WHEEL_STEPS.map(|(label, x, y, theta)| {
         (
             label,
-            crate::drivers::motors::wheels(x, y, theta, false).unwrap(),
+            crate::drivers::motors::wheels(x, y, theta, crate::drivers::motors::INVERT_FORWARD)
+                .unwrap(),
         )
     });
     assert_eq!(

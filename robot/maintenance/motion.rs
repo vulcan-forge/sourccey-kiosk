@@ -12,7 +12,7 @@ use crate::{
         profile::Profile, shoulder_rest, ArmCalibration, LiftCalibration, Side,
         HOME_STABILITY_TICKS, JOINTS,
     },
-    drivers::motors::{Arm, Base, LiftSensor},
+    drivers::motors::{open_base, Arm, Base, LiftSensor},
 };
 use return_ramp::return_to_fixture;
 pub(super) use return_ramp::return_verified;
@@ -749,10 +749,7 @@ pub fn calibrate(
     profile.save(root, &mut || checkpoint(report))
 }
 fn outputs(chip: Option<i32>) -> io::Result<Base> {
-    Base::open(
-        chip.ok_or_else(|| io::Error::other("RP1 GPIO chip must be configured"))?,
-        false,
-    )
+    open_base(chip.ok_or_else(|| io::Error::other("RP1 GPIO chip must be configured"))?)
 }
 const QA_TARGET_TOLERANCE: f64 = 0.9;
 const PAN_SHORTFALL_TICKS: u16 = 22;
@@ -927,11 +924,10 @@ fn qa_calibration(root: &Path, chip: Option<i32>, report: &mut Report<'_>) -> io
     checkpoint(report)
 }
 
-// Wheel directions as observed on the QA stand. Correct the longitudinal
-// pair here only, without remapping manual steering or Studio commands.
+// QA uses the same body frame and physical mixer as Studio and the touch pad.
 const QA_WHEEL_STEPS: [(&str, f64, f64, f64); 6] = [
-    ("Forward", -0.8, 0., 0.),
-    ("Backward", 0.8, 0., 0.),
+    ("Forward", 0.8, 0., 0.),
+    ("Backward", -0.8, 0., 0.),
     ("Left", 0., 0.8, 0.),
     ("Right", 0., -0.8, 0.),
     ("Rotate left", 0., 0., 0.8),

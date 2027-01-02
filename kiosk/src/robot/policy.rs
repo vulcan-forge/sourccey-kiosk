@@ -144,6 +144,15 @@ pub(super) fn can_start(s: &Value) -> bool {
         && (observing(s) || (!native(s) && matches!(text(&s["mode"]), "idle" | "observe")))
 }
 
+// The displayed selection only becomes a grant on an explicit Start.
+// Never include a hidden part or carry a grant into a new session.
+pub(super) fn studio_parts(s: &Value) -> Vec<&'static str> {
+    if control(s)["studio_enabled"] != true || caps(s).get("connector").is_none() {
+        return Vec::new();
+    }
+    parts(s).unwrap_or_default()
+}
+
 pub(super) fn arm(s: &Value, selected: &[&str]) -> Option<Value> {
     if !can_start(s) {
         return None;
@@ -152,7 +161,7 @@ pub(super) fn arm(s: &Value, selected: &[&str]) -> Option<Value> {
     if let Some(profile) = caps(s).get("connector") {
         let allowed = parts(s)?;
         if !selected.is_empty()
-            && (control(s)["studio_enabled"] == false
+            && (control(s)["studio_enabled"] != true
                 || selected.iter().any(|k| !allowed.contains(k)))
         {
             return None;
@@ -361,6 +370,39 @@ mod tests {
         assert!(!Job::Full.allowed(&s));
         s["stopping"] = json!(true);
         assert!(!calibration_needed(&s));
+    }
+
+    #[test]
+    fn start_defaults_to_installed_parts_only_on_lan_enabled_hosts() {
+        let mut s = host();
+        assert!(studio_parts(&s).is_empty());
+        assert!(arm(&s, &["base"]).is_none());
+        s["sample"]["control"]["studio_enabled"] = json!(true);
+        assert_eq!(studio_parts(&s), ["base"]);
+        assert_eq!(
+            arm(&s, &studio_parts(&s)).unwrap()["studioParts"],
+            json!(["base"])
+        );
+        s["sample"]["control"]["start_blocker"] = json!("fault");
+        assert!(arm(&s, &studio_parts(&s)).is_none());
+        s["sample"]["control"]["studio_enabled"] = json!(false);
+        assert!(studio_parts(&s).is_empty());
+    }
+
+    #[test]
+    fn selected_parts_still_require_a_live_host_grant() {
+        let mut s = host();
+        s["sample"]["pid"] = json!(12);
+        s["mode"] = json!("remote");
+        s["sample"]["capabilities"]["command_expiry"] = json!(true);
+        s["sample"]["capabilities"]["stop_motion"] = json!(true);
+        s["sample"]["control"] =
+            json!({"actions_enabled":true,"studio_enabled":true,"studio_parts":[]});
+        assert_eq!(studio_state(&s, "base"), "Observe only");
+        s["sample"]["control"]["studio_parts"] = json!(["base"]);
+        assert_eq!(studio_state(&s, "base"), "Ready");
+        s["sample"]["control"]["drivers"] = json!({"base":"cloud"});
+        assert_eq!(studio_state(&s, "base"), "Cloud");
     }
 
     #[test]

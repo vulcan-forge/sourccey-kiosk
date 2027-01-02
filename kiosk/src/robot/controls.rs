@@ -19,12 +19,13 @@ pub(super) struct Controls {
     error: Label,
     studio: Panel,
     chooser: Panel,
-    studio_toggle: Button,
     limits: Label,
     grants: Vec<gtk::CheckButton>,
     summary: Label,
     pad: Rc<Pad>,
 }
+
+const TRANSITION_LIMIT: Duration = Duration::from_secs(20);
 
 impl Controls {
     pub(super) fn mount(root: &Panel) -> Rc<Self> {
@@ -82,16 +83,18 @@ impl Controls {
         details.append(&extra);
         extra.append(&limits);
         let studio = column(6);
-        let studio_toggle = disclosure("Studio access", &studio);
-        studio_toggle.set_visible(false);
-        extra.append(&studio_toggle);
+        studio.set_visible(false);
         let chooser = column(4);
-        chooser.append(&label("Allow Studio control on next start", "rk-small"));
+        chooser.append(&label(
+            "Start shares checked parts with controllers on this LAN",
+            "rk-small",
+        ));
         let checks = row(12);
         let grants = PARTS
             .iter()
             .map(|&(_, name)| {
                 let box_ = gtk::CheckButton::with_label(name);
+                box_.set_active(true);
                 checks.append(&box_);
                 box_
             })
@@ -100,7 +103,7 @@ impl Controls {
         studio.append(&chooser);
         let summary = label("", "rk-caption");
         studio.append(&summary);
-        extra.append(&studio);
+        card.append(&studio);
         logs(&extra);
         super::maintenance::saved_values(&extra);
         let c = Rc::new(Self {
@@ -117,28 +120,10 @@ impl Controls {
             error,
             studio,
             chooser,
-            studio_toggle,
             limits,
             grants,
             summary,
             pad,
-        });
-        let weak = Rc::downgrade(&c);
-        c.studio.connect_visible_notify(move |panel| {
-            if !panel.get_visible() {
-                if let Some(c) = weak.upgrade() {
-                    c.clear_parts();
-                }
-            }
-        });
-        let weak = Rc::downgrade(&c);
-        extra.connect_visible_notify(move |p| {
-            if !p.is_visible() {
-                if let Some(c) = weak.upgrade() {
-                    c.studio.set_visible(false);
-                    c.clear_parts();
-                }
-            }
         });
         let weak = Rc::downgrade(&c);
         c.update.connect_clicked(move |_| {
@@ -171,13 +156,7 @@ impl Controls {
         self.target.set(None);
         self.busy.set(false);
         self.status.replace(Status::default());
-        self.clear_parts();
-    }
-
-    fn clear_parts(&self) {
-        for check in &self.grants {
-            check.set_active(false);
-        }
+        self.studio.set_visible(false);
     }
 
     fn refresh(self: &Rc<Self>) {
@@ -202,15 +181,6 @@ impl Controls {
                 return;
             };
             let mut state = c.status.borrow_mut();
-            let old = state.fresh();
-            if result.as_ref().map_or(true, |next| {
-                old["epoch"] != next["epoch"]
-                    || caps(old).get("connector") != caps(next).get("connector")
-                    || control(next)["studio_enabled"] == false
-                    || !current(next)
-            }) {
-                c.clear_parts();
-            }
             state.set(result);
             let s = state.fresh();
             if let Some((target, deadline)) = c.target.get() {
@@ -230,7 +200,18 @@ impl Controls {
                     c.target.set(None);
                 }
             }
-            let delay = if c.target.get().is_some() { 120 } else { 500 };
+            // IPC reads the supervisor's cached sample. Follow the host's
+            // 33 ms active cadence briefly, then return to the idle cadence.
+            let delay = match c.target.get() {
+                Some((_, deadline))
+                    if deadline.saturating_duration_since(Instant::now())
+                        > TRANSITION_LIMIT - Duration::from_millis(800) =>
+                {
+                    35
+                }
+                Some(_) => 120,
+                None => 500,
+            };
             drop(state);
             c.render();
             glib::timeout_add_local_once(Duration::from_millis(delay), move || {
@@ -266,10 +247,13 @@ impl Controls {
         }
         let enable = s["mode"] != "remote";
         let request = if enable {
+            let available = studio_parts(s);
             let selected: Vec<_> = PARTS
                 .iter()
                 .zip(&self.grants)
-                .filter_map(|(&(key, _), check)| check.is_active().then_some(key))
+                .filter_map(|(&(key, _), check)| {
+                    (available.contains(&key) && check.is_active()).then_some(key)
+                })
                 .collect();
             let Some(req) = arm(s, &selected) else { return };
             req
@@ -298,11 +282,10 @@ impl Controls {
                 Err(e) => notice(&c.error, &e),
                 Ok(reply) => {
                     if enable {
-                        c.clear_parts();
                         c.pad.issue(text(&reply["session"]), profile);
                     }
                     c.target
-                        .set(Some((enable, Instant::now() + Duration::from_secs(20))));
+                        .set(Some((enable, Instant::now() + TRANSITION_LIMIT)));
                 }
             }
             c.render();
@@ -353,7 +336,6 @@ impl Controls {
                 text(&s["message"])
             },
         );
-        let cap = caps(s);
         let diagnostics = [
             text(&control(s)["start_blocker"]),
             text(&s["maintenance"]["error"]),
@@ -364,18 +346,12 @@ impl Controls {
         .collect::<Vec<_>>()
         .join("\n");
         notice(&self.limits, &diagnostics);
-        let list = parts(s);
-        let studio = control(s)["studio_enabled"] == true
-            && list.is_some()
-            && cap.get("connector").is_some();
-        self.studio_toggle.set_visible(studio);
-        if !studio {
-            self.studio.set_visible(false);
-        }
+        let list = studio_parts(s);
+        self.studio.set_visible(!list.is_empty());
         self.chooser.set_visible(s["mode"] == "observe");
         self.chooser.set_sensitive(self.allowed(s) && can_start(s));
         self.summary.set_visible(remote);
-        if let Some(list) = list.filter(|_| studio) {
+        if !list.is_empty() {
             let summary = PARTS
                 .iter()
                 .zip(&self.grants)

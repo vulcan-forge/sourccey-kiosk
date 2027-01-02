@@ -4,6 +4,7 @@ struct Fake {
     active: bool,
     fail: bool,
     moves: usize,
+    wheels: [f64; 4],
     halts: usize,
 }
 impl Board for Fake {
@@ -14,9 +15,15 @@ impl Board for Fake {
     fn ready(&self) -> [bool; 4] {
         [self.active; 4]
     }
-    fn apply(&mut self, _: &Action, _: [bool; 4]) -> io::Result<()> {
+    fn apply(&mut self, action: &Action, parts: [bool; 4]) -> io::Result<()> {
         if self.fail {
             return Err(io::Error::other("lost feedback"));
+        }
+        if parts[3] {
+            let [x, y, t] =
+                std::array::from_fn(|i| f64::from(action.values[13 + i].unwrap_or_default()));
+            self.wheels =
+                crate::drivers::motors::wheels(x, y, t, crate::drivers::motors::INVERT_FORWARD)?;
         }
         self.moves += 1;
         Ok(())
@@ -176,5 +183,39 @@ fn no_input_schedule_preserves_feedback_and_publishing() {
         assert_eq!(refreshes, if armed { 3300 } else { 330 });
         assert_eq!(reports, if armed { 2000 } else { 1000 });
         assert_eq!(wakes, if armed { 5200 } else { 1320 });
+    }
+}
+
+#[test]
+fn kiosk_and_lan_match_observed_wheel_polarity() {
+    for (key, x, expected) in [
+        ("w", 1., [-1., 1., -1., 1.]),
+        ("s", -1., [1., -1., 1., -1.]),
+    ] {
+        let mut local = Controller::new(Fake::default());
+        assert!(local.local(ENABLE, 1000, 2000));
+        assert!(local.local(
+            json!([key, 1.30, 1, 2, true]).to_string().as_bytes(),
+            1001,
+            2001
+        ));
+        assert_eq!(local.board.wheels, expected);
+        let mut remote = Controller::new(Fake::default());
+        assert!(remote.local(
+            br#"{"actions":true,"request_id":"x","studio_parts":["base"]}"#,
+            1000,
+            2000
+        ));
+        let mut command = Action {
+            values: [None; 16],
+            untorque: [None; 2],
+            stop: false,
+            expires_at_ms: 2300,
+            prefer_joint_feedback: false,
+        };
+        command.values[13] = Some(x);
+        let lan = Source::Lan("127.0.0.1".parse().unwrap());
+        assert!(remote.accept(&command, lan, 1001, 2001));
+        assert_eq!(remote.board.wheels, expected);
     }
 }

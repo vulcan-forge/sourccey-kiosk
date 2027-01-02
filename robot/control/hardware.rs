@@ -1,7 +1,7 @@
 use super::Board;
 use crate::{
     calibration::{ArmCalibration, LiftCalibration, Side},
-    drivers::motors::{Arm, Base, LiftSensor},
+    drivers::motors::{open_base, Arm, Base, LiftSensor},
     networking::Action,
 };
 use std::{io, path::Path};
@@ -132,7 +132,7 @@ impl Board for Hardware {
     }
     fn arm(&mut self) -> io::Result<()> {
         let chip = self.drive_chip().map_err(io::Error::other)?;
-        self.base = Some(Base::open(chip, false)?);
+        self.base = Some(open_base(chip)?);
         for bus in self.buses.iter_mut().flatten() {
             if !bus.arm.enabled() {
                 bus.arm.enable(&bus.cal)?;
