@@ -917,12 +917,16 @@ dependencies = [
  "futures-util",
  "jpeg-encoder",
  "libc",
- "libloading",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "vulcan-camera",
+ "vulcan-connector",
+ "vulcan-sensors",
+ "vulcan-sourccey-arm",
+ "vulcan-sourccey-base",
  "zune-jpeg",
 ]
 
@@ -1206,6 +1210,78 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vulcan-camera"
+version = "0.1.0"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=78af8b360e6404bbc600a9dc1e3e7493a0bae125#78af8b360e6404bbc600a9dc1e3e7493a0bae125"
+dependencies = [
+ "jpeg-encoder",
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "vulcan-connector",
+ "vulcan-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "vulcan-connector"
+version = "0.1.0"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=78af8b360e6404bbc600a9dc1e3e7493a0bae125#78af8b360e6404bbc600a9dc1e3e7493a0bae125"
+dependencies = [
+ "libc",
+ "libloading",
+ "serde",
+ "serde_json",
+ "tokio",
+ "vulcan-core",
+]
+
+[[package]]
+name = "vulcan-core"
+version = "0.1.0"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=78af8b360e6404bbc600a9dc1e3e7493a0bae125#78af8b360e6404bbc600a9dc1e3e7493a0bae125"
+
+[[package]]
+name = "vulcan-feetech"
+version = "0.1.0"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=78af8b360e6404bbc600a9dc1e3e7493a0bae125#78af8b360e6404bbc600a9dc1e3e7493a0bae125"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "vulcan-sensors"
+version = "0.1.0"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=78af8b360e6404bbc600a9dc1e3e7493a0bae125#78af8b360e6404bbc600a9dc1e3e7493a0bae125"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "vulcan-sourccey-arm"
+version = "0.1.0"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=78af8b360e6404bbc600a9dc1e3e7493a0bae125#78af8b360e6404bbc600a9dc1e3e7493a0bae125"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "vulcan-core",
+ "vulcan-feetech",
+]
+
+[[package]]
+name = "vulcan-sourccey-base"
+version = "0.1.0"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=78af8b360e6404bbc600a9dc1e3e7493a0bae125#78af8b360e6404bbc600a9dc1e3e7493a0bae125"
+dependencies = [
+ "libloading",
+ "vulcan-sourccey-arm",
+]
 
 [[package]]
 name = "want"

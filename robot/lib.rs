@@ -1,19 +1,15 @@
 pub mod drivers {
     pub mod audio;
-    pub mod battery;
-    pub mod cameras;
-    pub mod imu;
-    pub mod lidar;
     pub mod motors;
+    pub use vulcan_camera as cameras;
+    pub use vulcan_sensors::{battery, imu, lidar};
 }
-pub mod calibration;
+pub use vulcan_sourccey_arm::calibration;
 pub mod control;
-#[path = "networking/lan.rs"]
-pub mod lan;
 pub mod maintenance;
 pub mod networking;
 #[cfg(feature = "relay")]
 #[path = "networking/relay.rs"]
 pub mod relay;
-pub mod safety;
+pub use vulcan_connector::{lan, safety};
 pub mod telemetry;

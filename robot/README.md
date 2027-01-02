@@ -9,6 +9,22 @@ entire trial. Hardware behavior, end-to-end timings, stop latency, GPIO polarity
 calibration and failure recovery still need measurements on a Pi 5. The branch packages Rust for full installs too.
 Use this trial first. It swaps only the service and leaves the installed UI in place.
 
+## Shared SDK code
+
+This host pins individual crates from [vulcan-sdk](https://github.com/vulcan-forge/vulcan-sdk)
+by full Git commit in `Cargo.toml` and `Cargo.lock`. Cargo fetches them at build
+time. No SDK checkout or network access is required on the installed robot.
+Keep every SDK dependency on the same revision. To upgrade, change all
+the SDK `rev` values together, refresh the host lockfile with `cargo check
+--all-features`, and review both the dependency tree and lockfile diff.
+
+Run `cargo test --locked --workspace --all-features` in the matching SDK checkout
+as well as the host checks below. Cargo does not run tests belonging to
+dependencies. Run the SDK's `tests/kiosk-compat/check.mjs` against this checkout
+to exercise the Studio wire contract. Use the SDK checkout for camera
+benchmarks with `-p vulcan-camera`. The installed kiosk owns authorization,
+motion sequencing, QA, telemetry scheduling, local audio, relay and updates.
+
 ## Feetech bench commissioning
 
 Use an isolated bench supply and supported, unloaded motors with torque already
@@ -115,25 +131,26 @@ no Python dependency.
   the kiosk protocol on `/run/sourccey-host/control`. The private audio socket
   serves local ALSA checks. The independent service holds the same
   `/run/sourccey-motion.lock` as the previous host.
-- `drivers/` implements Feetech serial I/O, lgpio wheel PWM and lift control,
-  MCP3008 feedback, five V4L2 MJPEG capture slots, BQ34Z100 battery readings,
-  LSM6DSOX and LIS3MDL sensing, LD19 scans and local audio diagnostics.
+- `drivers/` provides local audio diagnostics and exposes SDK drivers
+  for Feetech serial I/O, lgpio wheel PWM and lift control, MCP3008
+  feedback, five V4L2 MJPEG capture slots, BQ34Z100 battery readings,
+  LSM6DSOX and LIS3MDL sensing and LD19 scans.
   Cameras require 320 × 240 MJPEG. Other camera and IMU variants need separate
   validation. The optional lift and PWM driver needs liblgpio.
-- `calibration/` validates saved arm and lift data. `maintenance/` handles
+- The SDK arm crate validates saved arm and lift data. `maintenance/` handles
   standard fixture calibration, supervised end-stop searches, torque release,
   factory QA and live previews. All use the host's local control socket.
   Start with `maintenance/motion.rs` for sequencing. Its `motion/` modules
   separate endpoint search (`sweep.rs`), powered feedback (`feedback.rs`)
   and return to a known pose (`return_ramp.rs`). The two-arm regression in
-  `motion/tests.rs` uses the simulated serial peers in `drivers/motors/tests.rs`.
-  Coordinate conversion lives in `calibration/homing.rs`. The verified
+  `motion/tests.rs` uses the simulated serial peers in the SDK arm crate's `motors/simulation.rs`.
+  Coordinate conversion lives in the same crate under `calibration/homing.rs`. The verified
   two-arm EEPROM and profile transaction lives in `maintenance/homing.rs`.
-- `safety/` validates ranges and tracks independent monotonic leases for each
+- The SDK connector validates ranges and tracks independent monotonic leases for each
   arm, base and lift. Touchscreen drive is exclusive. Commands require fresh
   deadlines and expire within 500 ms. Explicit stop disarms actions. Arm
   position holds and torque release have different physical effects.
-- `networking/` implements UDP discovery on 42111, Studio protocol 3 on
+- `networking/` exposes SDK UDP discovery on 42111, Studio protocol 3 on
   ZeroMQ 5555/5556, and an optional paired Vulcan App relay. The relay checks
   the saved host, robot and session. It rejects unsupported remote events.
   LAN identity is an IP address, not individual authentication. Never expose
@@ -533,7 +550,7 @@ The encoder shares capture buffers until its input write finishes.
 Only exclusively owned output buffers can be reused. The default capture path
 and FFmpeg pipes still involve copies. To check allocation reuse without
 opening hardware, run
-`cargo test --locked --lib benchmark_packet_reuse -- --ignored --nocapture`.
+`cargo test --locked -p vulcan-camera --features host --lib benchmark_packet_reuse -- --ignored --nocapture`.
 
 A 200 ms write stall, invalid request, socket close or two
 seconds without a renewal ends the session. The next LAN publication returns
@@ -566,7 +583,7 @@ disconnects discard references. A reader without the suffix always
 receives complete images. Protocol 3 and the relay are unchanged.
 
 With FFmpeg and ffprobe available, run
-`cargo test --locked --lib adaptive_encoder_outputs -- --ignored`
+`cargo test --locked -p vulcan-camera --features host --lib adaptive_encoder_outputs -- --ignored`
 to check all three profiles with synthetic JPEG and packed input.
 
 ### Optional hardware H.264 previews
@@ -594,7 +611,7 @@ full range to video range before writing the planes to FFmpeg. This sends
 The optional packed camera path below skips this decode.
 
 To compare both paths on synthetic frames using a software encoder,
-run `cargo test --locked --release --lib benchmark_planar_input -- --ignored --nocapture`.
+run `cargo test --locked -p vulcan-camera --features host --release --lib benchmark_planar_input -- --ignored --nocapture`.
 The benchmark times JPEG decode through receipt of each encoded packet
 after 20 warmup frames. It excludes camera capture, networking and display.
 Measure CPU cost and bandwidth on the target hardware before enabling
@@ -694,8 +711,8 @@ time. If a smaller frame is unavailable or late the publisher uses the current
 original. The cloud relay, QA, device capture, and full-size images are
 unchanged. A reduced image carries `video[name].preview` and its own age.
 
-Run `cargo test --locked five_feed_wire_budget -- --nocapture` for simulated
-wire sizes and `cargo test --locked --release --lib benchmark_preview -- --ignored --nocapture`
+Run `cargo test --locked -p vulcan-camera --features host five_feed_wire_budget -- --nocapture` for simulated
+wire sizes and `cargo test --locked -p vulcan-camera --features host --release --lib benchmark_preview -- --ignored --nocapture`
 for codec timing. See below for the Studio loopback test environment.
 
 ## Build and verify

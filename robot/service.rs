@@ -10,10 +10,10 @@ use sourccey_host::{
     },
     drivers::{audio::Audio, cameras::Cameras},
     lan::Socket,
-    networking::control_channel::ControlChannel,
     networking::{
-        connector::Connector, encode_with_lidar, native_camera::NativeCamera, preview::Preview,
-        MAX_COMMAND_BYTES,
+        connector::Connector, control_channel::ControlChannel, encode_with_lidar,
+        native_camera::NativeCamera, preview::Preview, COMMAND_PORT, MAX_COMMAND_BYTES,
+        NATIVE_CAMERA_PORT, NATIVE_CONTROL_PORT, OBSERVATION_PORT, PREVIEW_PORT,
     },
     safety::Source,
     telemetry::Sensors,
@@ -126,15 +126,22 @@ fn publish(
     let mut socket = if !flag("SOURCCEY_NATIVE_LAN") {
         None
     } else {
-        Some(Socket::observations("tcp://*:5556")?)
+        Some(Socket::observations(&format!(
+            "tcp://*:{OBSERVATION_PORT}"
+        ))?)
     };
     // This optional socket is dedicated to read-only connector preview rates.
     // A bind failure leaves the standard observation stream available.
     let mut preview = socket
         .as_ref()
-        .and_then(|_| Preview::new("tcp://*:5558", &profile).ok());
+        .and_then(|_| Preview::new(&format!("tcp://*:{PREVIEW_PORT}"), &profile).ok());
     let native = socket.as_ref().and_then(|_| {
-        NativeCamera::bind_cameras(([0, 0, 0, 0], 5559).into(), &profile, cameras.clone()).ok()
+        NativeCamera::bind_cameras(
+            ([0, 0, 0, 0], NATIVE_CAMERA_PORT).into(),
+            &profile,
+            cameras.clone(),
+        )
+        .ok()
     });
     let mut packet = Vec::new();
     let lan_control = socket.is_some() && flag("SOURCCEY_NATIVE_LAN_CONTROL");
@@ -282,7 +289,7 @@ fn publish(
                 data["capabilities"]["preview_v1"] = json!(true);
             }
             // With a verified camera reader, only JPEGs leave protocol 3.
-            // Keep health, motors, grants and sensor telemetry on 5556.
+            // Keep health, motors, grants and sensor telemetry on the observation socket.
             let routed =
                 routed || (cloud_ready && native.as_ref().is_some_and(|c| c.advertise(&mut data)));
             if let Some(camera) = native.as_ref() {
@@ -379,16 +386,18 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let mut cmd = if !flag("SOURCCEY_NATIVE_LAN") {
         None
     } else {
-        Some(Socket::commands("tcp://*:5555")?)
+        Some(Socket::commands(&format!("tcp://*:{COMMAND_PORT}"))?)
     };
     let (tx, rx) = sync_channel(1);
     let sample = service.kiosk.publisher();
     let wake = service.kiosk.wake();
     let control = if allow_lan && cmd.is_some() {
         let signal = wake.clone();
-        ControlChannel::bind(([0, 0, 0, 0], 5560).into(), &service.connector, move || {
-            signal.notify()
-        })
+        ControlChannel::bind(
+            ([0, 0, 0, 0], NATIVE_CONTROL_PORT).into(),
+            &service.connector,
+            move || signal.notify(),
+        )
         .ok()
     } else {
         None

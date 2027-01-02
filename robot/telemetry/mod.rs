@@ -1,8 +1,8 @@
 //! Latest-only telemetry. No blocking bus calls in the consumer.
 #[cfg(any(target_os = "linux", test))]
 pub mod device;
-#[cfg(any(target_os = "linux", test))]
-pub(crate) mod i2c;
+#[cfg(target_os = "linux")]
+use vulcan_sensors::i2c;
 
 use serde_json::{json, Value};
 use std::{
@@ -11,12 +11,7 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn timestamp_ns() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64
-}
+use vulcan_sensors::lidar::timestamp_ns;
 
 /// Reuse the publisher's motor entries while readings remain available.
 /// Drop missing readings immediately, including partial arm disconnects.

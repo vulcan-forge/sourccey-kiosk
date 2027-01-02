@@ -92,10 +92,11 @@ which may contain earlier hardware readings. Discard history on reconnect.
 
 The Rust service sends the discovery ID, a fresh boot UUID and a fixed
 physical mapping revision in its connector v1 profile. Change the revision
-in `robot/networking/connector.rs` with any physical remapping. Both shoulder
-and mirrored gripper directions follow Studio protocol 3, including older
-calibration imports. The offline kiosk copy of `src/components/connector.ts`
-should match Studio's `packages/sdk/connector.ts`.
+in the SDK's `crates/vulcan-connector/src/connector.rs` with any physical
+remapping. Both shoulder and mirrored gripper directions follow Studio
+protocol 3, including older calibration imports. Studio and the host share
+wire constants from `vulcan-core`. Run the SDK interop tests before updating
+the host's pinned revision.
 
 With LAN control explicitly enabled, open Robot and select Studio access
 before Start Robot. No selection means Studio can only observe. Stop before

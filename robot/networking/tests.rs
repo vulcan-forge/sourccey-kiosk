@@ -1,4 +1,6 @@
 use super::*;
+use serde_json::{json, Value};
+use vulcan_connector::DISCOVERY_MAGIC;
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())

@@ -93,6 +93,7 @@ runs:
       with:
         path: |
           ${{ runner.temp }}/cargo/registry
+          ${{ runner.temp }}/cargo/git
           ${{ runner.temp }}/host
         key: host-arm64-v1-${{ hashFiles('robot/**', '.cargo/**', '.github/actions/native/action.yml', 'scripts/release/arm64.Dockerfile', 'scripts/release/native-build.sh') }}
     - name: Await expected main commit
@@ -118,6 +119,7 @@ runs:
       with:
         path: |
           ${{ runner.temp }}/cargo/registry
+          ${{ runner.temp }}/cargo/git
           ${{ inputs.crate }}/target/release
         key: cargo-arm64-v3-${{ inputs.crate }}-${{ hashFiles('scripts/release/arm64.Dockerfile', 'kiosk/Cargo.lock', 'robot/Cargo.lock') }}-${{ steps.ui.outputs.tree }}
         restore-keys: |
@@ -205,6 +207,7 @@ runs:
       with:
         path: |
           ${{ runner.temp }}/cargo/registry
+          ${{ runner.temp }}/cargo/git
           ${{ runner.temp }}/host
         key: ${{ steps.host.outputs.cache-primary-key }}
     - name: Save dependency cache
@@ -220,5 +223,6 @@ runs:
       with:
         path: |
           ${{ runner.temp }}/cargo/registry
+          ${{ runner.temp }}/cargo/git
           ${{ inputs.crate }}/target/release
         key: ${{ steps.cargo.outputs.cache-primary-key }}
