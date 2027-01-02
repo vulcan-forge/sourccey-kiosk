@@ -796,27 +796,32 @@ fn arms(profile: &Profile, report: &mut Report<'_>) -> io::Result<()> {
 fn lift(profile: &Profile, chip: Option<i32>, report: &mut Report<'_>) -> io::Result<()> {
     let mut sensor = LiftSensor::open()?;
     let mut base = outputs(chip)?;
-    let sign = if sensor.read(&profile.lift)? > 0. {
+    let sign = if sensor.read_qa(&profile.lift)? > 0. {
         -1.
     } else {
         1.
     };
     for dir in [sign, -sign] {
         report(json!({"stage":if dir>0.{"Lift up"}else{"Lift down"}}))?;
-        let before = sensor.read(&profile.lift)?;
+        let before = sensor.read_qa(&profile.lift)?;
         let target = (before + dir * 7.).clamp(-100., 100.);
-        for _ in 0..15 {
-            checkpoint(report)?;
-            let cur = sensor.read(&profile.lift)?;
-            if !(-0.5..=15.).contains(&((cur - before) * dir)) {
-                return Err(io::Error::other("Lift travel outside envelope"));
+        let jog = (|| -> io::Result<()> {
+            for _ in 0..15 {
+                checkpoint(report)?;
+                let cur = sensor.read_qa(&profile.lift)?;
+                if !(-0.5..=15.).contains(&((cur - before) * dir)) {
+                    return Err(io::Error::other("Lift travel outside envelope"));
+                }
+                base.lift(cur, target)?;
+                wait(report, 20)?;
             }
-            base.lift(cur, target)?;
-            wait(report, 20)?;
-        }
+            Ok(())
+        })();
+        // Stop immediately on a rejected sample or lease loss, too.
         base.stop_lift()?;
+        jog?;
         wait(report, 150)?;
-        if !(0.5..=15.).contains(&((sensor.read(&profile.lift)? - before) * dir)) {
+        if !(0.5..=15.).contains(&((sensor.read_qa(&profile.lift)? - before) * dir)) {
             return Err(io::Error::other("Lift feedback mismatch"));
         }
     }
@@ -847,7 +852,7 @@ fn qa_calibration(root: &Path, chip: Option<i32>, report: &mut Report<'_>) -> io
         Err(e) => return Err(io::Error::other(format!("Check saved calibration: {e}"))),
     };
     report(json!({"stage":"Checking saved calibration"}))?;
-    LiftSensor::open()?.read(&profile.lift)?;
+    LiftSensor::open()?.read_qa(&profile.lift)?;
     for (side, cal) in SIDES.into_iter().zip(&profile.arms) {
         checkpoint(report)?;
         let mut arm = Arm::open_for_calibration(side)?;

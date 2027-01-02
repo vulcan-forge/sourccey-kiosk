@@ -209,6 +209,21 @@ pub struct LiftCalibration {
     invert: bool,
 }
 impl LiftCalibration {
+    // Allow small endpoint drift only in QA. Clamp feedback to the saved
+    // edge without extending commanded travel or changing stop detection.
+    const QA_ENDPOINT_TOLERANCE: u16 = 4;
+
+    pub(crate) fn qa_position(&self, raw: u16) -> io::Result<f64> {
+        let edge = raw.clamp(self.raw_min, self.raw_max);
+        if !(1..1023).contains(&raw) || raw.abs_diff(edge) > Self::QA_ENDPOINT_TOLERANCE {
+            return Err(io::Error::other(format!(
+                "Lift ADC {raw} outside saved range {}..{}",
+                self.raw_min, self.raw_max
+            )));
+        }
+        self.position(edge)
+    }
+
     pub fn load(path: &Path) -> io::Result<Self> {
         Self::parse(&std::fs::read(path)?)
     }
@@ -351,6 +366,27 @@ mod tests {
             assert!(cal.hold_targets(pose).is_err());
         }
     }
+    #[test]
+    fn qa_lift_bounds_rc54_endpoint_noise_without_changing_control_limits() {
+        let cal = LiftCalibration::from_stops(718, 237).unwrap();
+        for raw in 233..=237 {
+            assert_eq!(cal.qa_position(raw).unwrap(), 100.);
+        }
+        for raw in 718..=722 {
+            assert_eq!(cal.qa_position(raw).unwrap(), -100.);
+        }
+        assert!(cal.position(236).is_err());
+        assert!(cal.position(719).is_err());
+        for raw in [0, 232, 723, 1023] {
+            let msg = cal.qa_position(raw).unwrap_err().to_string();
+            assert!(msg.contains(&format!("ADC {raw} outside saved range 237..718")));
+        }
+        let normal = LiftCalibration::from_stops(1, 1022).unwrap();
+        assert!(normal.qa_position(0).is_err());
+        assert!(normal.qa_position(1023).is_err());
+        assert_eq!(normal.qa_position(1).unwrap(), -100.);
+    }
+
     #[test]
     fn adc_calibration() {
         let cal = LiftCalibration::parse(
