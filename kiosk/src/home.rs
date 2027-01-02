@@ -382,7 +382,7 @@ pub fn build() -> W {
     register(warning, "password-warning");
     visible(warning, false);
     add(page, warning);
-    let version = label(&format!("v{}", crate::version()), "home-version");
+    let version = label(&format!("Firmware v{}", crate::version()), "home-version");
     expand(version, true, true);
     align(version, 2, 2);
     add(page, version);

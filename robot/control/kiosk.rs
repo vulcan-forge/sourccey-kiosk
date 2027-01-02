@@ -1247,7 +1247,7 @@ mod linux {
         *,
     };
     use crate::lan::wake::Wake;
-    use crate::networking::{discovery_reply_with_actions, DISCOVERY_PORT};
+    use crate::networking::{discovery_reply_versioned, DISCOVERY_PORT};
     use std::{
         collections::VecDeque,
         fs::{self, File},
@@ -1434,6 +1434,20 @@ mod linux {
         commands: Slot,
         jobs: Shared,
     ) -> io::Result<()> {
+        // The firmware belongs to the installed package, not this independently
+        // cached host binary. A missing package must never imply a release.
+        let firmware =
+            fs::read_to_string("/usr/lib/sourccey-kiosk/firmware-version").unwrap_or_default();
+        let firmware = firmware.trim();
+        let firmware = if firmware.len() <= 40
+            && firmware
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+        {
+            firmware
+        } else {
+            ""
+        };
         let mut token = || {
             let mut bytes = [0; 16];
             random
@@ -1543,9 +1557,10 @@ mod linux {
                         }
                         continue;
                     }
-                    if let Some(mut reply) = discovery_reply_with_actions(
+                    if let Some(mut reply) = discovery_reply_versioned(
                         &buf[..n],
                         &id,
+                        firmware,
                         env!("CARGO_PKG_VERSION"),
                         state.fresh(now),
                         state.battery(now),

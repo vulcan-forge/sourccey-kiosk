@@ -262,7 +262,7 @@ fn revisions(panel: &gtk::Box, v: &Value) {
         for (key, n) in map {
             let name = match key.as_str() {
                 "protocol_version" => "Studio protocol",
-                "version" => "Service version",
+                "version" => "Runtime version",
                 _ => "Service",
             };
             let versions = column(4);
@@ -409,7 +409,7 @@ pub(super) fn build(page: &gtk::Box) {
     let app = card("", "");
     let title = row(10);
     title.append(&glyph("refresh", 18, "#fb923c"));
-    title.append(&text("Kiosk app", "s-card-title"));
+    title.append(&text("Firmware", "s-card-title"));
     app.append(&title);
     let hint = text("", "s-muted");
     app.append(&hint);
