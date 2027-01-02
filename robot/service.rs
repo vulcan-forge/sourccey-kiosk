@@ -468,6 +468,15 @@ pub fn run(args: &[String]) -> io::Result<()> {
                     // Drop all motor descriptors while retaining the exclusive host lock.
                     drop(c);
                     let mut last_stage = String::from("starting");
+                    let started = std::time::Instant::now();
+                    let section = msg["section"].as_str();
+                    if job == "qa" {
+                        eprintln!(
+                            "Maintenance qa START {} sound_test={}",
+                            section.unwrap_or("full"),
+                            msg["soundTest"] == true
+                        );
+                    }
                     let mut report = |update: Value| {
                         if !RUN.load(Ordering::Relaxed)
                             || publisher.is_finished()
@@ -476,7 +485,28 @@ pub fn run(args: &[String]) -> io::Result<()> {
                             return Err(io::Error::other("Operator confirmation expired"));
                         }
                         if let Some(stage) = update["stage"].as_str() {
-                            last_stage = stage.to_owned();
+                            if stage != last_stage {
+                                // Never dump a report: it may contain a camera preview.
+                                if job == "qa" && update["outcome"].is_null() {
+                                    let detail = update["detail"].as_str().unwrap_or("");
+                                    eprintln!(
+                                        "Maintenance qa +{}ms {stage} {detail}",
+                                        started.elapsed().as_millis()
+                                    );
+                                }
+                                last_stage = stage.to_owned();
+                            }
+                        }
+                        if job == "qa" {
+                            if let (Some(name), Some(outcome)) =
+                                (update["section"].as_str(), update["outcome"].as_str())
+                            {
+                                let reason = update["reason"].as_str().unwrap_or("");
+                                eprintln!(
+                                    "Maintenance qa +{}ms {name} {outcome} {reason}",
+                                    started.elapsed().as_millis()
+                                );
+                            }
                         }
                         if !update.is_null() {
                             service.kiosk.report(id, update)
@@ -502,6 +532,18 @@ pub fn run(args: &[String]) -> io::Result<()> {
                             json!({"stage":"Stopped","error":e.to_string(),"result":"failed"})
                         }
                     };
+                    if job == "qa" {
+                        eprintln!(
+                            "Maintenance qa END {} {} after {}ms",
+                            section.unwrap_or("full"),
+                            if summary["result"] == "passed" {
+                                "passed"
+                            } else {
+                                "failed"
+                            },
+                            started.elapsed().as_millis()
+                        );
+                    }
                     service.kiosk.report(id, summary);
                     c = Controller::new(Hardware::open(&calibration, chip));
                     last_publish = mono();

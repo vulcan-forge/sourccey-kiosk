@@ -382,6 +382,15 @@ Remove these overrides and restart the idle service after testing.
    opens no audio stream. Confirmed QA listens for two speaker tones during
    a three-second local capture. It never saves, streams or replays the
    microphone sample. A pass verifies an acoustic path, not sound quality.
+
+   **Settings > Logs** shows recent maintenance events newest first. Use
+   **View robot logs** on a failed QA or calibration result. Each QA run
+   includes start and end markers, section outcomes and elapsed times.
+   Arm moves record outbound and return encoder samples in ticks and the
+   normalized target error. Samples follow the existing 50 ms polling delay
+   plus bus latency. Joint traces are printed after the release attempt.
+   Wheel events describe commands only. Camera logs contain frame counts,
+   never images. Clearing logs hides older journal entries in the kiosk.
 5. Stay on the screen. Stop on any unexpected behavior. The Rust worker checks
    for cancellation and a 1.5 s UI heartbeat lease between operations. This is
    not a measured stop time. Use the independent cutoff for emergencies.

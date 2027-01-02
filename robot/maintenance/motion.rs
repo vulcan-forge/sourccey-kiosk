@@ -756,40 +756,72 @@ fn outputs(chip: Option<i32>) -> io::Result<Base> {
 fn arms(profile: &Profile, report: &mut Report<'_>) -> io::Result<()> {
     for (side, cal) in SIDES.into_iter().zip(&profile.arms) {
         let mut arm = Arm::open_for_calibration(side)?;
-        powered(&mut arm, cal, None, report, |a, r| {
+        // Buffer at most two moves per joint. Flush after powered() has
+        // attempted hold and release, including on timeout or cancellation.
+        let mut trace = Vec::with_capacity(12);
+        let result = powered(&mut arm, cal, None, report, |a, r| {
             for (i, joint) in JOINTS.iter().enumerate() {
                 r(json!({"stage":format!("{} arm · {joint}",name(side))}))?;
-                let start = a.feedback(cal)?[i];
+                let (raw, values) = a.feedback_with_ticks(cal)?;
+                let start = values[i];
+                let mut from = raw[i];
                 let target = start
                     + if start > if i == 5 { 50. } else { 0. } {
                         -2.8
                     } else {
                         2.8
                     };
-                for dest in [target, start] {
+                for (phase, dest) in [("outbound", target), ("return", start)] {
                     checkpoint(r)?;
-                    let mut goals = [None; 6];
-                    goals[i] = Some(dest);
-                    a.command(cal, goals)?;
-                    let mut reached = false;
-                    for _ in 0..24 {
-                        wait(r, 50)?;
-                        let p = a.feedback(cal)?[i];
-                        if (p - start).abs() > 6. {
-                            return Err(io::Error::other("Unexpected joint travel"));
+                    let goal = cal.ticks(i, dest)?;
+                    let began = Instant::now();
+                    let mut ticks = Vec::with_capacity(24);
+                    let mut last = None;
+                    let leg = (|| -> io::Result<()> {
+                        let mut goals = [None; 6];
+                        goals[i] = Some(dest);
+                        a.command(cal, goals)?;
+                        for _ in 0..24 {
+                            wait(r, 50)?;
+                            let (raw, positions) = a.feedback_with_ticks(cal)?;
+                            ticks.push(raw[i]);
+                            let p = positions[i];
+                            last = Some(p);
+                            if (p - start).abs() > 6. {
+                                return Err(io::Error::other("Unexpected joint travel"));
+                            }
+                            if (dest - p).abs() <= 0.9 {
+                                return Ok(());
+                            }
                         }
-                        if (dest - p).abs() <= 0.9 {
-                            reached = true;
-                            break;
-                        }
-                    }
-                    if !reached {
-                        return Err(io::Error::other("Joint failed to reach target"));
-                    }
+                        Err(io::Error::other(format!(
+                            "{} {} missed {phase} target",
+                            name(side),
+                            joint.replace('_', " ")
+                        )))
+                    })();
+                    let status = leg
+                        .as_ref()
+                        .err()
+                        .map_or_else(|| "passed".to_owned(), ToString::to_string);
+                    let error = last.map_or_else(
+                        || "unavailable".to_owned(),
+                        |v| format!("{:.2}", (v - dest).abs()),
+                    );
+                    trace.push(format!(
+                        "{} {joint} id={} {phase} {status} {}ms | ticks from={from} goal={goal} samples={ticks:?} | normalized target={dest:.2} error={error} tolerance=0.90",
+                        name(side), side.first() + i as u8, began.elapsed().as_millis()
+                    ));
+                    leg?;
+                    from = ticks.last().copied().unwrap_or(from);
                 }
             }
             Ok(())
-        })?;
+        });
+        for line in trace {
+            eprintln!("Maintenance qa {line}");
+        }
+        result?;
     }
     Ok(())
 }
@@ -805,10 +837,12 @@ fn lift(profile: &Profile, chip: Option<i32>, report: &mut Report<'_>) -> io::Re
         report(json!({"stage":if dir>0.{"Lift up"}else{"Lift down"}}))?;
         let before = sensor.read_qa(&profile.lift)?;
         let target = (before + dir * 7.).clamp(-100., 100.);
+        let mut last = before;
         let jog = (|| -> io::Result<()> {
             for _ in 0..15 {
                 checkpoint(report)?;
                 let cur = sensor.read_qa(&profile.lift)?;
+                last = cur;
                 if !(-0.5..=15.).contains(&((cur - before) * dir)) {
                     return Err(io::Error::other("Lift travel outside envelope"));
                 }
@@ -819,9 +853,14 @@ fn lift(profile: &Profile, chip: Option<i32>, report: &mut Report<'_>) -> io::Re
         })();
         // Stop immediately on a rejected sample or lease loss, too.
         base.stop_lift()?;
+        eprintln!(
+            "Maintenance qa lift normalized start={before:.2} target={target:.2} last={last:.2}"
+        );
         jog?;
         wait(report, 150)?;
-        if !(0.5..=15.).contains(&((sensor.read_qa(&profile.lift)? - before) * dir)) {
+        let settled = sensor.read_qa(&profile.lift)?;
+        eprintln!("Maintenance qa lift settled={settled:.2}");
+        if !(0.5..=15.).contains(&((settled - before) * dir)) {
             return Err(io::Error::other("Lift feedback mismatch"));
         }
     }
@@ -861,7 +900,12 @@ fn qa_calibration(root: &Path, chip: Option<i32>, report: &mut Report<'_>) -> io
         arm.check_sweep_feedback(cal.envelope())?;
         let first = arm.raw()?;
         wait(report, 70)?;
-        qa_pose(cal, first, arm.raw()?)
+        let second = arm.raw()?;
+        eprintln!(
+            "Maintenance qa {} pose ticks first={first:?} second={second:?}",
+            name(side)
+        );
+        qa_pose(cal, first, second)
             .map_err(|e| io::Error::other(format!("{} arm: {e}", name(side))))?;
     }
     checkpoint(report)

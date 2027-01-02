@@ -67,7 +67,7 @@ impl Guide {
 
         let heading = label("Match this pose", "rk-pose-title");
         idle.append(&heading);
-        let result = label("", "rk-small");
+        let result = result_label("rk-small");
         result.set_visible(false);
         idle.append(&result);
         let shoulder = label("", "rk-step");
@@ -148,7 +148,7 @@ impl Guide {
         let stop = icon_button("stop", "Stop now", "#ffffff");
         stop.add_css_class("rk-stop");
         live.append(&stop);
-        let error = label("", "rk-error");
+        let error = result_label("rk-error");
         error.set_visible(false);
         body.append(&error);
 
@@ -477,10 +477,7 @@ impl Guide {
                 Ok(reply) if !stopping => {
                     let token = text(&reply["session"]);
                     if token.is_empty() {
-                        notice(
-                            &g.error,
-                            "Maintenance session unavailable. Check service logs.",
-                        );
+                        failure_notice(&g.error, "Maintenance session unavailable.");
                     } else {
                         g.lease.replace(token.to_owned());
                         g.pulse(generation);
@@ -489,7 +486,7 @@ impl Guide {
                 Ok(_) => (),
                 Err(e) => {
                     g.started.borrow_mut().clear();
-                    notice(
+                    failure_notice(
                         &g.error,
                         if g.qa {
                             &e
@@ -633,12 +630,16 @@ impl Guide {
                 let error = report["error"]
                     .as_str()
                     .filter(|e| !e.is_empty())
-                    .unwrap_or("Check service logs.");
+                    .unwrap_or("Test stopped.");
                 format!("{name}: {error}")
             } else {
                 String::new()
             };
-            notice(&self.result, &result);
+            if relevant && report["result"] == "failed" {
+                failure_notice(&self.result, &result);
+            } else {
+                notice(&self.result, &result);
+            }
             style(
                 &self.result,
                 "rk-error",
@@ -713,13 +714,48 @@ fn numbered(i: usize, child: &impl IsA<gtk::Widget>) -> Panel {
     line
 }
 
+fn result_label(style: &str) -> Label {
+    let result = label("", style);
+    result.connect_activate_link(|_, uri| {
+        if uri == "logs" {
+            navigate("logs");
+        }
+        glib::Propagation::Stop
+    });
+    result
+}
+
+fn failure_markup(message: &str) -> String {
+    format!(
+        "{}  <a href=\"logs\">View robot logs</a>",
+        glib::markup_escape_text(message)
+    )
+}
+
+fn failure_notice(result: &Label, message: &str) {
+    let markup = failure_markup(message);
+    if result.label() != markup.as_str() {
+        result.set_markup(&markup);
+    }
+    result.set_visible(true);
+}
+
+#[cfg(test)]
+#[test]
+fn error_text_cannot_inject_links() {
+    let markup = failure_markup("Motor <3> & <a href='bad'>test</a>");
+    assert_eq!(markup.matches("<a ").count(), 1);
+    assert!(markup.contains("Motor &lt;3&gt; &amp;"));
+    assert!(markup.ends_with("<a href=\"logs\">View robot logs</a>"));
+}
+
 fn calibration_message(report: &Value) -> &'static str {
     if report["result"] == "cancelled" {
         return "Calibration stopped.";
     }
     let error = text(&report["error"]).to_lowercase();
     if error.contains("recovery") || error.contains("pending") {
-        "Recovery needed. Keep motors off and check Logs."
+        "Recovery needed. Keep motors off."
     } else if error.contains("torque") {
         "Support both arms and check that torque is off."
     } else if error.contains("timed out") || error.contains("timeout") {
@@ -727,7 +763,7 @@ fn calibration_message(report: &Value) -> &'static str {
     } else if error.contains("pose") || error.contains("fixture") || error.contains("alignment") {
         "Match the picture and hold both arms still."
     } else {
-        "Calibration stopped. Check Robot → Logs."
+        "Calibration stopped."
     }
 }
 

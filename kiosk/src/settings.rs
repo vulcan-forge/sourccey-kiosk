@@ -500,29 +500,32 @@ impl Logs {
         self.clear.set_sensitive(false);
         set(&self.status, "");
         let weak = Rc::downgrade(&self);
-        call(json!({"op":if clear{"clearLogs"}else{"logs"}}), move |r| {
-            let Some(m) = weak.upgrade() else { return };
-            m.refresh.set_sensitive(true);
-            m.clear.set_sensitive(true);
-            match r {
-                Ok(v) => {
-                    let lines = if clear {
-                        set(&m.status, "Logs cleared.");
-                        None
-                    } else {
-                        v.as_str().filter(|s| !s.is_empty())
-                    };
-                    m.output.set_text(lines.unwrap_or("No logs available."));
+        call(
+            json!({"op":if clear{"clearLogs"}else{"logs"}, "maintenanceFirst":!clear}),
+            move |r| {
+                let Some(m) = weak.upgrade() else { return };
+                m.refresh.set_sensitive(true);
+                m.clear.set_sensitive(true);
+                match r {
+                    Ok(v) => {
+                        let lines = if clear {
+                            set(&m.status, "Logs cleared.");
+                            None
+                        } else {
+                            v.as_str().filter(|s| !s.is_empty())
+                        };
+                        m.output.set_text(lines.unwrap_or("No logs available."));
+                    }
+                    Err(e) => set(&m.status, &e),
                 }
-                Err(e) => set(&m.status, &e),
-            }
-        });
+            },
+        );
     }
 }
 fn logs(page: &gtk::Box) {
     let body = card(
         "All Logs",
-        "Local kiosk journal and robot runtime output. Credentials are redacted.",
+        "QA and calibration logs appear first, newest first. Credentials are redacted.",
     );
     let view = gtk::TextView::new();
     view.set_editable(false);

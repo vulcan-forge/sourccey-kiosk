@@ -577,6 +577,7 @@ def _handle(data):
             username=pwd.getpwuid(os.getuid()).pw_name,
         )
     if op == "logs":
+        since = "--since=@" + str(int(read(SETTINGS / "logs-since.json", 0)))
         lines = subprocess.check_output(
             [
                 "journalctl",
@@ -584,7 +585,7 @@ def _handle(data):
                 "-n",
                 "50",
                 "--no-pager",
-                "--since=@" + str(int(read(SETTINGS / "logs-since.json", 0))),
+                since,
             ],
             text=True,
             timeout=4,
@@ -594,6 +595,23 @@ def _handle(data):
             with log.open("rb") as stream:
                 stream.seek(max(0, log.stat().st_size - 24000))
                 lines += "\n" + stream.read(24000).decode(errors="replace")
+        # Only the Settings page needs the host journal. The live Robot
+        # disclosure polls frequently and expects chronological log output.
+        if data.get("maintenanceFirst") is True:
+            try:
+                maintenance = subprocess.check_output(
+                    [
+                        "journalctl", "--unit=sourccey-host.service",
+                        "--grep=^Maintenance ", "--reverse", "-n", "160",
+                        "--no-pager", "--quiet", since,
+                    ],
+                    text=True, timeout=2, errors="replace",
+                )
+            except (OSError, subprocess.SubprocessError):
+                maintenance = ""
+            if maintenance.strip():
+                recent = display_logs(maintenance)[:24000]
+                return recent + "\n\n" + display_logs(lines[-(31998 - len(recent)):])
         return display_logs(lines[-32000:])
     if op == "clearLogs":
         path = RUNTIME_LOG

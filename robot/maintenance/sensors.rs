@@ -232,6 +232,7 @@ fn check_cameras(mut read: impl FnMut() -> Vec<Frame>, ui: &mut Ui<'_>) -> io::R
             }
             ui.show(frame)?;
         }
+        eprintln!("Maintenance qa camera {name} fresh_frames={received} live={live}");
         if received < 3 || !live {
             failures.push(format!("{label} · {error}"));
             ui.label(&format!("{stage} · failed"), error)?;

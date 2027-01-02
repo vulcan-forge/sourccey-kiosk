@@ -123,14 +123,22 @@ impl Arm {
         checked_positions(self.read_all::<2>(56)?)
     }
     pub fn feedback(&mut self, c: &ArmCalibration) -> io::Result<[f64; 6]> {
+        self.feedback_with_ticks(c).map(|(_, values)| values)
+    }
+    // Preserve the same encoder sample for QA diagnostics without extra bus reads.
+    pub(crate) fn feedback_with_ticks(
+        &mut self,
+        c: &ArmCalibration,
+    ) -> io::Result<([u16; 6], [f64; 6])> {
         if c.side != self.side {
             return Err(invalid("wrong calibration side"));
         }
         let mut out = [0.; 6];
-        for (i, value) in c.resting_pose(self.raw()?).into_iter().enumerate() {
+        let raw = self.raw()?;
+        for (i, value) in c.resting_pose(raw).into_iter().enumerate() {
             out[i] = c.position(i, value)?;
         }
-        Ok(out)
+        Ok((raw, out))
     }
     pub(crate) fn currents(&mut self) -> io::Result<[u16; 6]> {
         let mut values = [0; 6];

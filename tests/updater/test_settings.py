@@ -279,6 +279,37 @@ class Settings(ReleaseFixture):
             "The kiosk was reinstalled.",
         )
 
+    def test_settings_show_recent_redacted_maintenance_failures_first(self):
+        log = self.root / "runtime.log"
+        log.write_text("older runtime output")
+        (self.root / "logs-since.json").write_text("123")
+        with (
+            patch.object(station, "SETTINGS", self.root),
+            patch.object(station, "RUNTIME_LOG", log),
+            patch.object(subprocess, "check_output") as journal,
+        ):
+            journal.side_effect = [
+                "kiosk",
+                "Maintenance qa at right shoulder_pan failed: timeout\n"
+                "Maintenance qa right shoulder_pan id=7 outbound samples=[2036, 2037]\n"
+                "Maintenance qa imu passed\npassword=private",
+            ]
+            result = station.handle({"op": "logs", "maintenanceFirst": True})
+            self.assertTrue(result.startswith("Maintenance qa at right shoulder_pan"))
+            self.assertIn("older runtime output", result)
+            self.assertIn("samples=[2036, 2037]", result)
+            self.assertIn("imu passed", result)
+            self.assertIn("--grep=^Maintenance ", journal.call_args.args[0])
+            self.assertIn("--reverse", journal.call_args.args[0])
+            self.assertNotIn("private", result)
+            self.assertIn("--unit=sourccey-host.service", journal.call_args.args[0])
+            for call in journal.call_args_list:
+                self.assertIn("--since=@123", call.args[0])
+            journal.side_effect = ["kiosk", subprocess.CalledProcessError(1, "journalctl")]
+            self.assertIn("kiosk", station.handle({"op": "logs", "maintenanceFirst": True}))
+            journal.side_effect = ["live"]
+            self.assertIn("live", station.handle({"op": "logs"}))
+
     def test_log_clear_truncates_only_the_fixed_regular_log(self):
         log = self.root / "runtime.log"
         log.write_text("old log content")
