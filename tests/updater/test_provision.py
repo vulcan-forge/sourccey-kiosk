@@ -1,5 +1,6 @@
 """First-install and repeat provisioning without access to live hardware."""
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -115,6 +116,8 @@ class Provisioning(unittest.TestCase):
             "systemd/sourccey-host.service",
         ):
             (package / name).write_bytes((runtime_setup.HERE / name).read_bytes())
+        runtime = json.loads((package / "robot/runtime.json").read_text())
+        success = f"Native host {runtime['version']} protocol 3, OK"
         binary = package / "robot/sourccey-host"
         binary.write_bytes(b"initial")
         installed = self.root / "opt/sourccey-host/sourccey-host"
@@ -140,7 +143,7 @@ class Provisioning(unittest.TestCase):
             patch.object(
                 subprocess,
                 "run",
-                return_value=Mock(stdout="Native host 0.1.0 protocol 3, OK"),
+                return_value=Mock(stdout=success),
             ) as run,
             patch.object(runtime_setup, "setup_audio") as audio,
         ):
@@ -177,11 +180,11 @@ class Provisioning(unittest.TestCase):
                 "[Service]\nUser=pi\n",
             )
             binary.write_bytes(b"new")
-            run.return_value.stdout = "Unexpected release"
+            run.return_value.stdout = "Native host 9.9.9 protocol 3, OK"
             with self.assertRaises(ValueError):
                 runtime_setup.activate_host("pi")
             self.assertEqual(installed.read_bytes(), b"initial")
-            run.return_value.stdout = "Native host 0.1.0 protocol 3, OK"
+            run.return_value.stdout = success
             runtime_setup.activate_host("pi")
             self.assertEqual(installed.read_bytes(), b"new")
             self.assertEqual(list(installed.parent.iterdir()), [installed])
